@@ -9,11 +9,16 @@ struct SimParams {
     temp_max: f32,
     vel_blocks: u32,
     tracer_blocks: u32,
-    _pad0: u32,
-    _pad1: u32,
+    bc_packed: u32,
+    inflow_speed: f32,
 };
 
 const FULL_SOLID: f32 = 0.98;
+
+fn bc_left() -> u32 { return params.bc_packed & 3u; }
+fn bc_right() -> u32 { return (params.bc_packed >> 2u) & 3u; }
+fn bc_top() -> u32 { return (params.bc_packed >> 4u) & 3u; }
+fn bc_bottom() -> u32 { return (params.bc_packed >> 6u) & 3u; }
 
 @group(0) @binding(0) var<uniform> params: SimParams;
 @group(0) @binding(1) var<storage, read> u_in: array<f32>;
@@ -78,18 +83,20 @@ fn sample_vel(pos: vec2<f32>) -> vec2<f32> {
     return vec2<f32>(sample_u(pos), sample_v(pos));
 }
 
-fn trace_fluid(pos: vec2<f32>) -> vec2<f32> {
+fn trace_fluid_raw(pos: vec2<f32>) -> vec2<f32> {
     let v0 = sample_vel(pos);
-    let mid = clamp(pos - 0.5 * params.dt * v0, vec2<f32>(0.0), vec2<f32>(1.0));
+    let mid_raw = pos - 0.5 * params.dt * v0;
+    let mid = clamp(mid_raw, vec2<f32>(0.0), vec2<f32>(1.0));
     if is_solid_pos(mid) {
         return pos;
     }
     let vm = sample_vel(mid);
-    let back = clamp(pos - params.dt * vm, vec2<f32>(0.0), vec2<f32>(1.0));
+    let back_raw = pos - params.dt * vm;
+    let back = clamp(back_raw, vec2<f32>(0.0), vec2<f32>(1.0));
     if is_solid_pos(back) {
         return mid;
     }
-    return back;
+    return back_raw;
 }
 
 @compute @workgroup_size(16, 16)
@@ -101,14 +108,40 @@ fn advect_u(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
     let idx = j * (n + 1u) + i;
-    if i == 0u || i == n || is_solid_cell(i - 1u, j) || is_solid_cell(i, j) {
+    if i == 0u {
+        if is_solid_cell(0u, j) || bc_left() == 0u {
+            u_out[idx] = 0.0;
+            return;
+        }
+        if bc_left() == 1u {
+            u_out[idx] = params.inflow_speed;
+            return;
+        }
+    } else if i == n {
+        if is_solid_cell(n - 1u, j) || bc_right() == 0u {
+            u_out[idx] = 0.0;
+            return;
+        }
+        if bc_right() == 1u {
+            u_out[idx] = -params.inflow_speed;
+            return;
+        }
+    } else if is_solid_cell(i - 1u, j) || is_solid_cell(i, j) {
         u_out[idx] = 0.0;
         return;
     }
 
     let pos = vec2<f32>(f32(i) * params.dx, (f32(j) + 0.5) * params.dx);
-    let back = trace_fluid(pos);
-    u_out[idx] = sample_u(back);
+    let raw = trace_fluid_raw(pos);
+    if raw.x < 0.0 && bc_left() == 1u {
+        u_out[idx] = params.inflow_speed;
+    } else if raw.x > 1.0 && bc_right() == 1u {
+        u_out[idx] = -params.inflow_speed;
+    } else if (raw.y < 0.0 && bc_top() == 1u) || (raw.y > 1.0 && bc_bottom() == 1u) {
+        u_out[idx] = 0.0;
+    } else {
+        u_out[idx] = sample_u(clamp(raw, vec2<f32>(0.0), vec2<f32>(1.0)));
+    }
 }
 
 @compute @workgroup_size(16, 16)
@@ -120,12 +153,38 @@ fn advect_v(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
     let idx = j * n + i;
-    if j == 0u || j == n || is_solid_cell(i, j - 1u) || is_solid_cell(i, j) {
+    if j == 0u {
+        if is_solid_cell(i, 0u) || bc_top() == 0u {
+            v_out[idx] = 0.0;
+            return;
+        }
+        if bc_top() == 1u {
+            v_out[idx] = params.inflow_speed;
+            return;
+        }
+    } else if j == n {
+        if is_solid_cell(i, n - 1u) || bc_bottom() == 0u {
+            v_out[idx] = 0.0;
+            return;
+        }
+        if bc_bottom() == 1u {
+            v_out[idx] = -params.inflow_speed;
+            return;
+        }
+    } else if is_solid_cell(i, j - 1u) || is_solid_cell(i, j) {
         v_out[idx] = 0.0;
         return;
     }
 
     let pos = vec2<f32>((f32(i) + 0.5) * params.dx, f32(j) * params.dx);
-    let back = trace_fluid(pos);
-    v_out[idx] = sample_v(back);
+    let raw = trace_fluid_raw(pos);
+    if raw.y < 0.0 && bc_top() == 1u {
+        v_out[idx] = params.inflow_speed;
+    } else if raw.y > 1.0 && bc_bottom() == 1u {
+        v_out[idx] = -params.inflow_speed;
+    } else if (raw.x < 0.0 && bc_left() == 1u) || (raw.x > 1.0 && bc_right() == 1u) {
+        v_out[idx] = 0.0;
+    } else {
+        v_out[idx] = sample_v(clamp(raw, vec2<f32>(0.0), vec2<f32>(1.0)));
+    }
 }

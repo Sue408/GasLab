@@ -9,19 +9,29 @@ struct SimParams {
     temp_max: f32,
     vel_blocks: u32,
     tracer_blocks: u32,
-    _pad0: u32,
-    _pad1: u32,
+    bc_packed: u32,
+    inflow_speed: f32,
 };
 
 struct MgLevelParams {
     n_fine: u32,
     n_coarse: u32,
     omega: f32,
-    _pad: u32,
+    bc_packed: u32,
 };
 
 const FULL_SOLID: f32 = 0.98;
 const DIAG_EPS: f32 = 1e-6;
+
+fn open_dirichlet_diag(i: u32, j: u32, n: u32, bc: u32) -> f32 {
+    // Face-centered Dirichlet p = 0 on outer boundary -> w_dir = 2.0 at every MG level.
+    var extra = 0.0;
+    if i == 0u && (bc & 3u) == 2u { extra += 2.0; }
+    if i + 1u == n && ((bc >> 2u) & 3u) == 2u { extra += 2.0; }
+    if j == 0u && ((bc >> 4u) & 3u) == 2u { extra += 2.0; }
+    if j + 1u == n && ((bc >> 6u) & 3u) == 2u { extra += 2.0; }
+    return extra;
+}
 
 // --- Group 0: Init finest level from div + solid_fraction ---
 @group(0) @binding(0) var<uniform> sim_params: SimParams;
@@ -111,11 +121,12 @@ fn smooth_color(gid: vec3<u32>, color: u32) {
     let wd = f_self.y;
     let wl = select(0.0, faces_lvl[idx - 1u].x, i > 0u);
     let wu = select(0.0, faces_lvl[idx - n].y, j > 0u);
-    let diag = wl + wr + wu + wd;
-    if diag < DIAG_EPS {
+    let interior_diag = wl + wr + wu + wd;
+    if interior_diag < DIAG_EPS {
         x_lvl[idx] = 0.0;
         return;
     }
+    let diag = interior_diag + open_dirichlet_diag(i, j, n, lvl.bc_packed);
 
     var sum_nb = 0.0;
     if wl > 0.0 {
@@ -165,7 +176,8 @@ fn mg_solve_coarsest(@builtin(local_invocation_id) lid: vec3<u32>) {
     let wd = f_self.y;
     let wl = select(0.0, sh_faces[idx - 1u].x, i > 0u);
     let wu = select(0.0, sh_faces[idx - 4u].y, j > 0u);
-    let diag = wl + wr + wu + wd;
+    let interior_diag = wl + wr + wu + wd;
+    let diag = select(0.0, interior_diag + open_dirichlet_diag(i, j, 4u, lvl.bc_packed), interior_diag >= DIAG_EPS);
     let my_color = (i + j) & 1u;
 
     for (var iter = 0u; iter < 24u; iter += 1u) {
@@ -210,11 +222,12 @@ fn mg_compute_residual(@builtin(global_invocation_id) gid: vec3<u32>) {
     let wd = f_self.y;
     let wl = select(0.0, faces_res_in[idx - 1u].x, i > 0u);
     let wu = select(0.0, faces_res_in[idx - n].y, j > 0u);
-    let diag = wl + wr + wu + wd;
-    if diag < DIAG_EPS {
+    let interior_diag = wl + wr + wu + wd;
+    if interior_diag < DIAG_EPS {
         res_out[idx] = 0.0;
         return;
     }
+    let diag = interior_diag + open_dirichlet_diag(i, j, n, lvl.bc_packed);
 
     var sum_nb = 0.0;
     if wl > 0.0 {
@@ -308,15 +321,32 @@ fn mg_prolongate_add(@builtin(global_invocation_id) gid: vec3<u32>) {
     let ni = select(select(ci, ci - 1u, ci > 0u), min(ci + 1u, nc - 1u), go_right);
     let nj = select(select(cj, cj - 1u, cj > 0u), min(cj + 1u, nc - 1u), go_down);
 
+    let dir_x = select(
+        ci == 0u && (lvl.bc_packed & 3u) == 2u,
+        ci + 1u == nc && ((lvl.bc_packed >> 2u) & 3u) == 2u,
+        go_right,
+    );
+    let dir_y = select(
+        cj == 0u && ((lvl.bc_packed >> 4u) & 3u) == 2u,
+        cj + 1u == nc && ((lvl.bc_packed >> 6u) & 3u) == 2u,
+        go_down,
+    );
+
     var val = 9.0 * x00;
     var w_sum = 9.0;
 
     if open_x {
         val += 3.0 * x_coarse_prol[cj * nc + ni];
         w_sum += 3.0;
+    } else if dir_x {
+        val += 3.0 * (-x00);
+        w_sum += 3.0;
     }
     if open_y {
         val += 3.0 * x_coarse_prol[nj * nc + ci];
+        w_sum += 3.0;
+    } else if dir_y {
+        val += 3.0 * (-x00);
         w_sum += 3.0;
     }
     if open_x && open_y {

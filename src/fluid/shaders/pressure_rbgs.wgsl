@@ -9,8 +9,8 @@ struct SimParams {
     temp_max: f32,
     vel_blocks: u32,
     tracer_blocks: u32,
-    _pad0: u32,
-    _pad1: u32,
+    bc_packed: u32,
+    inflow_speed: f32,
 };
 
 const FULL_SOLID: f32 = 0.98;
@@ -58,6 +58,19 @@ fn rbgs_step(gid: vec3<u32>, color: u32) {
     if j + 1u < n && !is_solid(i, j + 1u) {
         sum_p += p_field[(j + 1u) * n + i];
         count += 1.0;
+    }
+    // Open Outflow boundaries enforce face-centered Dirichlet p = 0 (ghost p = -p_cell -> diag += 2).
+    if i == 0u && (params.bc_packed & 3u) == 2u {
+        count += 2.0;
+    }
+    if i + 1u == n && ((params.bc_packed >> 2u) & 3u) == 2u {
+        count += 2.0;
+    }
+    if j == 0u && ((params.bc_packed >> 4u) & 3u) == 2u {
+        count += 2.0;
+    }
+    if j + 1u == n && ((params.bc_packed >> 6u) & 3u) == 2u {
+        count += 2.0;
     }
 
     if count < 0.5 {

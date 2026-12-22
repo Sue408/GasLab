@@ -82,6 +82,7 @@ impl App {
             KeyCode::Digit2 => self.apply_action(UiAction::SelectTool(ToolKind::Stir)),
             KeyCode::Digit3 => self.apply_action(UiAction::SelectTool(ToolKind::Temperature)),
             KeyCode::Digit4 => self.apply_action(UiAction::SelectTool(ToolKind::Solid)),
+            KeyCode::Digit5 => self.apply_action(UiAction::SelectTool(ToolKind::Boundary)),
             KeyCode::Digit0 => self.views.restore_tracer(),
             KeyCode::KeyC => self.pending.tracer = true,
             KeyCode::KeyV => self.pending.flow = true,
@@ -121,6 +122,7 @@ impl App {
             );
             rt.fluid = GpuFluid::new(&rt.gpu.device, target_dims);
             rt.fluid.pressure_solver = self.sim.pressure_solver;
+            rt.fluid.boundary = self.sim.boundary;
             rt.renderer.rebind_fields(
                 &rt.gpu.device,
                 &rt.fluid.buffers,
@@ -128,6 +130,7 @@ impl App {
             );
         }
         rt.fluid.pressure_solver = self.sim.pressure_solver;
+        rt.fluid.boundary = self.sim.boundary;
 
         let now = Instant::now();
         let dt = now
@@ -205,10 +208,6 @@ impl App {
             None
         };
 
-        let Some(rt) = self.runtime.as_mut() else {
-            return;
-        };
-
         let frame = match rt.gpu.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(tex)
             | wgpu::CurrentSurfaceTexture::Suboptimal(tex) => tex,
@@ -233,8 +232,13 @@ impl App {
                 label: Some("gaslab-frame-encoder"),
             });
 
-        self.pending
-            .apply(&mut rt.fluid, &mut self.shapes, &mut encoder);
+        self.pending.apply(
+            &mut rt.fluid,
+            &mut self.shapes,
+            &mut self.sim.boundary,
+            &mut encoder,
+        );
+        rt.fluid.boundary = self.sim.boundary;
 
         let preview = self.canvas_input.active_solid_preview(&self.tool);
         rt.fluid.write_solid_uniform(
@@ -277,7 +281,8 @@ impl App {
         };
         let base_flags = (u32::from(self.canvas_input.lmb_down))
             | (u32::from(self.canvas_input.rmb_down) << 1)
-            | (tone_bits << 3);
+            | (tone_bits << 3)
+            | (u32::from(self.tool.active == ToolKind::Boundary) << 5);
         let panel_uniforms = build_panel_uniforms(
             &rt.layout,
             &self.views,
@@ -287,6 +292,7 @@ impl App {
             brush_radius_uv,
             (self.sim.refraction_pct / 100.0).clamp(0.0, 1.0),
             self.sim.bloom.clamp(0.0, 1.0),
+            self.sim.boundary.pack(),
             self.tool.accent_rgb_f32(self.canvas_input.rmb_down),
             base_flags,
         );
@@ -447,6 +453,7 @@ impl ApplicationHandler for App {
                 self.canvas_input.handle_mouse_button(
                     &self.tool,
                     &mut self.shapes,
+                    &mut self.sim.boundary,
                     &mut self.prev_sim_uv,
                     button,
                     pressed,

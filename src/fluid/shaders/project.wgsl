@@ -9,8 +9,8 @@ struct SimParams {
     temp_max: f32,
     vel_blocks: u32,
     tracer_blocks: u32,
-    _pad0: u32,
-    _pad1: u32,
+    bc_packed: u32,
+    inflow_speed: f32,
 };
 
 struct SimStats {
@@ -35,6 +35,14 @@ const FULL_SOLID: f32 = 0.98;
 @group(0) @binding(6) var<storage, read> stats: SimStats;
 @group(0) @binding(7) var<storage, read> solid_fraction: array<f32>;
 
+fn bc_left() -> u32 { return params.bc_packed & 3u; }
+fn bc_right() -> u32 { return (params.bc_packed >> 2u) & 3u; }
+fn bc_top() -> u32 { return (params.bc_packed >> 4u) & 3u; }
+fn bc_bottom() -> u32 { return (params.bc_packed >> 6u) & 3u; }
+fn has_outflow() -> bool {
+    return bc_left() == 2u || bc_right() == 2u || bc_top() == 2u || bc_bottom() == 2u;
+}
+
 fn is_solid(i: u32, j: u32) -> bool {
     return solid_fraction[j * params.vel_n + i] >= FULL_SOLID;
 }
@@ -55,13 +63,39 @@ fn enforce_boundaries(@builtin(global_invocation_id) gid: vec3<u32>) {
     let i = gid.x;
     let j = gid.y;
     if i <= n && j < n {
-        if i == 0u || i == n || is_solid(i - 1u, j) || is_solid(i, j) {
-            u_field[j * (n + 1u) + i] = 0.0;
+        let u_idx = j * (n + 1u) + i;
+        if i == 0u {
+            if is_solid(0u, j) || bc_left() == 0u {
+                u_field[u_idx] = 0.0;
+            } else if bc_left() == 1u {
+                u_field[u_idx] = params.inflow_speed;
+            }
+        } else if i == n {
+            if is_solid(n - 1u, j) || bc_right() == 0u {
+                u_field[u_idx] = 0.0;
+            } else if bc_right() == 1u {
+                u_field[u_idx] = -params.inflow_speed;
+            }
+        } else if is_solid(i - 1u, j) || is_solid(i, j) {
+            u_field[u_idx] = 0.0;
         }
     }
     if i < n && j <= n {
-        if j == 0u || j == n || is_solid(i, j - 1u) || is_solid(i, j) {
-            v_field[j * n + i] = 0.0;
+        let v_idx = j * n + i;
+        if j == 0u {
+            if is_solid(i, 0u) || bc_top() == 0u {
+                v_field[v_idx] = 0.0;
+            } else if bc_top() == 1u {
+                v_field[v_idx] = params.inflow_speed;
+            }
+        } else if j == n {
+            if is_solid(i, n - 1u) || bc_bottom() == 0u {
+                v_field[v_idx] = 0.0;
+            } else if bc_bottom() == 1u {
+                v_field[v_idx] = -params.inflow_speed;
+            }
+        } else if is_solid(i, j - 1u) || is_solid(i, j) {
+            v_field[v_idx] = 0.0;
         }
     }
 }
@@ -96,7 +130,24 @@ fn subtract_gradient(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     if i <= n && j < n {
         let u_idx = j * (n + 1u) + i;
-        if i == 0u || i == n || is_solid(i - 1u, j) || is_solid(i, j) {
+        if i == 0u {
+            if is_solid(0u, j) || bc_left() == 0u {
+                u_field[u_idx] = 0.0;
+            } else if bc_left() == 1u {
+                u_field[u_idx] = params.inflow_speed;
+            } else {
+                // Outflow: face-centered Dirichlet p(x=0) = 0 -> gradient = (p_0 - 0) / (dx / 2)
+                u_field[u_idx] -= (2.0 * scale) * p_field[j * n];
+            }
+        } else if i == n {
+            if is_solid(n - 1u, j) || bc_right() == 0u {
+                u_field[u_idx] = 0.0;
+            } else if bc_right() == 1u {
+                u_field[u_idx] = -params.inflow_speed;
+            } else {
+                u_field[u_idx] += (2.0 * scale) * p_field[j * n + (n - 1u)];
+            }
+        } else if is_solid(i - 1u, j) || is_solid(i, j) {
             u_field[u_idx] = 0.0;
         } else {
             let p_l = p_field[j * n + (i - 1u)];
@@ -107,7 +158,23 @@ fn subtract_gradient(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     if i < n && j <= n {
         let v_idx = j * n + i;
-        if j == 0u || j == n || is_solid(i, j - 1u) || is_solid(i, j) {
+        if j == 0u {
+            if is_solid(i, 0u) || bc_top() == 0u {
+                v_field[v_idx] = 0.0;
+            } else if bc_top() == 1u {
+                v_field[v_idx] = params.inflow_speed;
+            } else {
+                v_field[v_idx] -= (2.0 * scale) * p_field[i];
+            }
+        } else if j == n {
+            if is_solid(i, n - 1u) || bc_bottom() == 0u {
+                v_field[v_idx] = 0.0;
+            } else if bc_bottom() == 1u {
+                v_field[v_idx] = -params.inflow_speed;
+            } else {
+                v_field[v_idx] += (2.0 * scale) * p_field[(n - 1u) * n + i];
+            }
+        } else if is_solid(i, j - 1u) || is_solid(i, j) {
             v_field[v_idx] = 0.0;
         } else {
             let p_u = p_field[(j - 1u) * n + i];
@@ -191,6 +258,9 @@ fn apply_vorticity_faces(@builtin(global_invocation_id) gid: vec3<u32>) {
 
 @compute @workgroup_size(16, 16)
 fn subtract_mean_p(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if has_outflow() {
+        return;
+    }
     let n = params.vel_n;
     if gid.x >= n || gid.y >= n {
         return;

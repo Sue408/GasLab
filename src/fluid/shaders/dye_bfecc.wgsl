@@ -9,11 +9,18 @@ struct SimParams {
     temp_max: f32,
     vel_blocks: u32,
     tracer_blocks: u32,
-    _pad0: u32,
-    _pad1: u32,
+    bc_packed: u32,
+    inflow_speed: f32,
 };
 
 const FULL_SOLID: f32 = 0.98;
+
+fn crossed_open_edge(p: vec2<f32>) -> bool {
+    return (p.x < 0.0 && (params.bc_packed & 3u) != 0u)
+        || (p.x > 1.0 && ((params.bc_packed >> 2u) & 3u) != 0u)
+        || (p.y < 0.0 && ((params.bc_packed >> 4u) & 3u) != 0u)
+        || (p.y > 1.0 && ((params.bc_packed >> 6u) & 3u) != 0u);
+}
 
 @group(0) @binding(0) var<uniform> params: SimParams;
 @group(0) @binding(1) var<storage, read> u_field: array<f32>;
@@ -67,15 +74,17 @@ fn sample_vel(pos: vec2<f32>) -> vec2<f32> {
     return vec2<f32>(u_val, v_val);
 }
 
-fn trace_rk2(pos: vec2<f32>, dt: f32) -> vec2<f32> {
+fn trace_rk2_raw(pos: vec2<f32>, dt: f32) -> vec2<f32> {
     let v0 = sample_vel(pos);
-    let mid = clamp(pos - 0.5 * dt * v0, vec2<f32>(0.0), vec2<f32>(1.0));
+    let mid_raw = pos - 0.5 * dt * v0;
+    let mid = clamp(mid_raw, vec2<f32>(0.0), vec2<f32>(1.0));
     if is_solid_pos(mid) {
         return pos;
     }
     let vm = sample_vel(mid);
-    let back = clamp(pos - dt * vm, vec2<f32>(0.0), vec2<f32>(1.0));
-    return select(back, mid, is_solid_pos(back));
+    let back_raw = pos - dt * vm;
+    let back = clamp(back_raw, vec2<f32>(0.0), vec2<f32>(1.0));
+    return select(back_raw, mid, is_solid_pos(back));
 }
 
 fn sample_tracer_in(pos: vec2<f32>) -> vec4<f32> {
@@ -122,8 +131,12 @@ fn advect_forward(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let tdx = 1.0 / f32(tn);
     let pos = vec2<f32>((f32(gid.x) + 0.5) * tdx, (f32(gid.y) + 0.5) * tdx);
-    let back = trace_rk2(pos, params.dt);
-    tracer_hat[gid.y * tn + gid.x] = sample_tracer_in(back);
+    let raw_back = trace_rk2_raw(pos, params.dt);
+    if crossed_open_edge(raw_back) {
+        tracer_hat[gid.y * tn + gid.x] = vec4<f32>(0.0);
+    } else {
+        tracer_hat[gid.y * tn + gid.x] = sample_tracer_in(clamp(raw_back, vec2<f32>(0.0), vec2<f32>(1.0)));
+    }
 }
 
 @compute @workgroup_size(16, 16)
@@ -134,8 +147,12 @@ fn advect_backward(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let tdx = 1.0 / f32(tn);
     let pos = vec2<f32>((f32(gid.x) + 0.5) * tdx, (f32(gid.y) + 0.5) * tdx);
-    let fwd = trace_rk2(pos, -params.dt);
-    tracer_back[gid.y * tn + gid.x] = sample_tracer_hat(fwd);
+    let raw_fwd = trace_rk2_raw(pos, -params.dt);
+    if crossed_open_edge(raw_fwd) {
+        tracer_back[gid.y * tn + gid.x] = tracer_in[gid.y * tn + gid.x];
+    } else {
+        tracer_back[gid.y * tn + gid.x] = sample_tracer_hat(clamp(raw_fwd, vec2<f32>(0.0), vec2<f32>(1.0)));
+    }
 }
 
 @compute @workgroup_size(16, 16)
@@ -151,7 +168,12 @@ fn maccormack_combine(@builtin(global_invocation_id) gid: vec3<u32>) {
         tracer_out[idx] = vec4<f32>(0.0);
         return;
     }
-    let back = trace_rk2(pos, params.dt);
+    let raw_back = trace_rk2_raw(pos, params.dt);
+    if crossed_open_edge(raw_back) {
+        tracer_out[idx] = vec4<f32>(0.0);
+        return;
+    }
+    let back = clamp(raw_back, vec2<f32>(0.0), vec2<f32>(1.0));
 
     let fx = clamp(back.x / tdx - 0.5, 0.0, f32(tn - 1u));
     let fy = clamp(back.y / tdx - 0.5, 0.0, f32(tn - 1u));

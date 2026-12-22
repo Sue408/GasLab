@@ -63,7 +63,8 @@ fn headless_hdr_bloom_pipeline_executes_cleanly_on_gpu() {
         accent_rgb: [0.38, 0.92, 0.83],
         flags: 4,
         bloom: 0.5,
-        _pad: [0.0; 3],
+        bc_packed: 0,
+        _pad: [0; 2],
     };
     panels.write_panels(&queue, &[u]);
 

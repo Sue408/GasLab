@@ -1,4 +1,5 @@
 use crate::config::FIXED_DT;
+use crate::fluid::boundary::{BoundaryConfig, BoundaryKind};
 use crate::fluid::fields::{GridDims, SourceUniform, srgb_to_oklab};
 use crate::fluid::solid::{MAX_SOLID_SHAPES, ShapeGpu};
 
@@ -8,10 +9,17 @@ pub enum ToolKind {
     Stir,
     Temperature,
     Solid,
+    Boundary,
 }
 
 impl ToolKind {
-    pub const ALL: [Self; 4] = [Self::Tracer, Self::Stir, Self::Temperature, Self::Solid];
+    pub const ALL: [Self; 5] = [
+        Self::Tracer,
+        Self::Stir,
+        Self::Temperature,
+        Self::Solid,
+        Self::Boundary,
+    ];
 
     pub const fn key_label(self) -> &'static str {
         match self {
@@ -19,6 +27,7 @@ impl ToolKind {
             Self::Stir => "2",
             Self::Temperature => "3",
             Self::Solid => "4",
+            Self::Boundary => "5",
         }
     }
 
@@ -28,6 +37,7 @@ impl ToolKind {
             Self::Stir => "TOOL 02 · FLOW",
             Self::Temperature => "TOOL 03 · THERMAL",
             Self::Solid => "TOOL 04 · GEOMETRY",
+            Self::Boundary => "TOOL 05 · DOMAIN",
         }
     }
 
@@ -37,6 +47,7 @@ impl ToolKind {
             Self::Stir => "Stir",
             Self::Temperature => "Temperature",
             Self::Solid => "Solid",
+            Self::Boundary => "Boundary",
         }
     }
 
@@ -46,6 +57,7 @@ impl ToolKind {
             Self::Stir => "LMB stir momentum · RMB absorb momentum · Wheel radius · Space pause",
             Self::Temperature => "LMB heat gas · RMB cool gas · Wheel radius · Space pause",
             Self::Solid => "LMB drag obstacle · RMB remove · Space pause",
+            Self::Boundary => "LMB click edge to cycle · RMB reset edge · Space pause",
         }
     }
 }
@@ -138,7 +150,7 @@ impl ToolState {
             ToolKind::Tracer => self.tracer_radius_px,
             ToolKind::Stir => self.stir_radius_px,
             ToolKind::Temperature => self.temp_radius_px,
-            ToolKind::Solid => 24.0,
+            ToolKind::Solid | ToolKind::Boundary => 24.0,
         }
     }
 
@@ -154,7 +166,7 @@ impl ToolState {
             ToolKind::Temperature => {
                 self.temp_radius_px = (self.temp_radius_px + delta).clamp(8.0, 48.0);
             }
-            ToolKind::Solid => {}
+            ToolKind::Solid | ToolKind::Boundary => {}
         }
     }
 
@@ -176,6 +188,7 @@ impl ToolState {
                 }
             }
             ToolKind::Solid => [246.0 / 255.0, 189.0 / 255.0, 79.0 / 255.0],
+            ToolKind::Boundary => [98.0 / 255.0, 234.0 / 255.0, 211.0 / 255.0],
         }
     }
 }
@@ -193,10 +206,13 @@ impl PendingClears {
         &mut self,
         fluid: &mut crate::fluid::GpuFluid,
         shapes: &mut Vec<ShapeGpu>,
+        boundary: &mut BoundaryConfig,
         encoder: &mut wgpu::CommandEncoder,
     ) {
         if self.reset_all {
             shapes.clear();
+            *boundary = BoundaryConfig::closed();
+            fluid.boundary = *boundary;
             fluid.reset(encoder);
             fluid.schedule_stats_copy(encoder);
             *self = Self::default();
@@ -255,10 +271,24 @@ impl CanvasInputState {
         &mut self,
         tool: &ToolState,
         shapes: &mut Vec<ShapeGpu>,
+        boundary: &mut BoundaryConfig,
         prev_sim_uv: &mut Option<[f32; 2]>,
         button: winit::event::MouseButton,
         pressed: bool,
     ) {
+        if tool.active == ToolKind::Boundary {
+            if pressed
+                && let Some(pos) = self.pointer_uv
+                && let Some(edge) = BoundaryConfig::hit_test_edge(pos)
+            {
+                match button {
+                    winit::event::MouseButton::Left => boundary.cycle_edge(edge),
+                    winit::event::MouseButton::Right => boundary.set_edge(edge, BoundaryKind::Wall),
+                    _ => {}
+                }
+            }
+            return;
+        }
         match button {
             winit::event::MouseButton::Left => {
                 if pressed && !self.lmb_down {

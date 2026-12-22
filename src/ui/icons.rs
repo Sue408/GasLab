@@ -39,6 +39,19 @@ pub fn draw_tool_icon(painter: &Painter, center: Pos2, tool: ToolKind, color: Co
             painter.rect_stroke(sq, 2.0, stroke, StrokeKind::Middle);
             painter.circle_stroke(center + vec2(3.5, 3.0), 4.2, stroke);
         }
+        ToolKind::Boundary => {
+            // Domain frame with inflow arrow on left and open dashed edge on right
+            painter.line_segment(
+                [center + vec2(-6.0, -6.0), center + vec2(6.0, -6.0)],
+                stroke,
+            );
+            painter.line_segment([center + vec2(-6.0, 6.0), center + vec2(6.0, 6.0)], stroke);
+            painter.line_segment([center + vec2(6.0, -6.0), center + vec2(6.0, -2.5)], stroke);
+            painter.line_segment([center + vec2(6.0, 2.5), center + vec2(6.0, 6.0)], stroke);
+            painter.line_segment([center + vec2(-7.5, 0.0), center + vec2(1.5, 0.0)], stroke);
+            painter.line_segment([center + vec2(1.5, 0.0), center + vec2(-1.5, -2.8)], stroke);
+            painter.line_segment([center + vec2(1.5, 0.0), center + vec2(-1.5, 2.8)], stroke);
+        }
     }
 }
 

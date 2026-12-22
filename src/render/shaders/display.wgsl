@@ -7,11 +7,11 @@ struct PanelUniform {
     brush_radius_uv: f32,
     refraction: f32,         // 0..1 2.5D pseudo-refraction strength
     accent_rgb: vec3<f32>,
-    flags: u32,              // bit0=LMB, bit1=RMB, bit2=is_main, bits3..4=tone_map(0=AgX,1=Filmic,2=Linear)
+    flags: u32,              // bit0=LMB, bit1=RMB, bit2=is_main, bits3..4=tone_map, bit5=boundary_tool
     bloom: f32,              // 0..1 HDR bloom intensity
-    _pad0: f32,
-    _pad1: f32,
-    _pad2: f32,
+    bc_packed: u32,          // 2-bit per edge: L(0..1), R(2..3), T(4..5), B(6..7); 0=Wall,1=In,2=Out
+    _pad0: u32,
+    _pad1: u32,
 };
 
 struct SimStats {
@@ -450,7 +450,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let px_uv = 1.25 / max(size_px.x, 1.0);
     color = overlay_solids(color, uv, px_uv, is_main);
 
-    if is_main && solid_cfg.preview.kind_flags.x == 0u && panel.pointer_uv.x >= 0.0 && panel.pointer_uv.y >= 0.0 {
+    let hide_brush = (panel.flags & 32u) != 0u;
+    if is_main && !hide_brush && solid_cfg.preview.kind_flags.x == 0u && panel.pointer_uv.x >= 0.0 && panel.pointer_uv.y >= 0.0 {
         let dist = length(uv - panel.pointer_uv);
         let r = max(panel.brush_radius_uv, 0.012);
         let ring = 1.0 - smoothstep(px_uv * 0.8, px_uv * 2.2, abs(dist - r));
@@ -462,10 +463,27 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     if is_main {
         let v_dist = length((uv - vec2<f32>(0.5)) * vec2<f32>(1.2, 1.2));
         color *= 1.0 - smoothstep(0.52, 1.08, v_dist) * 0.22;
+        color = overlay_boundary_edges(color, uv, hide_brush);
     }
 
     let border = 1.0 - smoothstep(0.0, 1.25, abs(sdf + 0.75));
     color = mix(color, vec3<f32>(0.24, 0.30, 0.38), border * 0.38);
 
     return vec4<f32>(color, alpha);
+}
+
+fn edge_tint(col: vec3<f32>, dist: f32, coord: f32, bc: u32, strip: f32, bc_tool: bool) -> vec3<f32> {
+    if bc == 0u { return col; }
+    let in_col = vec3<f32>(0.384, 0.918, 0.827);
+    let out_col = vec3<f32>(0.965, 0.741, 0.310);
+    let mask = (1.0 - smoothstep(0.0, strip, dist)) * select(step(0.42, fract(coord * 22.0)), 1.0, bc == 1u);
+    return mix(col, select(out_col, in_col, bc == 1u), mask * select(0.65, 0.88, bc_tool));
+}
+
+fn overlay_boundary_edges(base: vec3<f32>, uv: vec2<f32>, bc_tool: bool) -> vec3<f32> {
+    let s = select(0.012, 0.018, bc_tool);
+    var c = edge_tint(base, uv.x, uv.y, panel.bc_packed & 3u, s, bc_tool);
+    c = edge_tint(c, 1.0 - uv.x, uv.y, (panel.bc_packed >> 2u) & 3u, s, bc_tool);
+    c = edge_tint(c, uv.y, uv.x, (panel.bc_packed >> 4u) & 3u, s, bc_tool);
+    return edge_tint(c, 1.0 - uv.y, uv.x, (panel.bc_packed >> 6u) & 3u, s, bc_tool);
 }

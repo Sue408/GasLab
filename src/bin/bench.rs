@@ -143,6 +143,7 @@ fn run_case(
         0.045,
         sim.refraction_pct / 100.0,
         sim.bloom,
+        sim.boundary.pack(),
         [0.38, 0.92, 0.83],
         0,
     );

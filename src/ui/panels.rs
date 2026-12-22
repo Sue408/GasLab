@@ -1,4 +1,5 @@
 use crate::config::{PressureSolverKind, SimConfig, ToneMapKind};
+use crate::fluid::boundary::{BoundaryConfig, BoundaryEdge, BoundaryKind};
 use crate::layout::WorkspaceLayout;
 use crate::tool::{SolidShapeKind, TRACER_SWATCHES, ToolKind, ToolState};
 use crate::ui::widgets::{
@@ -17,6 +18,7 @@ pub fn draw_context_card(
     ctx: &Context,
     layout: &WorkspaceLayout,
     tool: &mut ToolState,
+    boundary: &mut BoundaryConfig,
     actions: &mut Vec<UiAction>,
 ) {
     let sim = layout.sim_viewport.to_egui();
@@ -217,6 +219,67 @@ pub fn draw_context_card(
                                 format!("{:.0} ms", tool.solid_soft_landing_ms),
                                 &mut tool.solid_soft_landing_ms,
                                 20.0..=300.0,
+                            );
+                        }
+                        ToolKind::Boundary => {
+                            label_row(ui, "Quick preset", "");
+                            ui.horizontal(|ui| {
+                                let w = (ui.available_width() - 8.0) / 3.0;
+                                let is_closed = *boundary
+                                    == BoundaryConfig {
+                                        inflow_speed: boundary.inflow_speed,
+                                        ..BoundaryConfig::closed()
+                                    };
+                                let is_wind =
+                                    *boundary == BoundaryConfig::wind_tunnel(boundary.inflow_speed);
+                                let is_open =
+                                    *boundary == BoundaryConfig::open_top(boundary.inflow_speed);
+                                if seg_btn(ui, "Closed", is_closed, vec2(w, 24.0)) {
+                                    *boundary = BoundaryConfig {
+                                        inflow_speed: boundary.inflow_speed,
+                                        ..BoundaryConfig::closed()
+                                    };
+                                }
+                                if seg_btn(ui, "Wind", is_wind, vec2(w, 24.0)) {
+                                    *boundary = BoundaryConfig::wind_tunnel(boundary.inflow_speed);
+                                }
+                                if seg_btn(ui, "Open", is_open, vec2(w, 24.0)) {
+                                    *boundary = BoundaryConfig::open_top(boundary.inflow_speed);
+                                }
+                            });
+                            ui.add_space(4.0);
+                            for edge in BoundaryEdge::ALL {
+                                ui.horizontal(|ui| {
+                                    ui.set_min_height(22.0);
+                                    ui.add_sized(
+                                        vec2(46.0, 22.0),
+                                        egui::Label::new(
+                                            RichText::new(edge.label())
+                                                .size(11.0)
+                                                .color(theme::MUTED),
+                                        ),
+                                    );
+                                    let btn_w = ((ui.available_width() - 8.0) / 3.0).max(32.0);
+                                    let cur = boundary.get(edge);
+                                    for kind in [
+                                        BoundaryKind::Wall,
+                                        BoundaryKind::Inflow,
+                                        BoundaryKind::Outflow,
+                                    ] {
+                                        if seg_btn(ui, kind.label(), cur == kind, vec2(btn_w, 22.0))
+                                        {
+                                            boundary.set_edge(edge, kind);
+                                        }
+                                    }
+                                });
+                            }
+                            ui.add_space(4.0);
+                            slider_row(
+                                ui,
+                                "Inflow speed",
+                                format!("{:.2}", boundary.inflow_speed),
+                                &mut boundary.inflow_speed,
+                                0.10..=2.50,
                             );
                         }
                     }

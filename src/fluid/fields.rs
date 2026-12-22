@@ -49,8 +49,8 @@ pub struct SimParamsUniform {
     pub temp_max: f32,
     pub vel_blocks: u32,
     pub tracer_blocks: u32,
-    pub _pad0: u32,
-    pub _pad1: u32,
+    pub bc_packed: u32,
+    pub inflow_speed: f32,
 }
 
 #[repr(C)]

@@ -48,7 +48,7 @@ pub fn build_ui(
     draw_topbar(ctx, layout, sim, fps, &mut actions);
     draw_tool_rail(ctx, layout, tool.active, &mut actions);
     draw_viewport_hud(ctx, layout, views, &mut actions);
-    panels::draw_context_card(ctx, layout, tool, &mut actions);
+    panels::draw_context_card(ctx, layout, tool, &mut sim.boundary, &mut actions);
     diag::draw_diag_rail(ctx, layout, views, stats, &mut actions);
 
     if tune_open {
@@ -193,8 +193,10 @@ fn draw_tool_rail(
                     ui.set_max_size(vec2(rect.width() - 16.0, rect.height() - 20.0));
 
                     ui.vertical_centered(|ui| {
-                        ui.spacing_mut().item_spacing.y = 8.0;
-                        let btn_size = vec2((rect.width() - 20.0).max(36.0), 46.0);
+                        let compact_h = rect.height() < 520.0;
+                        ui.spacing_mut().item_spacing.y = if compact_h { 4.0 } else { 6.0 };
+                        let btn_h = if compact_h { 38.0 } else { 42.0 };
+                        let btn_size = vec2((rect.width() - 20.0).max(36.0), btn_h);
                         for tool in ToolKind::ALL {
                             let active = tool == active_tool;
                             let fg = if active { theme::ACCENT } else { theme::MUTED };
@@ -207,23 +209,23 @@ fn draw_tool_rail(
                             } else {
                                 Color32::TRANSPARENT
                             };
-                            painter.rect_filled(r, CornerRadius::same(12), fill);
+                            painter.rect_filled(r, CornerRadius::same(11), fill);
                             if active {
                                 painter.rect_stroke(
                                     r,
-                                    CornerRadius::same(12),
+                                    CornerRadius::same(11),
                                     Stroke::new(1.0, theme::ACCENT_STROKE),
                                     StrokeKind::Middle,
                                 );
                             }
                             icons::draw_tool_icon(
                                 painter,
-                                pos2(r.center().x, r.min.y + 17.0),
+                                pos2(r.center().x, r.min.y + btn_h * 0.38),
                                 tool,
                                 fg,
                             );
                             painter.text(
-                                pos2(r.center().x, r.max.y - 10.0),
+                                pos2(r.center().x, r.max.y - 9.0),
                                 Align2::CENTER_CENTER,
                                 tool.key_label(),
                                 FontId::monospace(9.5),
@@ -238,9 +240,10 @@ fn draw_tool_rail(
                             }
                         }
 
-                        let clear_size = vec2((rect.width() - 20.0).max(36.0), 40.0);
-                        let clear_block_h = clear_size.y * 3.0 + 30.0;
-                        let remaining = (ui.available_height() - clear_block_h).max(6.0);
+                        let clear_h = if compact_h { 36.0 } else { 38.0 };
+                        let clear_size = vec2((rect.width() - 20.0).max(36.0), clear_h);
+                        let clear_block_h = clear_size.y * 3.0 + 26.0;
+                        let remaining = (ui.available_height() - clear_block_h).max(4.0);
                         ui.add_space(remaining);
                         ui.separator();
 

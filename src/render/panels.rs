@@ -20,7 +20,8 @@ pub struct PanelUniform {
     pub accent_rgb: [f32; 3],
     pub flags: u32,
     pub bloom: f32,
-    pub _pad: [f32; 3],
+    pub bc_packed: u32,
+    pub _pad: [u32; 2],
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -33,6 +34,7 @@ pub fn build_panel_uniforms(
     brush_radius_uv: f32,
     refraction: f32,
     bloom: f32,
+    bc_packed: u32,
     accent_rgb: [f32; 3],
     base_flags: u32,
 ) -> Vec<PanelUniform> {
@@ -49,7 +51,8 @@ pub fn build_panel_uniforms(
         accent_rgb,
         flags: base_flags | 4,
         bloom,
-        _pad: [0.0; 3],
+        bc_packed,
+        _pad: [0; 2],
     });
 
     for (i, card_opt) in layout.diag_cards.iter().enumerate() {
@@ -66,7 +69,8 @@ pub fn build_panel_uniforms(
             accent_rgb,
             flags: base_flags,
             bloom: 0.0,
-            _pad: [0.0; 3],
+            bc_packed,
+            _pad: [0; 2],
         });
     }
     out
@@ -432,7 +436,8 @@ mod tests {
             accent_rgb: [0.38, 0.92, 0.83],
             flags: 4,
             bloom: 0.25,
-            _pad: [0.0; 3],
+            bc_packed: 0,
+            _pad: [0; 2],
         };
         renderer.write_panels(&queue, &[sample]);
     }

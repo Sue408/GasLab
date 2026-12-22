@@ -1,3 +1,4 @@
+pub mod boundary;
 mod diagnostics;
 pub mod fields;
 pub mod multigrid;
@@ -5,6 +6,8 @@ mod pipelines;
 pub mod solid;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_bc;
 #[cfg(test)]
 mod tests_extra;
 #[cfg(test)]
@@ -20,6 +23,7 @@ use std::sync::{
 
 use crate::config::PressureSolverKind;
 use crate::gpu::profiler::StepTsWriter;
+use boundary::BoundaryConfig;
 use diagnostics::DiagnosticsPipelines;
 use fields::{FluidBuffers, GridDims, SimParamsUniform, SimStats, SourceUniform, TEMP_MAX};
 use multigrid::MultigridSolver;
@@ -50,6 +54,7 @@ pub struct GpuFluid {
     cached_stats: SimStats,
     pub pressure_solver: PressureSolverKind,
     pub rbgs_iters: u32,
+    pub boundary: BoundaryConfig,
 }
 
 impl GpuFluid {
@@ -102,6 +107,7 @@ impl GpuFluid {
             cached_stats: SimStats::default(),
             pressure_solver: PressureSolverKind::Multigrid,
             rbgs_iters: DEFAULT_RBGS_ITERS,
+            boundary: BoundaryConfig::closed(),
         }
     }
 
@@ -161,7 +167,7 @@ impl GpuFluid {
     }
 
     pub fn write_step_uniforms(
-        &self,
+        &mut self,
         queue: &wgpu::Queue,
         dt: f32,
         vorticity_eps: f32,
@@ -170,6 +176,7 @@ impl GpuFluid {
         source: SourceUniform,
     ) {
         let dims = self.buffers.dims;
+        let bc_packed = self.boundary.pack();
         let params = SimParamsUniform {
             vel_n: dims.vel_n,
             tracer_n: dims.tracer_n,
@@ -181,11 +188,12 @@ impl GpuFluid {
             temp_max: TEMP_MAX,
             vel_blocks: self.buffers.vel_blocks,
             tracer_blocks: self.buffers.tracer_blocks,
-            _pad0: 0,
-            _pad1: 0,
+            bc_packed,
+            inflow_speed: self.boundary.inflow_speed,
         };
         queue.write_buffer(&self.params_buf, 0, bytemuck::bytes_of(&params));
         queue.write_buffer(&self.source_buf, 0, bytemuck::bytes_of(&source));
+        self.multigrid.sync_bc(queue, bc_packed);
     }
 
     pub fn encode_step(
