@@ -1,0 +1,228 @@
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolKind {
+    Tracer,
+    Stir,
+    Temperature,
+    Solid,
+}
+
+impl ToolKind {
+    pub const ALL: [Self; 4] = [Self::Tracer, Self::Stir, Self::Temperature, Self::Solid];
+
+    pub const fn key_label(self) -> &'static str {
+        match self {
+            Self::Tracer => "1",
+            Self::Stir => "2",
+            Self::Temperature => "3",
+            Self::Solid => "4",
+        }
+    }
+
+    pub const fn kicker(self) -> &'static str {
+        match self {
+            Self::Tracer => "TOOL 01 · SMOKE",
+            Self::Stir => "TOOL 02 · FLOW",
+            Self::Temperature => "TOOL 03 · THERMAL",
+            Self::Solid => "TOOL 04 · GEOMETRY",
+        }
+    }
+
+    pub const fn title(self) -> &'static str {
+        match self {
+            Self::Tracer => "Tracer",
+            Self::Stir => "Stir",
+            Self::Temperature => "Temperature",
+            Self::Solid => "Solid",
+        }
+    }
+
+    pub const fn card_hint(self) -> &'static str {
+        match self {
+            Self::Tracer => {
+                "Click for a small puff, hold and drag for a stream. Right-click erases locally."
+            }
+            Self::Stir => {
+                "Drag to push the gas along the pointer. Adds momentum only, no tracer or heat."
+            }
+            Self::Temperature => {
+                "Heats or cools the gas. Temperature drives buoyancy: hot gas rises, cold gas sinks."
+            }
+            Self::Solid => {
+                "Drag to place, right-click to remove. The solid fraction eases in without pausing."
+            }
+        }
+    }
+
+    pub const fn bottom_hint(self) -> &'static str {
+        match self {
+            Self::Tracer => "LMB release tracer · RMB erase · Wheel radius · Space pause",
+            Self::Stir => "LMB drag to stir · Wheel radius · Space pause",
+            Self::Temperature => "LMB heat · RMB cool · Wheel radius · Space pause",
+            Self::Solid => "LMB drag to place · RMB remove · Esc cancel",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SolidShapeKind {
+    Circle,
+    Rect,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TempMode {
+    Heat,
+    Cool,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct TracerSwatch {
+    pub name: &'static str,
+    pub rgb: [u8; 3],
+}
+
+impl TracerSwatch {
+    pub fn rgb_f32(self) -> [f32; 3] {
+        [
+            self.rgb[0] as f32 / 255.0,
+            self.rgb[1] as f32 / 255.0,
+            self.rgb[2] as f32 / 255.0,
+        ]
+    }
+}
+
+pub const TRACER_SWATCHES: [TracerSwatch; 5] = [
+    TracerSwatch {
+        name: "Cyan",
+        rgb: [98, 234, 211],
+    },
+    TracerSwatch {
+        name: "Amber",
+        rgb: [246, 189, 79],
+    },
+    TracerSwatch {
+        name: "Rose",
+        rgb: [251, 113, 133],
+    },
+    TracerSwatch {
+        name: "Violet",
+        rgb: [196, 181, 253],
+    },
+    TracerSwatch {
+        name: "White",
+        rgb: [241, 245, 249],
+    },
+];
+
+#[derive(Debug, Clone)]
+pub struct ToolState {
+    pub active: ToolKind,
+    pub context_minimized: bool,
+    pub tracer_swatch_idx: usize,
+    pub tracer_release: f32,
+    pub tracer_radius_px: f32,
+    pub stir_strength: f32,
+    pub stir_radius_px: f32,
+    pub temp_mode: TempMode,
+    pub temp_power: f32,
+    pub temp_radius_px: f32,
+    pub solid_shape: SolidShapeKind,
+    pub solid_soft_landing_ms: f32,
+}
+
+impl Default for ToolState {
+    fn default() -> Self {
+        Self {
+            active: ToolKind::Tracer,
+            context_minimized: false,
+            tracer_swatch_idx: 0,
+            tracer_release: 0.60,
+            tracer_radius_px: 18.0,
+            stir_strength: 0.70,
+            stir_radius_px: 26.0,
+            temp_mode: TempMode::Heat,
+            temp_power: 0.45,
+            temp_radius_px: 22.0,
+            solid_shape: SolidShapeKind::Circle,
+            solid_soft_landing_ms: 80.0,
+        }
+    }
+}
+
+impl ToolState {
+    pub fn current_swatch(&self) -> TracerSwatch {
+        TRACER_SWATCHES[self.tracer_swatch_idx.min(TRACER_SWATCHES.len() - 1)]
+    }
+
+    pub fn active_brush_radius_px(&self) -> f32 {
+        match self.active {
+            ToolKind::Tracer => self.tracer_radius_px,
+            ToolKind::Stir => self.stir_radius_px,
+            ToolKind::Temperature => self.temp_radius_px,
+            ToolKind::Solid => 24.0,
+        }
+    }
+
+    pub fn adjust_brush_radius(&mut self, delta_steps: f32) {
+        let delta = delta_steps * 2.0;
+        match self.active {
+            ToolKind::Tracer => {
+                self.tracer_radius_px = (self.tracer_radius_px + delta).clamp(6.0, 42.0);
+            }
+            ToolKind::Stir => {
+                self.stir_radius_px = (self.stir_radius_px + delta).clamp(8.0, 52.0);
+            }
+            ToolKind::Temperature => {
+                self.temp_radius_px = (self.temp_radius_px + delta).clamp(8.0, 48.0);
+            }
+            ToolKind::Solid => {}
+        }
+    }
+
+    pub fn accent_rgb_f32(&self) -> [f32; 3] {
+        match self.active {
+            ToolKind::Tracer => self.current_swatch().rgb_f32(),
+            ToolKind::Stir => [98.0 / 255.0, 234.0 / 255.0, 211.0 / 255.0],
+            ToolKind::Temperature => match self.temp_mode {
+                TempMode::Heat => [251.0 / 255.0, 113.0 / 255.0, 133.0 / 255.0],
+                TempMode::Cool => [125.0 / 255.0, 211.0 / 255.0, 252.0 / 255.0],
+            },
+            ToolKind::Solid => [246.0 / 255.0, 189.0 / 255.0, 79.0 / 255.0],
+        }
+    }
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct CanvasInputState {
+    pub pointer_pt: Option<[f32; 2]>,
+    pub pointer_uv: Option<[f32; 2]>,
+    pub lmb_down: bool,
+    pub rmb_down: bool,
+    pub drag_origin_uv: Option<[f32; 2]>,
+}
+
+impl CanvasInputState {
+    pub fn cancel_interaction(&mut self) {
+        self.lmb_down = false;
+        self.rmb_down = false;
+        self.drag_origin_uv = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wheel_adjusts_and_clamps_active_tool_brush() {
+        let mut tool = ToolState::default();
+        tool.adjust_brush_radius(100.0);
+        assert_eq!(tool.tracer_radius_px, 42.0);
+        tool.adjust_brush_radius(-100.0);
+        assert_eq!(tool.tracer_radius_px, 6.0);
+
+        tool.active = ToolKind::Stir;
+        tool.adjust_brush_radius(3.0);
+        assert_eq!(tool.stir_radius_px, 32.0);
+    }
+}
