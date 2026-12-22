@@ -1,4 +1,5 @@
-use crate::config::ViewLayoutState;
+use crate::config::{ViewKind, ViewLayoutState};
+use crate::fluid::fields::SimStats;
 use crate::layout::WorkspaceLayout;
 use crate::ui::{UiAction, theme};
 use egui::{
@@ -6,10 +7,24 @@ use egui::{
     pos2,
 };
 
+fn format_metric(view: ViewKind, stats: SimStats) -> (&'static str, String) {
+    match view {
+        ViewKind::Tracer => ("smoke", format!("{:.2}", stats.max_smoke)),
+        ViewKind::Velocity => ("max", format!("{:.2} u/s", stats.max_speed)),
+        ViewKind::Pressure => ("Δp", format!("{:.3}", stats.max_pressure)),
+        ViewKind::Vorticity => ("peak", format!("{:.1} ω", stats.max_vort)),
+        ViewKind::Temperature => (
+            "range",
+            format!("{:+.1} … {:+.1}", stats.min_temp, stats.max_temp),
+        ),
+    }
+}
+
 pub fn draw_diag_rail(
     ctx: &Context,
     layout: &WorkspaceLayout,
     views: &ViewLayoutState,
+    stats: SimStats,
     actions: &mut Vec<UiAction>,
 ) {
     let Some(rail) = layout.diag_rail else {
@@ -74,7 +89,7 @@ pub fn draw_diag_rail(
                 rail_rect,
                 CornerRadius::same(16),
                 Stroke::new(1.0, theme::LINE),
-                StrokeKind::Inside,
+                StrokeKind::Middle,
             );
 
             painter.text(
@@ -114,7 +129,7 @@ pub fn draw_diag_rail(
                     card_rect,
                     CornerRadius::same(12),
                     Stroke::new(1.0, border_color),
-                    StrokeKind::Inside,
+                    StrokeKind::Middle,
                 );
 
                 let bot_bar = egui::Rect::from_min_max(
@@ -129,7 +144,7 @@ pub fn draw_diag_rail(
                         sw: 12,
                         se: 12,
                     },
-                    Color32::from_rgba_premultiplied(4, 7, 12, 165),
+                    Color32::from_rgba_unmultiplied_const(4, 7, 12, 175),
                 );
 
                 painter.text(
@@ -147,7 +162,7 @@ pub fn draw_diag_rail(
                     theme::MUTED,
                 );
 
-                let (metric_k, metric_v) = view.placeholder_metric();
+                let (metric_k, metric_v) = format_metric(view, stats);
                 painter.text(
                     pos2(card_rect.min.x + 10.0, card_rect.max.y - 8.0),
                     Align2::LEFT_BOTTOM,

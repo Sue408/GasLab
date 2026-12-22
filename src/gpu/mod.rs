@@ -1,3 +1,5 @@
+pub mod buffers;
+
 use std::sync::Arc;
 use winit::window::Window;
 
@@ -44,11 +46,18 @@ impl GpuContext {
         .expect("failed to create wgpu device");
 
         let caps = surface.get_capabilities(&adapter);
+        // egui blends fonts and feathered strokes in gamma space (prefers Bgra8Unorm/Rgba8Unorm).
         let format = caps
             .formats
             .iter()
             .copied()
-            .find(wgpu::TextureFormat::is_srgb)
+            .find(|f| {
+                matches!(
+                    f,
+                    wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Rgba8Unorm
+                )
+            })
+            .or_else(|| caps.formats.iter().copied().find(|f| !f.is_srgb()))
             .unwrap_or_else(|| {
                 *caps
                     .formats

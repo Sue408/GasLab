@@ -1,5 +1,6 @@
 mod app;
 mod config;
+mod fluid;
 mod gpu;
 mod layout;
 mod render;

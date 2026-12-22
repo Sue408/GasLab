@@ -1,0 +1,309 @@
+pub mod fields;
+mod pipelines;
+#[cfg(test)]
+mod tests;
+
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+
+use fields::{FluidBuffers, GridDims, SimParamsUniform, SimStats, SourceUniform};
+use pipelines::FluidPipelines;
+
+pub const DEFAULT_RBGS_ITERS: u32 = 64;
+
+enum ReadbackState {
+    Idle,
+    Copied,
+    Mapping(Arc<AtomicBool>),
+}
+
+pub struct GpuFluid {
+    pub buffers: FluidBuffers,
+    pipelines: FluidPipelines,
+    params_buf: wgpu::Buffer,
+    source_buf: wgpu::Buffer,
+    stats_staging: wgpu::Buffer,
+    readback_state: ReadbackState,
+    cached_stats: SimStats,
+    pub rbgs_iters: u32,
+}
+
+impl GpuFluid {
+    pub fn new(device: &wgpu::Device, dims: GridDims) -> Self {
+        let buffers = FluidBuffers::new(device, dims);
+
+        let params_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("sim-params-uniform"),
+            size: std::mem::size_of::<SimParamsUniform>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let source_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("source-uniform"),
+            size: std::mem::size_of::<SourceUniform>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let stats_staging = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("stats-staging"),
+            size: std::mem::size_of::<SimStats>() as u64,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
+        let pipelines = FluidPipelines::new(device, &buffers, &params_buf, &source_buf);
+
+        Self {
+            buffers,
+            pipelines,
+            params_buf,
+            source_buf,
+            stats_staging,
+            readback_state: ReadbackState::Idle,
+            cached_stats: SimStats::default(),
+            rbgs_iters: DEFAULT_RBGS_ITERS,
+        }
+    }
+
+    pub fn dims(&self) -> GridDims {
+        self.buffers.dims
+    }
+
+    pub fn vel_swap_index(&self) -> usize {
+        usize::from(self.buffers.u.is_swapped())
+    }
+
+    pub fn tracer_swap_index(&self) -> usize {
+        usize::from(self.buffers.tracer.is_swapped())
+    }
+
+    pub fn cached_stats(&self) -> SimStats {
+        self.cached_stats
+    }
+
+    pub fn clear_tracer(&self, encoder: &mut wgpu::CommandEncoder) {
+        self.buffers.clear_tracer(encoder);
+    }
+
+    pub fn reset(&mut self, encoder: &mut wgpu::CommandEncoder) {
+        self.buffers.clear_all(encoder);
+        self.cached_stats = SimStats::default();
+    }
+
+    pub fn write_step_uniforms(
+        &self,
+        queue: &wgpu::Queue,
+        dt: f32,
+        vorticity_eps: f32,
+        source: SourceUniform,
+    ) {
+        let dims = self.buffers.dims;
+        let params = SimParamsUniform {
+            vel_n: dims.vel_n,
+            tracer_n: dims.tracer_n,
+            dt,
+            dx: dims.dx(),
+            vorticity_eps,
+            rbgs_color: 0,
+            vel_blocks: self.buffers.vel_blocks,
+            tracer_blocks: self.buffers.tracer_blocks,
+        };
+        queue.write_buffer(&self.params_buf, 0, bytemuck::bytes_of(&params));
+        queue.write_buffer(&self.source_buf, 0, bytemuck::bytes_of(&source));
+    }
+
+    pub fn encode_step(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        vorticity_eps: f32,
+        has_source: bool,
+    ) {
+        let dims = self.buffers.dims;
+        let wg_vel = dims.vel_n.div_ceil(16);
+        let wg_vel_faces = (dims.vel_n + 1).div_ceil(16);
+        let wg_tracer = dims.tracer_n.div_ceil(16);
+
+        // 1. Sources (in-place on current read buffers)
+        if has_source {
+            let vs = self.vel_swap_index();
+            let ts = self.tracer_swap_index();
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("sources-pass"),
+                timestamp_writes: None,
+            });
+            pass.set_bind_group(0, &self.pipelines.sources_bgs[vs][ts], &[]);
+            pass.set_pipeline(&self.pipelines.apply_vel_sources);
+            pass.dispatch_workgroups(wg_vel_faces, wg_vel_faces, 1);
+            pass.set_pipeline(&self.pipelines.apply_tracer_sources);
+            pass.dispatch_workgroups(wg_tracer, wg_tracer, 1);
+        }
+
+        // 2. MAC velocity semi-Lagrangian RK2 self-advection -> swap u, v
+        {
+            let vs = self.vel_swap_index();
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("advect-vel-pass"),
+                timestamp_writes: None,
+            });
+            pass.set_bind_group(0, &self.pipelines.advect_vel_bgs[vs], &[]);
+            pass.set_pipeline(&self.pipelines.advect_u);
+            pass.dispatch_workgroups(wg_vel_faces, wg_vel, 1);
+            pass.set_pipeline(&self.pipelines.advect_v);
+            pass.dispatch_workgroups(wg_vel, wg_vel_faces, 1);
+        }
+        self.buffers.u.swap();
+        self.buffers.v.swap();
+
+        // 3. Optional vorticity confinement force + boundaries + divergence
+        {
+            let vs = self.vel_swap_index();
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("pre-project-pass"),
+                timestamp_writes: None,
+            });
+            pass.set_bind_group(0, &self.pipelines.project_bgs[vs], &[]);
+            if vorticity_eps > 0.0 {
+                pass.set_pipeline(&self.pipelines.compute_vorticity);
+                pass.dispatch_workgroups(wg_vel, wg_vel, 1);
+                pass.set_pipeline(&self.pipelines.apply_vorticity_faces);
+                pass.dispatch_workgroups(wg_vel_faces, wg_vel_faces, 1);
+            }
+            pass.set_pipeline(&self.pipelines.enforce_boundaries);
+            pass.dispatch_workgroups(wg_vel_faces, wg_vel_faces, 1);
+            pass.set_pipeline(&self.pipelines.compute_divergence);
+            pass.dispatch_workgroups(wg_vel, wg_vel, 1);
+        }
+
+        // 4. Pressure solve (Red-Black Gauss-Seidel, warm-started)
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("pressure-rbgs-pass"),
+                timestamp_writes: None,
+            });
+            pass.set_bind_group(0, &self.pipelines.rbgs_bg, &[]);
+            for _ in 0..self.rbgs_iters {
+                pass.set_pipeline(&self.pipelines.rbgs_red);
+                pass.dispatch_workgroups(wg_vel, wg_vel, 1);
+                pass.set_pipeline(&self.pipelines.rbgs_black);
+                pass.dispatch_workgroups(wg_vel, wg_vel, 1);
+            }
+        }
+
+        // 5. Subtract pressure gradient + post-projection vorticity
+        {
+            let vs = self.vel_swap_index();
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("post-project-pass"),
+                timestamp_writes: None,
+            });
+            pass.set_bind_group(0, &self.pipelines.project_bgs[vs], &[]);
+            pass.set_pipeline(&self.pipelines.subtract_gradient);
+            pass.dispatch_workgroups(wg_vel_faces, wg_vel_faces, 1);
+            pass.set_pipeline(&self.pipelines.compute_vorticity);
+            pass.dispatch_workgroups(wg_vel, wg_vel, 1);
+        }
+
+        // 6. Tracer MacCormack / BFECC advection -> swap tracer
+        {
+            let vs = self.vel_swap_index();
+            let ts = self.tracer_swap_index();
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("dye-bfecc-pass"),
+                timestamp_writes: None,
+            });
+            pass.set_bind_group(0, &self.pipelines.dye_bgs[vs][ts], &[]);
+            pass.set_pipeline(&self.pipelines.dye_forward);
+            pass.dispatch_workgroups(wg_tracer, wg_tracer, 1);
+            pass.set_pipeline(&self.pipelines.dye_backward);
+            pass.dispatch_workgroups(wg_tracer, wg_tracer, 1);
+            pass.set_pipeline(&self.pipelines.dye_combine);
+            pass.dispatch_workgroups(wg_tracer, wg_tracer, 1);
+        }
+        self.buffers.tracer.swap();
+
+        // 7. GPU parallel reduction -> SimStats + subtract mean pressure
+        self.encode_reduce(encoder);
+        {
+            let vs = self.vel_swap_index();
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("subtract-mean-p-pass"),
+                timestamp_writes: None,
+            });
+            pass.set_bind_group(0, &self.pipelines.project_bgs[vs], &[]);
+            pass.set_pipeline(&self.pipelines.subtract_mean_p);
+            pass.dispatch_workgroups(wg_vel, wg_vel, 1);
+        }
+    }
+
+    pub fn encode_reduce(&self, encoder: &mut wgpu::CommandEncoder) {
+        let vs = self.vel_swap_index();
+        let ts = self.tracer_swap_index();
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("reduce-stats-pass"),
+            timestamp_writes: None,
+        });
+        pass.set_pipeline(&self.pipelines.reduce_vel);
+        pass.set_bind_group(0, &self.pipelines.reduce_vel_bgs[vs], &[]);
+        pass.dispatch_workgroups(self.buffers.vel_blocks, 1, 1);
+
+        pass.set_pipeline(&self.pipelines.reduce_tracer);
+        pass.set_bind_group(0, &self.pipelines.reduce_params_bg, &[]);
+        pass.set_bind_group(1, &self.pipelines.reduce_tracer_bgs[ts], &[]);
+        pass.dispatch_workgroups(self.buffers.tracer_blocks, 1, 1);
+
+        pass.set_pipeline(&self.pipelines.reduce_finalize);
+        pass.set_bind_group(0, &self.pipelines.reduce_params_bg, &[]);
+        pass.set_bind_group(2, &self.pipelines.reduce_finalize_bg, &[]);
+        pass.dispatch_workgroups(1, 1, 1);
+    }
+
+    pub fn schedule_stats_copy(&mut self, encoder: &mut wgpu::CommandEncoder) {
+        if matches!(self.readback_state, ReadbackState::Idle) {
+            encoder.copy_buffer_to_buffer(
+                &self.buffers.stats,
+                0,
+                &self.stats_staging,
+                0,
+                std::mem::size_of::<SimStats>() as u64,
+            );
+            self.readback_state = ReadbackState::Copied;
+        }
+    }
+
+    pub fn begin_stats_map(&mut self) {
+        if matches!(self.readback_state, ReadbackState::Copied) {
+            let ready = Arc::new(AtomicBool::new(false));
+            let flag = ready.clone();
+            self.stats_staging
+                .slice(..)
+                .map_async(wgpu::MapMode::Read, move |res| {
+                    if res.is_ok() {
+                        flag.store(true, Ordering::Release);
+                    }
+                });
+            self.readback_state = ReadbackState::Mapping(ready);
+        }
+    }
+
+    pub fn poll_stats(&mut self, device: &wgpu::Device) {
+        let _ = device.poll(wgpu::PollType::Poll);
+        let done = match &self.readback_state {
+            ReadbackState::Mapping(flag) => flag.load(Ordering::Acquire),
+            _ => false,
+        };
+        if done {
+            {
+                let view = self
+                    .stats_staging
+                    .slice(..)
+                    .get_mapped_range()
+                    .expect("failed to map stats staging range");
+                self.cached_stats = *bytemuck::from_bytes::<SimStats>(&view);
+            }
+            self.stats_staging.unmap();
+            self.readback_state = ReadbackState::Idle;
+        }
+    }
+}

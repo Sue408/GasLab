@@ -1,12 +1,16 @@
 use bytemuck::{Pod, Zeroable};
 
+use crate::config::ViewLayoutState;
+use crate::fluid::fields::FluidBuffers;
+use crate::layout::WorkspaceLayout;
+
 pub const MAX_PANELS: usize = 5;
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 pub struct PanelUniform {
     pub rect_px: [f32; 4],
-    pub surface_size: [f32; 2],
+    pub grid_dims: [u32; 2],
     pub corner_radius_px: f32,
     pub view_mode: u32,
     pub pointer_uv: [f32; 2],
@@ -16,15 +20,127 @@ pub struct PanelUniform {
     pub flags: u32,
 }
 
+#[allow(clippy::too_many_arguments)]
+pub fn build_panel_uniforms(
+    layout: &WorkspaceLayout,
+    views: &ViewLayoutState,
+    grid_dims: [u32; 2],
+    ppp: f32,
+    pointer_uv: [f32; 2],
+    brush_radius_uv: f32,
+    time_sec: f32,
+    accent_rgb: [f32; 3],
+    base_flags: u32,
+) -> Vec<PanelUniform> {
+    let mut out = Vec::with_capacity(MAX_PANELS);
+    let main_px = layout.sim_viewport.scale(ppp);
+    out.push(PanelUniform {
+        rect_px: [main_px.x, main_px.y, main_px.w, main_px.h],
+        grid_dims,
+        corner_radius_px: 20.0 * ppp,
+        view_mode: views.main as u32,
+        pointer_uv,
+        brush_radius_uv,
+        time_sec,
+        accent_rgb,
+        flags: base_flags | 4,
+    });
+
+    for (i, card_opt) in layout.diag_cards.iter().enumerate() {
+        let Some(card) = card_opt else { continue };
+        let px = card.scale(ppp);
+        out.push(PanelUniform {
+            rect_px: [px.x, px.y, px.w, px.h],
+            grid_dims,
+            corner_radius_px: 12.0 * ppp,
+            view_mode: views.diag_slots[i] as u32,
+            pointer_uv,
+            brush_radius_uv,
+            time_sec,
+            accent_rgb,
+            flags: base_flags,
+        });
+    }
+    out
+}
+
 pub struct PanelRenderer {
     pipeline: wgpu::RenderPipeline,
     uniform_buffer: wgpu::Buffer,
-    bind_group: wgpu::BindGroup,
+    panel_bind_group: wgpu::BindGroup,
+    fields_bgl: wgpu::BindGroupLayout,
+    field_bgs: [[wgpu::BindGroup; 2]; 2],
     slot_stride: u32,
 }
 
+fn ro_storage_frag(binding: u32) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Storage { read_only: true },
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
+        count: None,
+    }
+}
+
+fn build_field_bgs(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    buffers: &FluidBuffers,
+) -> [[wgpu::BindGroup; 2]; 2] {
+    let u_pair = [&buffers.u.a, &buffers.u.b];
+    let v_pair = [&buffers.v.a, &buffers.v.b];
+    let t_pair = [&buffers.tracer.a, &buffers.tracer.b];
+
+    std::array::from_fn(|vs| {
+        std::array::from_fn(|ts| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("display-fields-bg"),
+                layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: u_pair[vs].as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: v_pair[vs].as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: buffers.p.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: buffers.omega.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: buffers.temperature.a.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: t_pair[ts].as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 6,
+                        resource: buffers.stats.as_entire_binding(),
+                    },
+                ],
+            })
+        })
+    })
+}
+
 impl PanelRenderer {
-    pub fn new(device: &wgpu::Device, target_format: wgpu::TextureFormat) -> Self {
+    pub fn new(
+        device: &wgpu::Device,
+        target_format: wgpu::TextureFormat,
+        buffers: &FluidBuffers,
+    ) -> Self {
         let align = device.limits().min_uniform_buffer_offset_alignment.max(256);
         let raw_size = std::mem::size_of::<PanelUniform>() as u32;
         let slot_stride = raw_size.div_ceil(align) * align;
@@ -36,7 +152,7 @@ impl PanelRenderer {
             mapped_at_creation: false,
         });
 
-        let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        let panel_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("panel-bgl"),
             entries: &[wgpu::BindGroupLayoutEntry {
                 binding: 0,
@@ -50,9 +166,22 @@ impl PanelRenderer {
             }],
         });
 
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let fields_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("display-fields-bgl"),
+            entries: &[
+                ro_storage_frag(0),
+                ro_storage_frag(1),
+                ro_storage_frag(2),
+                ro_storage_frag(3),
+                ro_storage_frag(4),
+                ro_storage_frag(5),
+                ro_storage_frag(6),
+            ],
+        });
+
+        let panel_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("panel-bg"),
-            layout: &bind_group_layout,
+            layout: &panel_bgl,
             entries: &[wgpu::BindGroupEntry {
                 binding: 0,
                 resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
@@ -63,6 +192,8 @@ impl PanelRenderer {
             }],
         });
 
+        let field_bgs = build_field_bgs(device, &fields_bgl, buffers);
+
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("display-shader"),
             source: wgpu::ShaderSource::Wgsl(include_str!("shaders/display.wgsl").into()),
@@ -70,7 +201,7 @@ impl PanelRenderer {
 
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("panel-pipeline-layout"),
-            bind_group_layouts: &[Some(&bind_group_layout)],
+            bind_group_layouts: &[Some(&panel_bgl), Some(&fields_bgl)],
             immediate_size: 0,
         });
 
@@ -103,9 +234,15 @@ impl PanelRenderer {
         Self {
             pipeline,
             uniform_buffer,
-            bind_group,
+            panel_bind_group,
+            fields_bgl,
+            field_bgs,
             slot_stride,
         }
+    }
+
+    pub fn rebind_fields(&mut self, device: &wgpu::Device, buffers: &FluidBuffers) {
+        self.field_bgs = build_field_bgs(device, &self.fields_bgl, buffers);
     }
 
     pub fn write_panels(&self, queue: &wgpu::Queue, panels: &[PanelUniform]) {
@@ -125,10 +262,13 @@ impl PanelRenderer {
         &'a self,
         pass: &mut wgpu::RenderPass<'a>,
         panels: &[PanelUniform],
+        vel_swap: usize,
+        tracer_swap: usize,
         surface_w: u32,
         surface_h: u32,
     ) {
         pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(1, &self.field_bgs[vel_swap][tracer_swap], &[]);
         for (i, panel) in panels.iter().enumerate() {
             let x = (panel.rect_px[0].floor().max(0.0) as u32).min(surface_w);
             let y = (panel.rect_px[1].floor().max(0.0) as u32).min(surface_h);
@@ -141,7 +281,7 @@ impl PanelRenderer {
             }
             let dynamic_offset = self.slot_stride * i as u32;
             pass.set_scissor_rect(x, y, w, h);
-            pass.set_bind_group(0, &self.bind_group, &[dynamic_offset]);
+            pass.set_bind_group(0, &self.panel_bind_group, &[dynamic_offset]);
             pass.draw(0..3, 0..1);
         }
         pass.set_scissor_rect(0, 0, surface_w, surface_h);
@@ -151,6 +291,7 @@ impl PanelRenderer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fluid::fields::GridDims;
 
     #[test]
     fn panel_uniform_matches_wgsl_layout() {
@@ -180,10 +321,11 @@ mod tests {
         }))
         .expect("headless GPU device creation failed");
 
-        let renderer = PanelRenderer::new(&device, wgpu::TextureFormat::Bgra8UnormSrgb);
+        let buffers = FluidBuffers::new(&device, GridDims::new(64, 64));
+        let renderer = PanelRenderer::new(&device, wgpu::TextureFormat::Bgra8Unorm, &buffers);
         let sample = PanelUniform {
             rect_px: [0.0, 0.0, 256.0, 256.0],
-            surface_size: [256.0, 256.0],
+            grid_dims: [64, 64],
             corner_radius_px: 12.0,
             view_mode: 0,
             pointer_uv: [0.5, 0.5],

@@ -45,16 +45,6 @@ impl ViewKind {
             Self::Temperature => "04",
         }
     }
-
-    pub const fn placeholder_metric(self) -> (&'static str, &'static str) {
-        match self {
-            Self::Tracer => ("smoke", "0.00"),
-            Self::Velocity => ("max", "0.00 u/s"),
-            Self::Pressure => ("Δp", "0.00"),
-            Self::Vorticity => ("peak", "0.00 ω"),
-            Self::Temperature => ("range", "0.0 … 0.0"),
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -147,9 +137,9 @@ impl Default for SimConfig {
         Self {
             paused: false,
             sim_speed: 1.0,
-            vel_grid: 512,
-            tracer_grid: 1024,
-            pressure_solver: PressureSolverKind::Multigrid,
+            vel_grid: 256,
+            tracer_grid: 512,
+            pressure_solver: PressureSolverKind::Rbgs,
             buoyancy: 1.0,
             temp_relax: 0.15,
             vorticity: 0.60,

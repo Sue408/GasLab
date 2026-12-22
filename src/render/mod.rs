@@ -3,31 +3,44 @@ pub mod panels;
 use egui_wgpu::{Renderer as EguiRenderer, RendererOptions, ScreenDescriptor};
 use panels::{PanelRenderer, PanelUniform};
 
+use crate::fluid::fields::FluidBuffers;
+
 pub struct Renderer {
     panels: PanelRenderer,
     egui: EguiRenderer,
 }
 
 impl Renderer {
-    pub fn new(device: &wgpu::Device, target_format: wgpu::TextureFormat) -> Self {
-        let panels = PanelRenderer::new(device, target_format);
+    pub fn new(
+        device: &wgpu::Device,
+        target_format: wgpu::TextureFormat,
+        buffers: &FluidBuffers,
+    ) -> Self {
+        let panels = PanelRenderer::new(device, target_format, buffers);
         let egui = EguiRenderer::new(device, target_format, RendererOptions::default());
         Self { panels, egui }
     }
 
+    pub fn rebind_fields(&mut self, device: &wgpu::Device, buffers: &FluidBuffers) {
+        self.panels.rebind_fields(device, buffers);
+    }
+
     #[allow(clippy::too_many_arguments)]
-    pub fn render_frame(
+    pub fn encode_frame(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
         target_view: &wgpu::TextureView,
         surface_w: u32,
         surface_h: u32,
         pixels_per_point: f32,
         panel_uniforms: &[PanelUniform],
+        vel_swap: usize,
+        tracer_swap: usize,
         egui_ctx: &egui::Context,
         full_output: egui::FullOutput,
-    ) {
+    ) -> (Vec<wgpu::CommandBuffer>, Vec<egui::TextureId>) {
         self.panels.write_panels(queue, panel_uniforms);
 
         let screen_desc = ScreenDescriptor {
@@ -42,14 +55,9 @@ impl Renderer {
         }
 
         let paint_jobs = egui_ctx.tessellate(full_output.shapes, full_output.pixels_per_point);
-
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("frame-encoder"),
-        });
-
         let extra_cmds =
             self.egui
-                .update_buffers(device, queue, &mut encoder, &paint_jobs, &screen_desc);
+                .update_buffers(device, queue, encoder, &paint_jobs, &screen_desc);
 
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -60,9 +68,9 @@ impl Renderer {
                     resolve_target: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: 0.002,
-                            g: 0.004,
-                            b: 0.008,
+                            r: 4.0 / 255.0,
+                            g: 6.0 / 255.0,
+                            b: 10.0 / 255.0,
                             a: 1.0,
                         }),
                         store: wgpu::StoreOp::Store,
@@ -74,20 +82,27 @@ impl Renderer {
                 multiview_mask: None,
             });
 
-            self.panels
-                .render(&mut pass, panel_uniforms, surface_w, surface_h);
+            self.panels.render(
+                &mut pass,
+                panel_uniforms,
+                vel_swap,
+                tracer_swap,
+                surface_w,
+                surface_h,
+            );
 
             let mut pass = pass.forget_lifetime();
             self.egui.render(&mut pass, &paint_jobs, &screen_desc);
         }
 
-        queue.submit(
-            extra_cmds
-                .into_iter()
-                .chain(std::iter::once(encoder.finish())),
-        );
+        (
+            extra_cmds,
+            full_output.textures_delta.free.iter().copied().collect(),
+        )
+    }
 
-        for id in &full_output.textures_delta.free {
+    pub fn free_textures(&mut self, ids: &[egui::TextureId]) {
+        for id in ids {
             self.egui.free_texture(id);
         }
     }

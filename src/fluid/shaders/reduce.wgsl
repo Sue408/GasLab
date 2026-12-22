@@ -1,0 +1,228 @@
+struct SimParams {
+    vel_n: u32,
+    tracer_n: u32,
+    dt: f32,
+    dx: f32,
+    vorticity_eps: f32,
+    rbgs_color: u32,
+    vel_blocks: u32,
+    tracer_blocks: u32,
+};
+
+struct VelPartialBlock {
+    max_speed: f32,
+    min_p: f32,
+    max_p: f32,
+    sum_p: f32,
+    max_vort: f32,
+    min_temp: f32,
+    max_temp: f32,
+    _pad: f32,
+};
+
+struct SimStats {
+    max_speed: f32,
+    max_pressure: f32,
+    mean_p: f32,
+    max_vort: f32,
+    min_temp: f32,
+    max_temp: f32,
+    max_smoke: f32,
+    _pad: f32,
+};
+
+@group(0) @binding(0) var<uniform> params: SimParams;
+@group(0) @binding(1) var<storage, read> u_field: array<f32>;
+@group(0) @binding(2) var<storage, read> v_field: array<f32>;
+@group(0) @binding(3) var<storage, read> p_field: array<f32>;
+@group(0) @binding(4) var<storage, read> omega_field: array<f32>;
+@group(0) @binding(5) var<storage, read> temp_field: array<f32>;
+@group(0) @binding(6) var<storage, read_write> vel_partials: array<VelPartialBlock>;
+
+@group(1) @binding(0) var<storage, read> tracer: array<vec4<f32>>;
+@group(1) @binding(1) var<storage, read_write> tracer_partials: array<f32>;
+
+@group(2) @binding(0) var<storage, read> vel_partials_ro: array<VelPartialBlock>;
+@group(2) @binding(1) var<storage, read> tracer_partials_ro: array<f32>;
+@group(2) @binding(2) var<storage, read_write> stats_out: SimStats;
+
+var<workgroup> sh_speed: array<f32, 256>;
+var<workgroup> sh_min_p: array<f32, 256>;
+var<workgroup> sh_max_p: array<f32, 256>;
+var<workgroup> sh_sum_p: array<f32, 256>;
+var<workgroup> sh_vort: array<f32, 256>;
+var<workgroup> sh_min_t: array<f32, 256>;
+var<workgroup> sh_max_t: array<f32, 256>;
+var<workgroup> sh_smoke: array<f32, 256>;
+
+@compute @workgroup_size(256)
+fn reduce_vel_pass1(
+    @builtin(global_invocation_id) gid: vec3<u32>,
+    @builtin(local_invocation_id) lid: vec3<u32>,
+    @builtin(workgroup_id) wgid: vec3<u32>,
+) {
+    let n = params.vel_n;
+    let total = n * n;
+    let idx = gid.x;
+    let l = lid.x;
+
+    if idx < total {
+        let j = idx / n;
+        let i = idx - j * n;
+        let u_stride = n + 1u;
+        let uc = 0.5 * (u_field[j * u_stride + i] + u_field[j * u_stride + i + 1u]);
+        let vc = 0.5 * (v_field[j * n + i] + v_field[(j + 1u) * n + i]);
+        sh_speed[l] = length(vec2<f32>(uc, vc));
+
+        let pv = p_field[idx];
+        sh_min_p[l] = pv;
+        sh_max_p[l] = pv;
+        sh_sum_p[l] = pv;
+        sh_vort[l] = abs(omega_field[idx]);
+
+        let tv = temp_field[idx];
+        sh_min_t[l] = tv;
+        sh_max_t[l] = tv;
+    } else {
+        sh_speed[l] = 0.0;
+        sh_min_p[l] = 1e30;
+        sh_max_p[l] = -1e30;
+        sh_sum_p[l] = 0.0;
+        sh_vort[l] = 0.0;
+        sh_min_t[l] = 1e30;
+        sh_max_t[l] = -1e30;
+    }
+
+    workgroupBarrier();
+    var stride = 128u;
+    while stride > 0u {
+        if l < stride {
+            sh_speed[l] = max(sh_speed[l], sh_speed[l + stride]);
+            sh_min_p[l] = min(sh_min_p[l], sh_min_p[l + stride]);
+            sh_max_p[l] = max(sh_max_p[l], sh_max_p[l + stride]);
+            sh_sum_p[l] += sh_sum_p[l + stride];
+            sh_vort[l] = max(sh_vort[l], sh_vort[l + stride]);
+            sh_min_t[l] = min(sh_min_t[l], sh_min_t[l + stride]);
+            sh_max_t[l] = max(sh_max_t[l], sh_max_t[l + stride]);
+        }
+        workgroupBarrier();
+        stride >>= 1u;
+    }
+
+    if l == 0u {
+        vel_partials[wgid.x] = VelPartialBlock(
+            sh_speed[0],
+            sh_min_p[0],
+            sh_max_p[0],
+            sh_sum_p[0],
+            sh_vort[0],
+            sh_min_t[0],
+            sh_max_t[0],
+            0.0,
+        );
+    }
+}
+
+@compute @workgroup_size(256)
+fn reduce_tracer_pass1(
+    @builtin(global_invocation_id) gid: vec3<u32>,
+    @builtin(local_invocation_id) lid: vec3<u32>,
+    @builtin(workgroup_id) wgid: vec3<u32>,
+) {
+    let total = params.tracer_n * params.tracer_n;
+    let idx = gid.x;
+    let l = lid.x;
+
+    sh_smoke[l] = select(0.0, tracer[idx].w, idx < total);
+    workgroupBarrier();
+
+    var stride = 128u;
+    while stride > 0u {
+        if l < stride {
+            sh_smoke[l] = max(sh_smoke[l], sh_smoke[l + stride]);
+        }
+        workgroupBarrier();
+        stride >>= 1u;
+    }
+
+    if l == 0u {
+        tracer_partials[wgid.x] = sh_smoke[0];
+    }
+}
+
+@compute @workgroup_size(256)
+fn reduce_finalize(@builtin(local_invocation_id) lid: vec3<u32>) {
+    let l = lid.x;
+
+    var max_speed = 0.0;
+    var min_p = 1e30;
+    var max_p = -1e30;
+    var sum_p = 0.0;
+    var max_vort = 0.0;
+    var min_t = 1e30;
+    var max_t = -1e30;
+
+    var idx = l;
+    while idx < params.vel_blocks {
+        let blk = vel_partials_ro[idx];
+        max_speed = max(max_speed, blk.max_speed);
+        min_p = min(min_p, blk.min_p);
+        max_p = max(max_p, blk.max_p);
+        sum_p += blk.sum_p;
+        max_vort = max(max_vort, blk.max_vort);
+        min_t = min(min_t, blk.min_temp);
+        max_t = max(max_t, blk.max_temp);
+        idx += 256u;
+    }
+
+    var max_smoke = 0.0;
+    var tidx = l;
+    while tidx < params.tracer_blocks {
+        max_smoke = max(max_smoke, tracer_partials_ro[tidx]);
+        tidx += 256u;
+    }
+
+    sh_speed[l] = max_speed;
+    sh_min_p[l] = min_p;
+    sh_max_p[l] = max_p;
+    sh_sum_p[l] = sum_p;
+    sh_vort[l] = max_vort;
+    sh_min_t[l] = min_t;
+    sh_max_t[l] = max_t;
+    sh_smoke[l] = max_smoke;
+
+    workgroupBarrier();
+    var stride = 128u;
+    while stride > 0u {
+        if l < stride {
+            sh_speed[l] = max(sh_speed[l], sh_speed[l + stride]);
+            sh_min_p[l] = min(sh_min_p[l], sh_min_p[l + stride]);
+            sh_max_p[l] = max(sh_max_p[l], sh_max_p[l + stride]);
+            sh_sum_p[l] += sh_sum_p[l + stride];
+            sh_vort[l] = max(sh_vort[l], sh_vort[l + stride]);
+            sh_min_t[l] = min(sh_min_t[l], sh_min_t[l + stride]);
+            sh_max_t[l] = max(sh_max_t[l], sh_max_t[l + stride]);
+            sh_smoke[l] = max(sh_smoke[l], sh_smoke[l + stride]);
+        }
+        workgroupBarrier();
+        stride >>= 1u;
+    }
+
+    if l == 0u {
+        let cells = f32(params.vel_n * params.vel_n);
+        let mean_p = sh_sum_p[0] / max(cells, 1.0);
+        let max_pressure = max(abs(sh_max_p[0] - mean_p), abs(sh_min_p[0] - mean_p));
+        let clean_min_t = select(0.0, sh_min_t[0], sh_min_t[0] < 1e20);
+        let clean_max_t = select(0.0, sh_max_t[0], sh_max_t[0] > -1e20);
+        stats_out = SimStats(
+            sh_speed[0],
+            max_pressure,
+            mean_p,
+            sh_vort[0],
+            clean_min_t,
+            clean_max_t,
+            sh_smoke[0],
+            0.0,
+        );
+    }
+}

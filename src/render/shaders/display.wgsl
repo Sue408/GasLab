@@ -1,6 +1,6 @@
 struct PanelUniform {
     rect_px: vec4<f32>,      // x, y, w, h in physical pixels
-    surface_size: vec2<f32>, // surface width, height in physical pixels
+    grid_dims: vec2<u32>,    // vel_n, tracer_n
     corner_radius_px: f32,
     view_mode: u32,          // 0=Tracer, 1=Velocity, 2=Pressure, 3=Vorticity, 4=Temperature
     pointer_uv: vec2<f32>,   // [0,1]^2 in sim domain, negative when outside
@@ -10,8 +10,26 @@ struct PanelUniform {
     flags: u32,              // bit0=LMB, bit1=RMB, bit2=is_main
 };
 
-@group(0) @binding(0)
-var<uniform> panel: PanelUniform;
+struct SimStats {
+    max_speed: f32,
+    max_pressure: f32,
+    mean_p: f32,
+    max_vort: f32,
+    min_temp: f32,
+    max_temp: f32,
+    max_smoke: f32,
+    _pad: f32,
+};
+
+@group(0) @binding(0) var<uniform> panel: PanelUniform;
+
+@group(1) @binding(0) var<storage, read> u_field: array<f32>;
+@group(1) @binding(1) var<storage, read> v_field: array<f32>;
+@group(1) @binding(2) var<storage, read> p_field: array<f32>;
+@group(1) @binding(3) var<storage, read> omega_field: array<f32>;
+@group(1) @binding(4) var<storage, read> temp_field: array<f32>;
+@group(1) @binding(5) var<storage, read> tracer_field: array<vec4<f32>>;
+@group(1) @binding(6) var<storage, read> stats: SimStats;
 
 struct VsOut {
     @builtin(position) pos: vec4<f32>,
@@ -31,77 +49,198 @@ fn rounded_box_sdf(p: vec2<f32>, half_size: vec2<f32>, radius: f32) -> f32 {
     return length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - radius;
 }
 
-fn swirl_pattern(uv: vec2<f32>, t: f32) -> vec2<f32> {
-    let p = uv - vec2<f32>(0.5, 0.5);
-    let r = length(p);
-    let a = atan2(p.y, p.x) + sin(r * 7.0 - t * 0.9) * 0.65;
-    return vec2<f32>(cos(a), sin(a)) * exp(-r * 2.2);
+fn linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
+    let x = max(c, vec3<f32>(0.0));
+    let lo = x * 12.92;
+    let hi = 1.055 * pow(x, vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055);
+    return select(hi, lo, x <= vec3<f32>(0.0031308));
 }
 
-fn eval_tracer(uv: vec2<f32>, t: f32) -> vec3<f32> {
-    let bg = mix(vec3<f32>(0.028, 0.052, 0.082), vec3<f32>(0.012, 0.022, 0.036), uv.y);
+fn oklab_to_linear_srgb(lab: vec3<f32>) -> vec3<f32> {
+    let l_ = lab.x + 0.3963377774 * lab.y + 0.2158037573 * lab.z;
+    let m_ = lab.x - 0.1055613458 * lab.y - 0.0638541728 * lab.z;
+    let s_ = lab.x - 0.0894841775 * lab.y - 1.2914855480 * lab.z;
 
-    let c1 = vec2<f32>(0.36 + 0.09 * cos(t * 0.35), 0.54 + 0.08 * sin(t * 0.42));
-    let c2 = vec2<f32>(0.64 + 0.08 * sin(t * 0.31), 0.42 + 0.09 * cos(t * 0.27));
-    let c3 = vec2<f32>(0.52 + 0.07 * cos(t * 0.47 + 1.4), 0.62 + 0.06 * sin(t * 0.38));
+    let l = l_ * l_ * l_;
+    let m = m_ * m_ * m_;
+    let s = s_ * s_ * s_;
 
-    let g1 = exp(-dot(uv - c1, uv - c1) * 14.0);
-    let g2 = exp(-dot(uv - c2, uv - c2) * 16.0);
-    let g3 = exp(-dot(uv - c3, uv - c3) * 18.0);
+    return vec3<f32>(
+         4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
+        -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
+        -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s,
+    );
+}
 
-    var col = bg;
-    col += vec3<f32>(0.384, 0.918, 0.827) * g1 * 0.42;
-    col += vec3<f32>(0.965, 0.741, 0.310) * g2 * 0.36;
-    col += vec3<f32>(0.984, 0.443, 0.522) * g3 * 0.30;
+fn sample_vel(uv: vec2<f32>) -> vec2<f32> {
+    let n = panel.grid_dims.x;
+    let fn_ = f32(n);
 
-    // Subtle observation grid
+    let ux = clamp(uv.x * fn_, 0.0, fn_);
+    let uy = clamp(uv.y * fn_ - 0.5, 0.0, fn_ - 1.0);
+    let ui0 = u32(floor(ux));
+    let uj0 = u32(floor(uy));
+    let ui1 = min(ui0 + 1u, n);
+    let uj1 = min(uj0 + 1u, n - 1u);
+    let utx = ux - f32(ui0);
+    let uty = uy - f32(uj0);
+    let u_stride = n + 1u;
+    let u_val = mix(
+        mix(u_field[uj0 * u_stride + ui0], u_field[uj0 * u_stride + ui1], utx),
+        mix(u_field[uj1 * u_stride + ui0], u_field[uj1 * u_stride + ui1], utx),
+        uty,
+    );
+
+    let vx = clamp(uv.x * fn_ - 0.5, 0.0, fn_ - 1.0);
+    let vy = clamp(uv.y * fn_, 0.0, fn_);
+    let vi0 = u32(floor(vx));
+    let vj0 = u32(floor(vy));
+    let vi1 = min(vi0 + 1u, n - 1u);
+    let vj1 = min(vj0 + 1u, n);
+    let vtx = vx - f32(vi0);
+    let vty = vy - f32(vj0);
+    let v_val = mix(
+        mix(v_field[vj0 * n + vi0], v_field[vj0 * n + vi1], vtx),
+        mix(v_field[vj1 * n + vi0], v_field[vj1 * n + vi1], vtx),
+        vty,
+    );
+
+    return vec2<f32>(u_val, v_val);
+}
+
+fn sample_cell_p(uv: vec2<f32>) -> f32 {
+    let n = panel.grid_dims.x;
+    let fx = clamp(uv.x * f32(n) - 0.5, 0.0, f32(n - 1u));
+    let fy = clamp(uv.y * f32(n) - 0.5, 0.0, f32(n - 1u));
+    let i0 = u32(floor(fx));
+    let j0 = u32(floor(fy));
+    let i1 = min(i0 + 1u, n - 1u);
+    let j1 = min(j0 + 1u, n - 1u);
+    let tx = fx - f32(i0);
+    let ty = fy - f32(j0);
+    return mix(
+        mix(p_field[j0 * n + i0], p_field[j0 * n + i1], tx),
+        mix(p_field[j1 * n + i0], p_field[j1 * n + i1], tx),
+        ty,
+    );
+}
+
+fn sample_cell_omega(uv: vec2<f32>) -> f32 {
+    let n = panel.grid_dims.x;
+    let fx = clamp(uv.x * f32(n) - 0.5, 0.0, f32(n - 1u));
+    let fy = clamp(uv.y * f32(n) - 0.5, 0.0, f32(n - 1u));
+    let i0 = u32(floor(fx));
+    let j0 = u32(floor(fy));
+    let i1 = min(i0 + 1u, n - 1u);
+    let j1 = min(j0 + 1u, n - 1u);
+    let tx = fx - f32(i0);
+    let ty = fy - f32(j0);
+    return mix(
+        mix(omega_field[j0 * n + i0], omega_field[j0 * n + i1], tx),
+        mix(omega_field[j1 * n + i0], omega_field[j1 * n + i1], tx),
+        ty,
+    );
+}
+
+fn sample_cell_temp(uv: vec2<f32>) -> f32 {
+    let n = panel.grid_dims.x;
+    let fx = clamp(uv.x * f32(n) - 0.5, 0.0, f32(n - 1u));
+    let fy = clamp(uv.y * f32(n) - 0.5, 0.0, f32(n - 1u));
+    let i0 = u32(floor(fx));
+    let j0 = u32(floor(fy));
+    let i1 = min(i0 + 1u, n - 1u);
+    let j1 = min(j0 + 1u, n - 1u);
+    let tx = fx - f32(i0);
+    let ty = fy - f32(j0);
+    return mix(
+        mix(temp_field[j0 * n + i0], temp_field[j0 * n + i1], tx),
+        mix(temp_field[j1 * n + i0], temp_field[j1 * n + i1], tx),
+        ty,
+    );
+}
+
+fn sample_tracer(uv: vec2<f32>) -> vec4<f32> {
+    let tn = panel.grid_dims.y;
+    let fx = clamp(uv.x * f32(tn) - 0.5, 0.0, f32(tn - 1u));
+    let fy = clamp(uv.y * f32(tn) - 0.5, 0.0, f32(tn - 1u));
+    let i0 = u32(floor(fx));
+    let j0 = u32(floor(fy));
+    let i1 = min(i0 + 1u, tn - 1u);
+    let j1 = min(j0 + 1u, tn - 1u);
+    let tx = fx - f32(i0);
+    let ty = fy - f32(j0);
+    return mix(
+        mix(tracer_field[j0 * tn + i0], tracer_field[j0 * tn + i1], tx),
+        mix(tracer_field[j1 * tn + i0], tracer_field[j1 * tn + i1], tx),
+        ty,
+    );
+}
+
+fn eval_tracer(uv: vec2<f32>) -> vec3<f32> {
+    var bg = mix(vec3<f32>(0.032, 0.056, 0.088), vec3<f32>(0.016, 0.026, 0.042), uv.y);
     let grid = abs(fract(uv * 16.0 - 0.5) - 0.5) / 0.5;
     let line = 1.0 - smoothstep(0.0, 0.045, min(grid.x, grid.y));
-    col += vec3<f32>(0.45, 0.62, 0.74) * line * 0.035;
-    return col;
-}
+    bg += vec3<f32>(0.42, 0.56, 0.68) * line * 0.04;
 
-fn eval_velocity(uv: vec2<f32>, t: f32) -> vec3<f32> {
-    let v = swirl_pattern(uv, t);
-    let speed = clamp(length(v) * 1.45, 0.0, 1.0);
-    let low = mix(vec3<f32>(0.03, 0.04, 0.07), vec3<f32>(0.85, 0.16, 0.20), clamp(speed * 1.7, 0.0, 1.0));
-    return mix(low, vec3<f32>(0.98, 0.86, 0.28), smoothstep(0.45, 1.0, speed));
-}
-
-fn eval_pressure(uv: vec2<f32>, t: f32) -> vec3<f32> {
-    let d1 = length(uv - vec2<f32>(0.42 + 0.06 * sin(t * 0.4), 0.55));
-    let d2 = length(uv - vec2<f32>(0.64 - 0.05 * cos(t * 0.35), 0.40));
-    let p = exp(-d2 * d2 * 18.0) - exp(-d1 * d1 * 18.0);
-    let neg = vec3<f32>(0.24, 0.62, 0.96);
-    let mid = vec3<f32>(0.04, 0.06, 0.09);
-    let pos = vec3<f32>(0.95, 0.32, 0.42);
-    if p < 0.0 {
-        return mix(mid, neg, clamp(-p * 1.3, 0.0, 1.0));
+    let tr = sample_tracer(uv);
+    let smoke = max(tr.w, 0.0);
+    if smoke < 1e-4 {
+        return bg;
     }
-    return mix(mid, pos, clamp(p * 1.3, 0.0, 1.0));
+
+    let inv_s = 1.0 / max(smoke, 1e-4);
+    let lab = vec3<f32>(
+        clamp(tr.x * inv_s, 0.0, 1.0),
+        clamp(tr.y * inv_s, -0.40, 0.40),
+        clamp(tr.z * inv_s, -0.40, 0.40),
+    );
+    let rgb_lin = clamp(oklab_to_linear_srgb(lab), vec3<f32>(0.0), vec3<f32>(1.0));
+    let rgb_srgb = linear_to_srgb(rgb_lin);
+
+    // Beer-Lambert thickness-to-opacity mapping
+    let opacity = 1.0 - exp(-2.4 * smoke);
+    return mix(bg, rgb_srgb, opacity);
 }
 
-fn eval_vorticity(uv: vec2<f32>, t: f32) -> vec3<f32> {
-    let p = uv - vec2<f32>(0.5, 0.5);
-    let w = sin(p.x * 11.0 + t * 0.5) * cos(p.y * 11.0 - t * 0.4) * exp(-dot(p, p) * 6.5);
-    let neg = vec3<f32>(0.62, 0.35, 0.92);
+fn eval_velocity(uv: vec2<f32>) -> vec3<f32> {
+    let v = sample_vel(uv);
+    let norm = max(stats.max_speed, 0.25);
+    let speed = clamp(length(v) / norm, 0.0, 1.0);
+    let low = mix(vec3<f32>(0.03, 0.04, 0.07), vec3<f32>(0.86, 0.17, 0.22), clamp(speed * 1.8, 0.0, 1.0));
+    return mix(low, vec3<f32>(0.98, 0.88, 0.30), smoothstep(0.48, 1.0, speed));
+}
+
+fn eval_pressure(uv: vec2<f32>) -> vec3<f32> {
+    let p = sample_cell_p(uv) - stats.mean_p;
+    let norm = max(stats.max_pressure, 0.05);
+    let v = clamp(p / norm, -1.0, 1.0);
+    let mid = vec3<f32>(0.04, 0.06, 0.09);
+    if v < 0.0 {
+        return mix(mid, vec3<f32>(0.24, 0.64, 0.96), -v);
+    }
+    return mix(mid, vec3<f32>(0.96, 0.32, 0.42), v);
+}
+
+fn eval_vorticity(uv: vec2<f32>) -> vec3<f32> {
+    let w = sample_cell_omega(uv);
+    let norm = max(stats.max_vort, 1.0);
+    let v = clamp(w / norm, -1.0, 1.0);
     let mid = vec3<f32>(0.04, 0.05, 0.08);
-    let pos = vec3<f32>(0.96, 0.78, 0.26);
-    if w < 0.0 {
-        return mix(mid, neg, clamp(-w * 1.8, 0.0, 1.0));
+    if v < 0.0 {
+        return mix(mid, vec3<f32>(0.64, 0.36, 0.94), -v);
     }
-    return mix(mid, pos, clamp(w * 1.8, 0.0, 1.0));
+    return mix(mid, vec3<f32>(0.96, 0.78, 0.28), v);
 }
 
-fn eval_temperature(uv: vec2<f32>, t: f32) -> vec3<f32> {
-    let hot = exp(-dot(uv - vec2<f32>(0.62, 0.38 + 0.04 * sin(t * 0.5)), uv - vec2<f32>(0.62, 0.38 + 0.04 * sin(t * 0.5))) * 15.0);
-    let cold = exp(-dot(uv - vec2<f32>(0.38, 0.64 - 0.04 * cos(t * 0.5)), uv - vec2<f32>(0.38, 0.64 - 0.04 * cos(t * 0.5))) * 15.0);
-    let temp = hot - cold;
+fn eval_temperature(uv: vec2<f32>) -> vec3<f32> {
+    let t = sample_cell_temp(uv);
+    let norm = max(max(abs(stats.min_temp), abs(stats.max_temp)), 0.5);
+    let v = clamp(t / norm, -1.0, 1.0);
     let mid = vec3<f32>(0.04, 0.06, 0.09);
-    if temp < 0.0 {
-        return mix(mid, vec3<f32>(0.35, 0.78, 0.98), clamp(-temp * 1.3, 0.0, 1.0));
+    if v < 0.0 {
+        return mix(mid, vec3<f32>(0.34, 0.78, 0.98), -v);
     }
-    return mix(mid, vec3<f32>(0.98, 0.42, 0.48), clamp(temp * 1.3, 0.0, 1.0));
+    return mix(mid, vec3<f32>(0.98, 0.42, 0.48), v);
 }
 
 @fragment
@@ -119,37 +258,31 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let uv = clamp(local_px / size_px, vec2<f32>(0.0), vec2<f32>(1.0));
     var color: vec3<f32>;
     switch panel.view_mode {
-        case 0u: { color = eval_tracer(uv, panel.time_sec); }
-        case 1u: { color = eval_velocity(uv, panel.time_sec); }
-        case 2u: { color = eval_pressure(uv, panel.time_sec); }
-        case 3u: { color = eval_vorticity(uv, panel.time_sec); }
-        default: { color = eval_temperature(uv, panel.time_sec); }
+        case 0u: { color = eval_tracer(uv); }
+        case 1u: { color = eval_velocity(uv); }
+        case 2u: { color = eval_pressure(uv); }
+        case 3u: { color = eval_vorticity(uv); }
+        default: { color = eval_temperature(uv); }
     }
 
-    // Interactive cursor ring in normalized [0, 1]^2 domain to validate coordinate mapping.
     if panel.pointer_uv.x >= 0.0 && panel.pointer_uv.y >= 0.0 {
         let dist = length(uv - panel.pointer_uv);
         let r = max(panel.brush_radius_uv, 0.012);
         let px_uv = 1.25 / max(size_px.x, 1.0);
         let ring = 1.0 - smoothstep(px_uv * 0.8, px_uv * 2.2, abs(dist - r));
         let pressed = (panel.flags & 3u) != 0u;
-        let fill = exp(-dist * dist / max(r * r * 0.35, 1e-5)) * select(0.14, 0.42, pressed);
         let ring_color = select(panel.accent_rgb, vec3<f32>(0.95, 0.98, 1.0), pressed);
-        color += ring_color * (fill + ring * 0.85);
+        color += ring_color * ring * select(0.55, 0.85, pressed);
     }
 
-    // Subtle glass vignette + top highlight on main view
     let is_main = (panel.flags & 4u) != 0u;
     if is_main {
-        let v_dist = length((uv - vec2<f32>(0.5)) * vec2<f32>(1.25, 1.25));
-        color *= 1.0 - smoothstep(0.45, 1.05, v_dist) * 0.32;
-        let sheen = exp(-dot(uv - vec2<f32>(0.22, 0.02), uv - vec2<f32>(0.22, 0.02)) * 4.5);
-        color += vec3<f32>(0.08, 0.10, 0.12) * sheen;
+        let v_dist = length((uv - vec2<f32>(0.5)) * vec2<f32>(1.2, 1.2));
+        color *= 1.0 - smoothstep(0.52, 1.08, v_dist) * 0.24;
     }
 
-    // Crisp 1px inner border along the rounded rect edge
-    let border = 1.0 - smoothstep(0.0, 1.35, abs(sdf + 0.75));
-    color = mix(color, vec3<f32>(0.22, 0.28, 0.36), border * 0.55);
+    let border = 1.0 - smoothstep(0.0, 1.25, abs(sdf + 0.75));
+    color = mix(color, vec3<f32>(0.24, 0.30, 0.38), border * 0.38);
 
     return vec4<f32>(color, alpha);
 }

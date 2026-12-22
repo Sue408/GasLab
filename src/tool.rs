@@ -1,3 +1,6 @@
+use crate::config::FIXED_DT;
+use crate::fluid::fields::{GridDims, SourceUniform, srgb_to_oklab};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolKind {
     Tracer,
@@ -206,6 +209,56 @@ impl CanvasInputState {
         self.lmb_down = false;
         self.rmb_down = false;
         self.drag_origin_uv = None;
+    }
+
+    pub fn build_source_uniform(
+        &self,
+        tool: &ToolState,
+        prev_sim_uv: &mut Option<[f32; 2]>,
+        dims: GridDims,
+        sim_side_pt: f32,
+        substeps: u32,
+    ) -> (SourceUniform, bool) {
+        let mut src = SourceUniform {
+            dt: FIXED_DT,
+            vel_n: dims.vel_n,
+            tracer_n: dims.tracer_n,
+            ..Default::default()
+        };
+
+        let Some(pos) = self.pointer_uv else {
+            *prev_sim_uv = None;
+            return (src, false);
+        };
+
+        let prev = prev_sim_uv.unwrap_or(pos);
+        *prev_sim_uv = Some(pos);
+
+        let inv_steps = 1.0 / (substeps.max(1) as f32);
+        let delta = [
+            (pos[0] - prev[0]) * inv_steps,
+            (pos[1] - prev[1]) * inv_steps,
+        ];
+        let radius_uv = (tool.active_brush_radius_px() / sim_side_pt.max(1.0)).clamp(0.008, 0.25);
+
+        let (mode, strength) = match tool.active {
+            ToolKind::Tracer if self.lmb_down => (1u32, tool.tracer_release),
+            ToolKind::Tracer if self.rmb_down => (2u32, 1.0),
+            ToolKind::Stir if self.lmb_down => (3u32, tool.stir_strength),
+            _ => (0u32, 0.0),
+        };
+        if mode == 0 {
+            return (src, false);
+        }
+
+        src.pos_uv = pos;
+        src.prev_uv = prev;
+        src.delta_uv = delta;
+        src.radius_uv = radius_uv;
+        src.strength = strength;
+        src.color_oklab = srgb_to_oklab(tool.current_swatch().rgb_f32());
+        src.mode = mode;
+        (src, true)
     }
 }
 

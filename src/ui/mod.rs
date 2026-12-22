@@ -3,6 +3,7 @@ mod panels;
 pub mod theme;
 
 use crate::config::{SimConfig, ViewLayoutState};
+use crate::fluid::fields::SimStats;
 use crate::layout::WorkspaceLayout;
 use crate::tool::{ToolKind, ToolState};
 use egui::{
@@ -35,6 +36,7 @@ pub fn build_ui(
     sim: &mut SimConfig,
     views: &ViewLayoutState,
     tool: &mut ToolState,
+    stats: SimStats,
     tune_open: bool,
     fps: f32,
 ) -> UiOutput {
@@ -44,7 +46,7 @@ pub fn build_ui(
     draw_tool_rail(ctx, layout, tool.active, &mut actions);
     draw_viewport_hud(ctx, layout, views, tool, &mut actions);
     panels::draw_context_card(ctx, layout, tool, &mut actions);
-    diag::draw_diag_rail(ctx, layout, views, &mut actions);
+    diag::draw_diag_rail(ctx, layout, views, stats, &mut actions);
 
     if tune_open {
         panels::draw_tune_drawer(ctx, layout, sim, &mut actions);
@@ -90,7 +92,7 @@ fn draw_topbar(
                             mark_rect,
                             CornerRadius::same(9),
                             Stroke::new(1.0, theme::ACCENT_STROKE),
-                            StrokeKind::Inside,
+                            StrokeKind::Middle,
                         );
                         painter.text(
                             mark_rect.center(),

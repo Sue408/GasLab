@@ -1,24 +1,24 @@
 use egui::{Color32, CornerRadius, Stroke, Style, Visuals};
 
-pub const BG_SURFACE: Color32 = Color32::from_rgba_premultiplied(14, 19, 27, 218);
-pub const BG_CARD: Color32 = Color32::from_rgba_premultiplied(12, 18, 26, 214);
-pub const BG_DRAWER: Color32 = Color32::from_rgba_premultiplied(13, 19, 28, 244);
-pub const BG_PILL: Color32 = Color32::from_rgba_premultiplied(11, 16, 24, 196);
-pub const BG_BUTTON: Color32 = Color32::from_rgba_premultiplied(17, 24, 34, 190);
-pub const BG_BUTTON_ACTIVE: Color32 = Color32::from_rgba_premultiplied(36, 48, 64, 225);
-pub const BG_SEGMENT: Color32 = Color32::from_rgba_premultiplied(8, 12, 18, 185);
-pub const SCRIM: Color32 = Color32::from_rgba_premultiplied(2, 5, 9, 130);
+pub const BG_SURFACE: Color32 = Color32::from_rgba_unmultiplied_const(16, 22, 31, 208);
+pub const BG_CARD: Color32 = Color32::from_rgba_unmultiplied_const(12, 18, 26, 214);
+pub const BG_DRAWER: Color32 = Color32::from_rgba_unmultiplied_const(13, 19, 28, 242);
+pub const BG_PILL: Color32 = Color32::from_rgba_unmultiplied_const(11, 16, 24, 192);
+pub const BG_BUTTON: Color32 = Color32::from_rgba_unmultiplied_const(17, 24, 34, 184);
+pub const BG_BUTTON_ACTIVE: Color32 = Color32::from_rgba_unmultiplied_const(36, 48, 64, 225);
+pub const BG_SEGMENT: Color32 = Color32::from_rgba_unmultiplied_const(8, 12, 18, 185);
+pub const SCRIM: Color32 = Color32::from_rgba_unmultiplied_const(2, 5, 9, 130);
 
-pub const LINE: Color32 = Color32::from_rgba_premultiplied(255, 255, 255, 24);
-pub const LINE_STRONG: Color32 = Color32::from_rgba_premultiplied(255, 255, 255, 44);
+pub const LINE: Color32 = Color32::from_rgba_unmultiplied_const(255, 255, 255, 24);
+pub const LINE_STRONG: Color32 = Color32::from_rgba_unmultiplied_const(255, 255, 255, 44);
 pub const TEXT: Color32 = Color32::from_rgb(231, 238, 247);
 pub const MUTED: Color32 = Color32::from_rgb(139, 153, 171);
 pub const FAINT: Color32 = Color32::from_rgb(94, 107, 124);
 
 pub const ACCENT: Color32 = Color32::from_rgb(98, 234, 211);
 pub const ACCENT_TEXT: Color32 = Color32::from_rgb(7, 32, 28);
-pub const ACCENT_DIM: Color32 = Color32::from_rgba_premultiplied(18, 46, 44, 210);
-pub const ACCENT_STROKE: Color32 = Color32::from_rgba_premultiplied(98, 234, 211, 90);
+pub const ACCENT_DIM: Color32 = Color32::from_rgba_unmultiplied_const(98, 234, 211, 36);
+pub const ACCENT_STROKE: Color32 = Color32::from_rgba_unmultiplied_const(98, 234, 211, 84);
 
 pub fn apply_theme(ctx: &egui::Context) {
     let mut style = Style::default();

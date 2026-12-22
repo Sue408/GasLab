@@ -1,0 +1,107 @@
+struct SourceUniform {
+    pos_uv: vec2<f32>,
+    prev_uv: vec2<f32>,
+    delta_uv: vec2<f32>,
+    radius_uv: f32,
+    strength: f32,
+    color_oklab: vec3<f32>,
+    mode: u32, // 0=none, 1=tracer_add, 2=tracer_erase, 3=stir
+    dt: f32,
+    vel_n: u32,
+    tracer_n: u32,
+    _pad: u32,
+};
+
+@group(0) @binding(0) var<uniform> src: SourceUniform;
+@group(0) @binding(1) var<storage, read_write> u_field: array<f32>;
+@group(0) @binding(2) var<storage, read_write> v_field: array<f32>;
+@group(0) @binding(3) var<storage, read_write> tracer: array<vec4<f32>>;
+
+fn segment_dist(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> f32 {
+    let ab = b - a;
+    let denom = dot(ab, ab);
+    if denom < 1e-8 {
+        return length(p - b);
+    }
+    let t = clamp(dot(p - a, ab) / denom, 0.0, 1.0);
+    return length(p - (a + ab * t));
+}
+
+@compute @workgroup_size(16, 16)
+fn apply_vel_sources(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if src.mode != 1u && src.mode != 3u {
+        return;
+    }
+    let n = src.vel_n;
+    let dx = 1.0 / f32(n);
+    let r = max(src.radius_uv, dx);
+    let inv_r2 = 1.0 / (r * r * 0.55);
+
+    // Tracer adds a subtle breeze along drag; Stir adds strong momentum.
+    let vel_scale = select(4.5, 48.0, src.mode == 3u) * src.strength;
+    let impulse = src.delta_uv * vel_scale;
+
+    let i = gid.x;
+    let j = gid.y;
+
+    // Interior vertical MAC faces u(i, j)
+    if i > 0u && i < n && j < n {
+        let p = vec2<f32>(f32(i) * dx, (f32(j) + 0.5) * dx);
+        let d = segment_dist(p, src.prev_uv, src.pos_uv);
+        if d < r * 2.5 {
+            let w = exp(-d * d * inv_r2);
+            let idx = j * (n + 1u) + i;
+            u_field[idx] = clamp(u_field[idx] + impulse.x * w, -12.0, 12.0);
+        }
+    }
+
+    // Interior horizontal MAC faces v(i, j)
+    if i < n && j > 0u && j < n {
+        let p = vec2<f32>((f32(i) + 0.5) * dx, f32(j) * dx);
+        let d = segment_dist(p, src.prev_uv, src.pos_uv);
+        if d < r * 2.5 {
+            let w = exp(-d * d * inv_r2);
+            let idx = j * n + i;
+            v_field[idx] = clamp(v_field[idx] + impulse.y * w, -12.0, 12.0);
+        }
+    }
+}
+
+@compute @workgroup_size(16, 16)
+fn apply_tracer_sources(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if src.mode != 1u && src.mode != 2u {
+        return;
+    }
+    let tn = src.tracer_n;
+    if gid.x >= tn || gid.y >= tn {
+        return;
+    }
+
+    let tdx = 1.0 / f32(tn);
+    let p = vec2<f32>((f32(gid.x) + 0.5) * tdx, (f32(gid.y) + 0.5) * tdx);
+    let r = max(src.radius_uv, tdx);
+    let d = segment_dist(p, src.prev_uv, src.pos_uv);
+    if d >= r * 2.5 {
+        return;
+    }
+
+    let w = exp(-d * d / (r * r * 0.45));
+    let idx = gid.y * tn + gid.x;
+    let cur = tracer[idx];
+
+    if src.mode == 1u {
+        // Rate-limited OKLab premultiplied smoke injection with local saturation cap.
+        let max_smoke = 1.5;
+        let raw_add = src.strength * w * src.dt * 28.0;
+        let total = cur.w + raw_add;
+        if total > 1e-6 {
+            let new_smoke = min(max_smoke, total);
+            let blended_pre = (cur.xyz + src.color_oklab * raw_add) * (new_smoke / total);
+            tracer[idx] = vec4<f32>(blended_pre, new_smoke);
+        }
+    } else if src.mode == 2u {
+        let keep = clamp(1.0 - w * src.dt * 20.0, 0.0, 1.0);
+        let next = cur * keep;
+        tracer[idx] = select(vec4<f32>(0.0), next, next.w > 1e-5);
+    }
+}
