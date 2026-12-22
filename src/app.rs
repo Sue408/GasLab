@@ -3,7 +3,7 @@ use std::time::Instant;
 
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
-use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::event::{ElementState, MouseScrollDelta, WindowEvent};
 use winit::event_loop::ActiveEventLoop;
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Window, WindowId};
@@ -14,6 +14,7 @@ use crate::config::{
 };
 use crate::fluid::GpuFluid;
 use crate::fluid::fields::GridDims;
+use crate::fluid::solid::ShapeGpu;
 use crate::gpu::GpuContext;
 use crate::layout::WorkspaceLayout;
 use crate::render::Renderer;
@@ -32,14 +33,15 @@ struct RuntimeState {
     last_frame: Instant,
     fps_ema: f32,
     sim_accumulator: f32,
-    sim_time_sec: f32,
 }
 
+#[derive(Default)]
 pub struct App {
     runtime: Option<RuntimeState>,
     sim: SimConfig,
     views: ViewLayoutState,
     tool: ToolState,
+    shapes: Vec<ShapeGpu>,
     canvas_input: CanvasInputState,
     prev_sim_uv: Option<[f32; 2]>,
     pending_clear_tracer: bool,
@@ -50,18 +52,7 @@ pub struct App {
 
 impl App {
     pub fn new() -> Self {
-        Self {
-            runtime: None,
-            sim: SimConfig::default(),
-            views: ViewLayoutState::default(),
-            tool: ToolState::default(),
-            canvas_input: CanvasInputState::default(),
-            prev_sim_uv: None,
-            pending_clear_tracer: false,
-            pending_reset_scene: false,
-            tune_open: false,
-            pointer_over_ui: false,
-        }
+        Self::default()
     }
 
     fn apply_action(&mut self, action: UiAction) {
@@ -127,7 +118,11 @@ impl App {
                 target_dims.vel_n, target_dims.tracer_n
             );
             rt.fluid = GpuFluid::new(&rt.gpu.device, target_dims);
-            rt.renderer.rebind_fields(&rt.gpu.device, &rt.fluid.buffers);
+            rt.renderer.rebind_fields(
+                &rt.gpu.device,
+                &rt.fluid.buffers,
+                &rt.fluid.solid_uniform_buf,
+            );
         }
 
         let now = Instant::now();
@@ -145,7 +140,6 @@ impl App {
                 (rt.sim_accumulator + dt * self.sim.sim_speed).min(FIXED_DT * MAX_SUBSTEPS as f32);
             while rt.sim_accumulator >= FIXED_DT && substeps < MAX_SUBSTEPS {
                 rt.sim_accumulator -= FIXED_DT;
-                rt.sim_time_sec += FIXED_DT;
                 substeps += 1;
             }
         }
@@ -237,6 +231,7 @@ impl App {
             });
 
         if self.pending_reset_scene {
+            self.shapes.clear();
             rt.fluid.reset(&mut encoder);
             rt.fluid.schedule_stats_copy(&mut encoder);
             self.pending_reset_scene = false;
@@ -247,6 +242,15 @@ impl App {
             rt.fluid.schedule_stats_copy(&mut encoder);
             self.pending_clear_tracer = false;
         }
+
+        let preview = self.canvas_input.active_solid_preview(&self.tool);
+        rt.fluid.write_solid_uniform(
+            &rt.gpu.queue,
+            FIXED_DT,
+            self.tool.solid_soft_landing_ms * 0.001,
+            &self.shapes,
+            preview,
+        );
 
         if let Some((src_uniform, has_source)) = source_step {
             rt.fluid.write_step_uniforms(
@@ -316,10 +320,9 @@ impl App {
         rt.fluid.begin_stats_map();
         rt.renderer.free_textures(&freed_textures);
         rt.gpu.queue.present(frame);
-
-        for action in pending_actions {
-            self.apply_action(action);
-        }
+        pending_actions
+            .into_iter()
+            .for_each(|a| self.apply_action(a));
     }
 }
 
@@ -346,7 +349,12 @@ impl ApplicationHandler for App {
         let gpu = GpuContext::new(window.clone());
         let dims = GridDims::new(self.sim.vel_grid, self.sim.tracer_grid);
         let fluid = GpuFluid::new(&gpu.device, dims);
-        let renderer = Renderer::new(&gpu.device, gpu.surface_config.format, &fluid.buffers);
+        let renderer = Renderer::new(
+            &gpu.device,
+            gpu.surface_config.format,
+            &fluid.buffers,
+            &fluid.solid_uniform_buf,
+        );
 
         let egui_ctx = egui::Context::default();
         ui::theme::apply_theme(&egui_ctx);
@@ -387,7 +395,6 @@ impl ApplicationHandler for App {
             last_frame: now,
             fps_ema: 60.0,
             sim_accumulator: 0.0,
-            sim_time_sec: 0.0,
         });
     }
 
@@ -434,33 +441,20 @@ impl ApplicationHandler for App {
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 let pressed = state == ElementState::Pressed;
-                if pressed && (egui_resp.consumed || self.pointer_over_ui) {
+                if pressed
+                    && (egui_resp.consumed
+                        || self.pointer_over_ui
+                        || self.canvas_input.pointer_uv.is_none())
+                {
                     return;
                 }
-                if pressed && self.canvas_input.pointer_uv.is_none() {
-                    return;
-                }
-                match button {
-                    MouseButton::Left => {
-                        if pressed && !self.canvas_input.lmb_down {
-                            self.canvas_input.lmb_just_pressed = true;
-                        }
-                        self.canvas_input.lmb_down = pressed;
-                        if pressed {
-                            self.prev_sim_uv = self.canvas_input.pointer_uv;
-                            self.canvas_input.drag_origin_uv = self.canvas_input.pointer_uv;
-                        } else {
-                            self.canvas_input.drag_origin_uv = None;
-                        }
-                    }
-                    MouseButton::Right => {
-                        self.canvas_input.rmb_down = pressed;
-                        if pressed {
-                            self.prev_sim_uv = self.canvas_input.pointer_uv;
-                        }
-                    }
-                    _ => {}
-                }
+                self.canvas_input.handle_mouse_button(
+                    &self.tool,
+                    &mut self.shapes,
+                    &mut self.prev_sim_uv,
+                    button,
+                    pressed,
+                );
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 if egui_resp.consumed || self.pointer_over_ui {

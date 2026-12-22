@@ -23,6 +23,7 @@ impl ThermalPipelines {
                 storage_entry(4, false),
                 storage_entry(5, false),
                 storage_entry(6, false),
+                storage_entry(7, true),
             ],
         });
 
@@ -72,6 +73,7 @@ impl ThermalPipelines {
                     buf_entry(4, &buffers.temp_hat),
                     buf_entry(5, &buffers.temp_back),
                     buf_entry(6, temp_pair[vs]),
+                    buf_entry(7, &buffers.solid_fraction),
                 ],
             })
         });

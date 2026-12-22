@@ -13,11 +13,25 @@ struct SimParams {
     _pad1: u32,
 };
 
+const FULL_SOLID: f32 = 0.98;
+
 @group(0) @binding(0) var<uniform> params: SimParams;
 @group(0) @binding(1) var<storage, read> u_in: array<f32>;
 @group(0) @binding(2) var<storage, read> v_in: array<f32>;
 @group(0) @binding(3) var<storage, read_write> u_out: array<f32>;
 @group(0) @binding(4) var<storage, read_write> v_out: array<f32>;
+@group(0) @binding(5) var<storage, read> solid_fraction: array<f32>;
+
+fn is_solid_cell(i: u32, j: u32) -> bool {
+    return solid_fraction[j * params.vel_n + i] >= FULL_SOLID;
+}
+
+fn is_solid_pos(pos: vec2<f32>) -> bool {
+    let n = params.vel_n;
+    let i = min(u32(floor(clamp(pos.x, 0.0, 0.999999) * f32(n))), n - 1u);
+    let j = min(u32(floor(clamp(pos.y, 0.0, 0.999999) * f32(n))), n - 1u);
+    return is_solid_cell(i, j);
+}
 
 fn sample_u(pos: vec2<f32>) -> f32 {
     let n = params.vel_n;
@@ -64,6 +78,20 @@ fn sample_vel(pos: vec2<f32>) -> vec2<f32> {
     return vec2<f32>(sample_u(pos), sample_v(pos));
 }
 
+fn trace_fluid(pos: vec2<f32>) -> vec2<f32> {
+    let v0 = sample_vel(pos);
+    let mid = clamp(pos - 0.5 * params.dt * v0, vec2<f32>(0.0), vec2<f32>(1.0));
+    if is_solid_pos(mid) {
+        return pos;
+    }
+    let vm = sample_vel(mid);
+    let back = clamp(pos - params.dt * vm, vec2<f32>(0.0), vec2<f32>(1.0));
+    if is_solid_pos(back) {
+        return mid;
+    }
+    return back;
+}
+
 @compute @workgroup_size(16, 16)
 fn advect_u(@builtin(global_invocation_id) gid: vec3<u32>) {
     let n = params.vel_n;
@@ -73,16 +101,13 @@ fn advect_u(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
     let idx = j * (n + 1u) + i;
-    if i == 0u || i == n {
+    if i == 0u || i == n || is_solid_cell(i - 1u, j) || is_solid_cell(i, j) {
         u_out[idx] = 0.0;
         return;
     }
 
     let pos = vec2<f32>(f32(i) * params.dx, (f32(j) + 0.5) * params.dx);
-    let v0 = sample_vel(pos);
-    let mid = clamp(pos - 0.5 * params.dt * v0, vec2<f32>(0.0), vec2<f32>(1.0));
-    let vm = sample_vel(mid);
-    let back = clamp(pos - params.dt * vm, vec2<f32>(0.0), vec2<f32>(1.0));
+    let back = trace_fluid(pos);
     u_out[idx] = sample_u(back);
 }
 
@@ -95,15 +120,12 @@ fn advect_v(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
     let idx = j * n + i;
-    if j == 0u || j == n {
+    if j == 0u || j == n || is_solid_cell(i, j - 1u) || is_solid_cell(i, j) {
         v_out[idx] = 0.0;
         return;
     }
 
     let pos = vec2<f32>((f32(i) + 0.5) * params.dx, f32(j) * params.dx);
-    let v0 = sample_vel(pos);
-    let mid = clamp(pos - 0.5 * params.dt * v0, vec2<f32>(0.0), vec2<f32>(1.0));
-    let vm = sample_vel(mid);
-    let back = clamp(pos - params.dt * vm, vec2<f32>(0.0), vec2<f32>(1.0));
+    let back = trace_fluid(pos);
     v_out[idx] = sample_v(back);
 }

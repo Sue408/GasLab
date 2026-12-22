@@ -15,14 +15,21 @@ impl Renderer {
         device: &wgpu::Device,
         target_format: wgpu::TextureFormat,
         buffers: &FluidBuffers,
+        solid_uniform_buf: &wgpu::Buffer,
     ) -> Self {
-        let panels = PanelRenderer::new(device, target_format, buffers);
+        let panels = PanelRenderer::new(device, target_format, buffers, solid_uniform_buf);
         let egui = EguiRenderer::new(device, target_format, RendererOptions::default());
         Self { panels, egui }
     }
 
-    pub fn rebind_fields(&mut self, device: &wgpu::Device, buffers: &FluidBuffers) {
-        self.panels.rebind_fields(device, buffers);
+    pub fn rebind_fields(
+        &mut self,
+        device: &wgpu::Device,
+        buffers: &FluidBuffers,
+        solid_uniform_buf: &wgpu::Buffer,
+    ) {
+        self.panels
+            .rebind_fields(device, buffers, solid_uniform_buf);
     }
 
     #[allow(clippy::too_many_arguments)]

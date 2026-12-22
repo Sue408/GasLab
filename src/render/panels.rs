@@ -90,6 +90,7 @@ fn build_field_bgs(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
     buffers: &FluidBuffers,
+    solid_uniform_buf: &wgpu::Buffer,
 ) -> [[wgpu::BindGroup; 2]; 2] {
     let u_pair = [&buffers.u.a, &buffers.u.b];
     let v_pair = [&buffers.v.a, &buffers.v.b];
@@ -130,6 +131,14 @@ fn build_field_bgs(
                         binding: 6,
                         resource: buffers.stats.as_entire_binding(),
                     },
+                    wgpu::BindGroupEntry {
+                        binding: 7,
+                        resource: buffers.solid_fraction.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 8,
+                        resource: solid_uniform_buf.as_entire_binding(),
+                    },
                 ],
             })
         })
@@ -141,6 +150,7 @@ impl PanelRenderer {
         device: &wgpu::Device,
         target_format: wgpu::TextureFormat,
         buffers: &FluidBuffers,
+        solid_uniform_buf: &wgpu::Buffer,
     ) -> Self {
         let align = device.limits().min_uniform_buffer_offset_alignment.max(256);
         let raw_size = std::mem::size_of::<PanelUniform>() as u32;
@@ -177,6 +187,17 @@ impl PanelRenderer {
                 ro_storage_frag(4),
                 ro_storage_frag(5),
                 ro_storage_frag(6),
+                ro_storage_frag(7),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 8,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
             ],
         });
 
@@ -193,7 +214,7 @@ impl PanelRenderer {
             }],
         });
 
-        let field_bgs = build_field_bgs(device, &fields_bgl, buffers);
+        let field_bgs = build_field_bgs(device, &fields_bgl, buffers, solid_uniform_buf);
 
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("display-shader"),
@@ -242,8 +263,13 @@ impl PanelRenderer {
         }
     }
 
-    pub fn rebind_fields(&mut self, device: &wgpu::Device, buffers: &FluidBuffers) {
-        self.field_bgs = build_field_bgs(device, &self.fields_bgl, buffers);
+    pub fn rebind_fields(
+        &mut self,
+        device: &wgpu::Device,
+        buffers: &FluidBuffers,
+        solid_uniform_buf: &wgpu::Buffer,
+    ) {
+        self.field_bgs = build_field_bgs(device, &self.fields_bgl, buffers, solid_uniform_buf);
     }
 
     pub fn write_panels(&self, queue: &wgpu::Queue, panels: &[PanelUniform]) {
@@ -323,7 +349,18 @@ mod tests {
         .expect("headless GPU device creation failed");
 
         let buffers = FluidBuffers::new(&device, GridDims::new(64, 64));
-        let renderer = PanelRenderer::new(&device, wgpu::TextureFormat::Bgra8Unorm, &buffers);
+        let solid_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("test-solid-uniform"),
+            size: std::mem::size_of::<crate::fluid::solid::SolidUniform>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let renderer = PanelRenderer::new(
+            &device,
+            wgpu::TextureFormat::Bgra8Unorm,
+            &buffers,
+            &solid_buf,
+        );
         let sample = PanelUniform {
             rect_px: [0.0, 0.0, 256.0, 256.0],
             grid_dims: [64, 64],

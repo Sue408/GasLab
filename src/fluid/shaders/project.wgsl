@@ -24,6 +24,8 @@ struct SimStats {
     _pad: f32,
 };
 
+const FULL_SOLID: f32 = 0.98;
+
 @group(0) @binding(0) var<uniform> params: SimParams;
 @group(0) @binding(1) var<storage, read_write> u_field: array<f32>;
 @group(0) @binding(2) var<storage, read_write> v_field: array<f32>;
@@ -31,6 +33,11 @@ struct SimStats {
 @group(0) @binding(4) var<storage, read_write> div_field: array<f32>;
 @group(0) @binding(5) var<storage, read_write> omega_field: array<f32>;
 @group(0) @binding(6) var<storage, read> stats: SimStats;
+@group(0) @binding(7) var<storage, read> solid_fraction: array<f32>;
+
+fn is_solid(i: u32, j: u32) -> bool {
+    return solid_fraction[j * params.vel_n + i] >= FULL_SOLID;
+}
 
 fn cell_u(i: u32, j: u32) -> f32 {
     let stride = params.vel_n + 1u;
@@ -47,18 +54,14 @@ fn enforce_boundaries(@builtin(global_invocation_id) gid: vec3<u32>) {
     let n = params.vel_n;
     let i = gid.x;
     let j = gid.y;
-    if j < n {
-        if i == 0u {
-            u_field[j * (n + 1u)] = 0.0;
-        } else if i == n {
-            u_field[j * (n + 1u) + n] = 0.0;
+    if i <= n && j < n {
+        if i == 0u || i == n || is_solid(i - 1u, j) || is_solid(i, j) {
+            u_field[j * (n + 1u) + i] = 0.0;
         }
     }
-    if i < n {
-        if j == 0u {
-            v_field[i] = 0.0;
-        } else if j == n {
-            v_field[n * n + i] = 0.0;
+    if i < n && j <= n {
+        if j == 0u || j == n || is_solid(i, j - 1u) || is_solid(i, j) {
+            v_field[j * n + i] = 0.0;
         }
     }
 }
@@ -71,12 +74,17 @@ fn compute_divergence(@builtin(global_invocation_id) gid: vec3<u32>) {
     if i >= n || j >= n {
         return;
     }
+    let idx = j * n + i;
+    if is_solid(i, j) {
+        div_field[idx] = 0.0;
+        return;
+    }
     let u_stride = n + 1u;
     let u_l = u_field[j * u_stride + i];
     let u_r = u_field[j * u_stride + i + 1u];
     let v_u = v_field[j * n + i];
     let v_d = v_field[(j + 1u) * n + i];
-    div_field[j * n + i] = ((u_r - u_l) + (v_d - v_u)) / params.dx;
+    div_field[idx] = ((u_r - u_l) + (v_d - v_u)) / params.dx;
 }
 
 @compute @workgroup_size(16, 16)
@@ -88,7 +96,7 @@ fn subtract_gradient(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     if i <= n && j < n {
         let u_idx = j * (n + 1u) + i;
-        if i == 0u || i == n {
+        if i == 0u || i == n || is_solid(i - 1u, j) || is_solid(i, j) {
             u_field[u_idx] = 0.0;
         } else {
             let p_l = p_field[j * n + (i - 1u)];
@@ -99,7 +107,7 @@ fn subtract_gradient(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     if i < n && j <= n {
         let v_idx = j * n + i;
-        if j == 0u || j == n {
+        if j == 0u || j == n || is_solid(i, j - 1u) || is_solid(i, j) {
             v_field[v_idx] = 0.0;
         } else {
             let p_u = p_field[(j - 1u) * n + i];
@@ -117,6 +125,11 @@ fn compute_vorticity(@builtin(global_invocation_id) gid: vec3<u32>) {
     if i >= n || j >= n {
         return;
     }
+    let idx = j * n + i;
+    if is_solid(i, j) {
+        omega_field[idx] = 0.0;
+        return;
+    }
 
     let im = select(0u, i - 1u, i > 0u);
     let ip = min(i + 1u, n - 1u);
@@ -125,7 +138,7 @@ fn compute_vorticity(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     let dv_dx = (cell_v(ip, j) - cell_v(im, j)) / (f32(ip - im) * params.dx);
     let du_dy = (cell_u(i, jp) - cell_u(i, jm)) / (f32(jp - jm) * params.dx);
-    omega_field[j * n + i] = dv_dx - du_dy;
+    omega_field[idx] = dv_dx - du_dy;
 }
 
 @compute @workgroup_size(16, 16)
@@ -137,8 +150,7 @@ fn apply_vorticity_faces(@builtin(global_invocation_id) gid: vec3<u32>) {
     let i = gid.x;
     let j = gid.y;
 
-    // Face-owned u(i, j): average confinement x-force of cells (i-1, j) and (i, j)
-    if i > 0u && i < n && j > 0u && j < n - 1u {
+    if i > 0u && i < n && j > 0u && j < n - 1u && !is_solid(i - 1u, j) && !is_solid(i, j) {
         var fx = 0.0;
         for (var k = 0u; k < 2u; k += 1u) {
             let cx = i - 1u + k;
@@ -157,8 +169,7 @@ fn apply_vorticity_faces(@builtin(global_invocation_id) gid: vec3<u32>) {
         u_field[j * (n + 1u) + i] += params.vorticity_eps * params.dx * fx * params.dt;
     }
 
-    // Face-owned v(i, j): average confinement y-force of cells (i, j-1) and (i, j)
-    if i > 0u && i < n - 1u && j > 0u && j < n {
+    if i > 0u && i < n - 1u && j > 0u && j < n && !is_solid(i, j - 1u) && !is_solid(i, j) {
         var fy = 0.0;
         for (var k = 0u; k < 2u; k += 1u) {
             let cy = j - 1u + k;
@@ -184,5 +195,10 @@ fn subtract_mean_p(@builtin(global_invocation_id) gid: vec3<u32>) {
     if gid.x >= n || gid.y >= n {
         return;
     }
-    p_field[gid.y * n + gid.x] -= stats.mean_p;
+    let idx = gid.y * n + gid.x;
+    if is_solid(gid.x, gid.y) {
+        p_field[idx] = 0.0;
+    } else {
+        p_field[idx] -= stats.mean_p;
+    }
 }

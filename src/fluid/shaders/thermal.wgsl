@@ -13,6 +13,8 @@ struct SimParams {
     _pad1: u32,
 };
 
+const FULL_SOLID: f32 = 0.98;
+
 @group(0) @binding(0) var<uniform> params: SimParams;
 @group(0) @binding(1) var<storage, read> u_field: array<f32>;
 @group(0) @binding(2) var<storage, read_write> v_field: array<f32>;
@@ -20,6 +22,18 @@ struct SimParams {
 @group(0) @binding(4) var<storage, read_write> temp_hat: array<f32>;
 @group(0) @binding(5) var<storage, read_write> temp_back: array<f32>;
 @group(0) @binding(6) var<storage, read_write> temp_out: array<f32>;
+@group(0) @binding(7) var<storage, read> solid_fraction: array<f32>;
+
+fn is_solid(i: u32, j: u32) -> bool {
+    return solid_fraction[j * params.vel_n + i] >= FULL_SOLID;
+}
+
+fn is_solid_pos(pos: vec2<f32>) -> bool {
+    let n = params.vel_n;
+    let i = min(u32(floor(clamp(pos.x, 0.0, 0.999999) * f32(n))), n - 1u);
+    let j = min(u32(floor(clamp(pos.y, 0.0, 0.999999) * f32(n))), n - 1u);
+    return is_solid(i, j);
+}
 
 fn sample_vel(pos: vec2<f32>) -> vec2<f32> {
     let n = params.vel_n;
@@ -60,8 +74,12 @@ fn sample_vel(pos: vec2<f32>) -> vec2<f32> {
 fn trace_rk2(pos: vec2<f32>, dt: f32) -> vec2<f32> {
     let v0 = sample_vel(pos);
     let mid = clamp(pos - 0.5 * dt * v0, vec2<f32>(0.0), vec2<f32>(1.0));
+    if is_solid_pos(mid) {
+        return pos;
+    }
     let vm = sample_vel(mid);
-    return clamp(pos - dt * vm, vec2<f32>(0.0), vec2<f32>(1.0));
+    let back = clamp(pos - dt * vm, vec2<f32>(0.0), vec2<f32>(1.0));
+    return select(back, mid, is_solid_pos(back));
 }
 
 fn sample_temp_in(pos: vec2<f32>) -> f32 {
@@ -107,7 +125,7 @@ fn apply_buoyancy(@builtin(global_invocation_id) gid: vec3<u32>) {
     let n = params.vel_n;
     let i = gid.x;
     let j = gid.y;
-    if i >= n || j == 0u || j >= n {
+    if i >= n || j == 0u || j >= n || is_solid(i, j - 1u) || is_solid(i, j) {
         return;
     }
     let t_face = 0.5 * (temp_in[(j - 1u) * n + i] + temp_in[j * n + i]);
@@ -144,6 +162,10 @@ fn temp_maccormack_combine(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
     let idx = gid.y * n + gid.x;
+    if is_solid(gid.x, gid.y) {
+        temp_out[idx] = 0.0;
+        return;
+    }
     let pos = vec2<f32>((f32(gid.x) + 0.5) * params.dx, (f32(gid.y) + 0.5) * params.dx);
     let back = trace_rk2(pos, params.dt);
 
@@ -164,16 +186,17 @@ fn temp_maccormack_combine(@builtin(global_invocation_id) gid: vec3<u32>) {
     let corr = temp_hat[idx] + 0.5 * (temp_in[idx] - temp_back[idx]);
     let advected = clamp(corr, lo, hi);
 
-    // Mild explicit thermal diffusion (Neumann zero-flux walls, CFL-clamped across resolutions).
+    // Mild explicit thermal diffusion (adiabatic Neumann outer walls & obstacle walls).
     let im = select(0u, gid.x - 1u, gid.x > 0u);
     let ip = min(gid.x + 1u, n - 1u);
     let jm = select(0u, gid.y - 1u, gid.y > 0u);
     let jp = min(gid.y + 1u, n - 1u);
-    let lap = temp_hat[gid.y * n + im]
-        + temp_hat[gid.y * n + ip]
-        + temp_hat[jm * n + gid.x]
-        + temp_hat[jp * n + gid.x]
-        - 4.0 * temp_hat[idx];
+    let tc = temp_hat[idx];
+    let tl = select(temp_hat[gid.y * n + im], tc, is_solid(im, gid.y));
+    let tr = select(temp_hat[gid.y * n + ip], tc, is_solid(ip, gid.y));
+    let tu = select(temp_hat[jm * n + gid.x], tc, is_solid(gid.x, jm));
+    let td = select(temp_hat[jp * n + gid.x], tc, is_solid(gid.x, jp));
+    let lap = tl + tr + tu + td - 4.0 * tc;
     let kappa_t = 2.0e-4;
     let alpha = min(kappa_t * params.dt / (params.dx * params.dx), 0.18);
     let diffused = advected + alpha * lap;

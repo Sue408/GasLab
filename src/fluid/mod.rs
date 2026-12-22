@@ -1,9 +1,13 @@
+mod diagnostics;
 pub mod fields;
 mod pipelines;
+pub mod solid;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod tests_extra;
+#[cfg(test)]
+mod tests_solid;
 mod thermal;
 
 use std::sync::{
@@ -11,8 +15,10 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
+use diagnostics::DiagnosticsPipelines;
 use fields::{FluidBuffers, GridDims, SimParamsUniform, SimStats, SourceUniform, TEMP_MAX};
 use pipelines::FluidPipelines;
+use solid::{ShapeGpu, SolidPipelines, SolidUniform};
 use thermal::ThermalPipelines;
 
 pub const DEFAULT_RBGS_ITERS: u32 = 64;
@@ -26,9 +32,12 @@ enum ReadbackState {
 pub struct GpuFluid {
     pub buffers: FluidBuffers,
     pipelines: FluidPipelines,
+    diagnostics: DiagnosticsPipelines,
     thermal: ThermalPipelines,
+    solid: SolidPipelines,
     params_buf: wgpu::Buffer,
     source_buf: wgpu::Buffer,
+    pub solid_uniform_buf: wgpu::Buffer,
     stats_staging: wgpu::Buffer,
     readback_state: ReadbackState,
     cached_stats: SimStats,
@@ -51,6 +60,12 @@ impl GpuFluid {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let solid_uniform_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("solid-uniform"),
+            size: std::mem::size_of::<SolidUniform>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let stats_staging = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("stats-staging"),
             size: std::mem::size_of::<SimStats>() as u64,
@@ -59,14 +74,19 @@ impl GpuFluid {
         });
 
         let pipelines = FluidPipelines::new(device, &buffers, &params_buf, &source_buf);
+        let diagnostics = DiagnosticsPipelines::new(device, &buffers, &params_buf);
         let thermal = ThermalPipelines::new(device, &buffers, &params_buf);
+        let solid = SolidPipelines::new(device, &buffers, &solid_uniform_buf);
 
         Self {
             buffers,
             pipelines,
+            diagnostics,
             thermal,
+            solid,
             params_buf,
             source_buf,
+            solid_uniform_buf,
             stats_staging,
             readback_state: ReadbackState::Idle,
             cached_stats: SimStats::default(),
@@ -97,6 +117,20 @@ impl GpuFluid {
     pub fn reset(&mut self, encoder: &mut wgpu::CommandEncoder) {
         self.buffers.clear_all(encoder);
         self.cached_stats = SimStats::default();
+    }
+
+    pub fn write_solid_uniform(
+        &self,
+        queue: &wgpu::Queue,
+        dt: f32,
+        tau_land_sec: f32,
+        shapes: &[ShapeGpu],
+        preview: Option<ShapeGpu>,
+    ) {
+        let dims = self.buffers.dims;
+        let u =
+            SolidUniform::from_shapes(dims.vel_n, dims.tracer_n, dt, tau_land_sec, shapes, preview);
+        queue.write_buffer(&self.solid_uniform_buf, 0, bytemuck::bytes_of(&u));
     }
 
     pub fn write_step_uniforms(
@@ -143,6 +177,19 @@ impl GpuFluid {
         let wg_vel_faces = (dims.vel_n + 1).div_ceil(16);
         let wg_tracer = dims.tracer_n.div_ceil(16);
 
+        // 0. Soft solid fraction linear progression toward shape target SDF
+        {
+            let vs = self.vel_swap_index();
+            let ts = self.tracer_swap_index();
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("advance-solid-pass"),
+                timestamp_writes: None,
+            });
+            pass.set_bind_group(0, &self.solid.bgs[vs][ts], &[]);
+            pass.set_pipeline(&self.solid.advance_solid);
+            pass.dispatch_workgroups(wg_vel, wg_vel, 1);
+        }
+
         // 1. Sources (in-place on current read buffers)
         if has_source {
             let vs = self.vel_swap_index();
@@ -176,7 +223,7 @@ impl GpuFluid {
         self.buffers.u.swap();
         self.buffers.v.swap();
 
-        // 3. Boussinesq buoyancy force (reads prev temperature, adds to advected v)
+        // 3. Boussinesq buoyancy + implicit soft-solid drag on advected velocity
         if buoyancy > 0.0 {
             let vs = self.vel_swap_index();
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -186,6 +233,17 @@ impl GpuFluid {
             pass.set_bind_group(0, &self.thermal.bgs[vs], &[]);
             pass.set_pipeline(&self.thermal.apply_buoyancy);
             pass.dispatch_workgroups(wg_vel, wg_vel_faces, 1);
+        }
+        {
+            let vs = self.vel_swap_index();
+            let ts = self.tracer_swap_index();
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("solid-drag-pass"),
+                timestamp_writes: None,
+            });
+            pass.set_bind_group(0, &self.solid.bgs[vs][ts], &[]);
+            pass.set_pipeline(&self.solid.apply_drag);
+            pass.dispatch_workgroups(wg_vel_faces, wg_vel_faces, 1);
         }
 
         // 4. Optional vorticity confinement force + boundaries + divergence
@@ -272,7 +330,22 @@ impl GpuFluid {
         }
         self.buffers.tracer.swap();
 
-        // 9. GPU parallel reduction -> SimStats + subtract mean pressure
+        // 9. Clean residual fields inside full solids (s >= 0.98)
+        {
+            let vs = self.vel_swap_index();
+            let ts = self.tracer_swap_index();
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("cleanup-solid-pass"),
+                timestamp_writes: None,
+            });
+            pass.set_bind_group(0, &self.solid.bgs[vs][ts], &[]);
+            pass.set_pipeline(&self.solid.cleanup_vel_fields);
+            pass.dispatch_workgroups(wg_vel, wg_vel, 1);
+            pass.set_pipeline(&self.solid.cleanup_tracer);
+            pass.dispatch_workgroups(wg_tracer, wg_tracer, 1);
+        }
+
+        // 10. GPU parallel reduction -> SimStats + subtract mean pressure
         self.encode_reduce(encoder);
         {
             let vs = self.vel_swap_index();
@@ -298,18 +371,18 @@ impl GpuFluid {
             label: Some("reduce-stats-pass"),
             timestamp_writes: None,
         });
-        pass.set_pipeline(&self.pipelines.reduce_vel);
-        pass.set_bind_group(0, &self.pipelines.reduce_vel_bgs[vs], &[]);
+        pass.set_pipeline(&self.diagnostics.reduce_vel);
+        pass.set_bind_group(0, &self.diagnostics.reduce_vel_bgs[vs], &[]);
         pass.dispatch_workgroups(self.buffers.vel_blocks, 1, 1);
 
-        pass.set_pipeline(&self.pipelines.reduce_tracer);
-        pass.set_bind_group(0, &self.pipelines.reduce_params_bg, &[]);
-        pass.set_bind_group(1, &self.pipelines.reduce_tracer_bgs[ts], &[]);
+        pass.set_pipeline(&self.diagnostics.reduce_tracer);
+        pass.set_bind_group(0, &self.diagnostics.reduce_params_bg, &[]);
+        pass.set_bind_group(1, &self.diagnostics.reduce_tracer_bgs[ts], &[]);
         pass.dispatch_workgroups(self.buffers.tracer_blocks, 1, 1);
 
-        pass.set_pipeline(&self.pipelines.reduce_finalize);
-        pass.set_bind_group(0, &self.pipelines.reduce_params_bg, &[]);
-        pass.set_bind_group(2, &self.pipelines.reduce_finalize_bg, &[]);
+        pass.set_pipeline(&self.diagnostics.reduce_finalize);
+        pass.set_bind_group(0, &self.diagnostics.reduce_params_bg, &[]);
+        pass.set_bind_group(2, &self.diagnostics.reduce_finalize_bg, &[]);
         pass.dispatch_workgroups(1, 1, 1);
     }
 

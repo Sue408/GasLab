@@ -21,7 +21,7 @@ struct VelPartialBlock {
     max_vort: f32,
     min_temp: f32,
     max_temp: f32,
-    _pad: f32,
+    fluid_count: f32,
 };
 
 struct SimStats {
@@ -35,6 +35,8 @@ struct SimStats {
     _pad: f32,
 };
 
+const FULL_SOLID: f32 = 0.98;
+
 @group(0) @binding(0) var<uniform> params: SimParams;
 @group(0) @binding(1) var<storage, read> u_field: array<f32>;
 @group(0) @binding(2) var<storage, read> v_field: array<f32>;
@@ -42,6 +44,7 @@ struct SimStats {
 @group(0) @binding(4) var<storage, read> omega_field: array<f32>;
 @group(0) @binding(5) var<storage, read> temp_field: array<f32>;
 @group(0) @binding(6) var<storage, read_write> vel_partials: array<VelPartialBlock>;
+@group(0) @binding(7) var<storage, read> solid_fraction: array<f32>;
 
 @group(1) @binding(0) var<storage, read> tracer: array<vec4<f32>>;
 @group(1) @binding(1) var<storage, read_write> tracer_partials: array<f32>;
@@ -58,6 +61,7 @@ var<workgroup> sh_vort: array<f32, 256>;
 var<workgroup> sh_min_t: array<f32, 256>;
 var<workgroup> sh_max_t: array<f32, 256>;
 var<workgroup> sh_smoke: array<f32, 256>;
+var<workgroup> sh_fluid: array<f32, 256>;
 
 @compute @workgroup_size(256)
 fn reduce_vel_pass1(
@@ -70,7 +74,7 @@ fn reduce_vel_pass1(
     let idx = gid.x;
     let l = lid.x;
 
-    if idx < total {
+    if idx < total && solid_fraction[idx] < FULL_SOLID {
         let j = idx / n;
         let i = idx - j * n;
         let u_stride = n + 1u;
@@ -87,6 +91,7 @@ fn reduce_vel_pass1(
         let tv = temp_field[idx];
         sh_min_t[l] = tv;
         sh_max_t[l] = tv;
+        sh_fluid[l] = 1.0;
     } else {
         sh_speed[l] = 0.0;
         sh_min_p[l] = 1e30;
@@ -95,6 +100,7 @@ fn reduce_vel_pass1(
         sh_vort[l] = 0.0;
         sh_min_t[l] = 1e30;
         sh_max_t[l] = -1e30;
+        sh_fluid[l] = 0.0;
     }
 
     workgroupBarrier();
@@ -108,6 +114,7 @@ fn reduce_vel_pass1(
             sh_vort[l] = max(sh_vort[l], sh_vort[l + stride]);
             sh_min_t[l] = min(sh_min_t[l], sh_min_t[l + stride]);
             sh_max_t[l] = max(sh_max_t[l], sh_max_t[l + stride]);
+            sh_fluid[l] += sh_fluid[l + stride];
         }
         workgroupBarrier();
         stride >>= 1u;
@@ -122,7 +129,7 @@ fn reduce_vel_pass1(
             sh_vort[0],
             sh_min_t[0],
             sh_max_t[0],
-            0.0,
+            sh_fluid[0],
         );
     }
 }
@@ -165,6 +172,7 @@ fn reduce_finalize(@builtin(local_invocation_id) lid: vec3<u32>) {
     var max_vort = 0.0;
     var min_t = 1e30;
     var max_t = -1e30;
+    var fluid_cnt = 0.0;
 
     var idx = l;
     while idx < params.vel_blocks {
@@ -176,6 +184,7 @@ fn reduce_finalize(@builtin(local_invocation_id) lid: vec3<u32>) {
         max_vort = max(max_vort, blk.max_vort);
         min_t = min(min_t, blk.min_temp);
         max_t = max(max_t, blk.max_temp);
+        fluid_cnt += blk.fluid_count;
         idx += 256u;
     }
 
@@ -194,6 +203,7 @@ fn reduce_finalize(@builtin(local_invocation_id) lid: vec3<u32>) {
     sh_min_t[l] = min_t;
     sh_max_t[l] = max_t;
     sh_smoke[l] = max_smoke;
+    sh_fluid[l] = fluid_cnt;
 
     workgroupBarrier();
     var stride = 128u;
@@ -207,15 +217,20 @@ fn reduce_finalize(@builtin(local_invocation_id) lid: vec3<u32>) {
             sh_min_t[l] = min(sh_min_t[l], sh_min_t[l + stride]);
             sh_max_t[l] = max(sh_max_t[l], sh_max_t[l + stride]);
             sh_smoke[l] = max(sh_smoke[l], sh_smoke[l + stride]);
+            sh_fluid[l] += sh_fluid[l + stride];
         }
         workgroupBarrier();
         stride >>= 1u;
     }
 
     if l == 0u {
-        let cells = f32(params.vel_n * params.vel_n);
-        let mean_p = sh_sum_p[0] / max(cells, 1.0);
-        let max_pressure = max(abs(sh_max_p[0] - mean_p), abs(sh_min_p[0] - mean_p));
+        let cells = max(sh_fluid[0], 1.0);
+        let mean_p = sh_sum_p[0] / cells;
+        let max_pressure = select(
+            0.0,
+            max(abs(sh_max_p[0] - mean_p), abs(sh_min_p[0] - mean_p)),
+            sh_fluid[0] > 0.5,
+        );
         let clean_min_t = select(0.0, sh_min_t[0], sh_min_t[0] < 1e20);
         let clean_max_t = select(0.0, sh_max_t[0], sh_max_t[0] > -1e20);
         stats_out = SimStats(

@@ -13,9 +13,16 @@ struct SimParams {
     _pad1: u32,
 };
 
+const FULL_SOLID: f32 = 0.98;
+
 @group(0) @binding(0) var<uniform> params: SimParams;
 @group(0) @binding(1) var<storage, read_write> p_field: array<f32>;
 @group(0) @binding(2) var<storage, read> div_field: array<f32>;
+@group(0) @binding(3) var<storage, read> solid_fraction: array<f32>;
+
+fn is_solid(i: u32, j: u32) -> bool {
+    return solid_fraction[j * params.vel_n + i] >= FULL_SOLID;
+}
 
 fn rbgs_step(gid: vec3<u32>, color: u32) {
     let n = params.vel_n;
@@ -28,26 +35,36 @@ fn rbgs_step(gid: vec3<u32>, color: u32) {
         return;
     }
 
+    let idx = j * n + i;
+    if is_solid(i, j) {
+        p_field[idx] = 0.0;
+        return;
+    }
+
     var sum_p = 0.0;
     var count = 0.0;
-    if i > 0u {
+    if i > 0u && !is_solid(i - 1u, j) {
         sum_p += p_field[j * n + (i - 1u)];
         count += 1.0;
     }
-    if i + 1u < n {
+    if i + 1u < n && !is_solid(i + 1u, j) {
         sum_p += p_field[j * n + (i + 1u)];
         count += 1.0;
     }
-    if j > 0u {
+    if j > 0u && !is_solid(i, j - 1u) {
         sum_p += p_field[(j - 1u) * n + i];
         count += 1.0;
     }
-    if j + 1u < n {
+    if j + 1u < n && !is_solid(i, j + 1u) {
         sum_p += p_field[(j + 1u) * n + i];
         count += 1.0;
     }
 
-    let idx = j * n + i;
+    if count < 0.5 {
+        p_field[idx] = 0.0;
+        return;
+    }
+
     let rhs = (params.dx * params.dx / params.dt) * div_field[idx];
     let gs = (sum_p - rhs) / count;
     // Near-optimal Red-Black SOR weight strictly below 2D Neumann omega_opt.

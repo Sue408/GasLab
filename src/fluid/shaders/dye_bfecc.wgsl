@@ -13,6 +13,8 @@ struct SimParams {
     _pad1: u32,
 };
 
+const FULL_SOLID: f32 = 0.98;
+
 @group(0) @binding(0) var<uniform> params: SimParams;
 @group(0) @binding(1) var<storage, read> u_field: array<f32>;
 @group(0) @binding(2) var<storage, read> v_field: array<f32>;
@@ -20,6 +22,14 @@ struct SimParams {
 @group(0) @binding(4) var<storage, read_write> tracer_hat: array<vec4<f32>>;
 @group(0) @binding(5) var<storage, read_write> tracer_back: array<vec4<f32>>;
 @group(0) @binding(6) var<storage, read_write> tracer_out: array<vec4<f32>>;
+@group(0) @binding(7) var<storage, read> solid_fraction: array<f32>;
+
+fn is_solid_pos(pos: vec2<f32>) -> bool {
+    let n = params.vel_n;
+    let i = min(u32(floor(clamp(pos.x, 0.0, 0.999999) * f32(n))), n - 1u);
+    let j = min(u32(floor(clamp(pos.y, 0.0, 0.999999) * f32(n))), n - 1u);
+    return solid_fraction[j * n + i] >= FULL_SOLID;
+}
 
 fn sample_vel(pos: vec2<f32>) -> vec2<f32> {
     let n = params.vel_n;
@@ -60,8 +70,12 @@ fn sample_vel(pos: vec2<f32>) -> vec2<f32> {
 fn trace_rk2(pos: vec2<f32>, dt: f32) -> vec2<f32> {
     let v0 = sample_vel(pos);
     let mid = clamp(pos - 0.5 * dt * v0, vec2<f32>(0.0), vec2<f32>(1.0));
+    if is_solid_pos(mid) {
+        return pos;
+    }
     let vm = sample_vel(mid);
-    return clamp(pos - dt * vm, vec2<f32>(0.0), vec2<f32>(1.0));
+    let back = clamp(pos - dt * vm, vec2<f32>(0.0), vec2<f32>(1.0));
+    return select(back, mid, is_solid_pos(back));
 }
 
 fn sample_tracer_in(pos: vec2<f32>) -> vec4<f32> {
@@ -133,6 +147,10 @@ fn maccormack_combine(@builtin(global_invocation_id) gid: vec3<u32>) {
     let idx = gid.y * tn + gid.x;
     let tdx = 1.0 / f32(tn);
     let pos = vec2<f32>((f32(gid.x) + 0.5) * tdx, (f32(gid.y) + 0.5) * tdx);
+    if is_solid_pos(pos) {
+        tracer_out[idx] = vec4<f32>(0.0);
+        return;
+    }
     let back = trace_rk2(pos, params.dt);
 
     let fx = clamp(back.x / tdx - 0.5, 0.0, f32(tn - 1u));

@@ -110,7 +110,7 @@ pub struct VelPartialBlock {
     pub max_vort: f32,
     pub min_temp: f32,
     pub max_temp: f32,
-    pub _pad: f32,
+    pub fluid_count: f32,
 }
 
 pub const REDUCE_WG_SIZE: u32 = 256;

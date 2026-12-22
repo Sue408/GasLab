@@ -1,5 +1,6 @@
 use crate::config::FIXED_DT;
 use crate::fluid::fields::{GridDims, SourceUniform, srgb_to_oklab};
+use crate::fluid::solid::{MAX_SOLID_SHAPES, ShapeGpu};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolKind {
@@ -206,6 +207,57 @@ impl CanvasInputState {
         self.rmb_down = false;
         self.lmb_just_pressed = false;
         self.drag_origin_uv = None;
+    }
+
+    pub fn active_solid_preview(&self, tool: &ToolState) -> Option<ShapeGpu> {
+        if tool.active != ToolKind::Solid || !self.lmb_down {
+            return None;
+        }
+        ShapeGpu::from_drag(tool.solid_shape, self.drag_origin_uv?, self.pointer_uv?)
+    }
+
+    pub fn handle_mouse_button(
+        &mut self,
+        tool: &ToolState,
+        shapes: &mut Vec<ShapeGpu>,
+        prev_sim_uv: &mut Option<[f32; 2]>,
+        button: winit::event::MouseButton,
+        pressed: bool,
+    ) {
+        match button {
+            winit::event::MouseButton::Left => {
+                if pressed && !self.lmb_down {
+                    self.lmb_just_pressed = true;
+                }
+                if !pressed
+                    && let Some(shape) = self.active_solid_preview(tool)
+                    && shapes.len() < MAX_SOLID_SHAPES
+                {
+                    shapes.push(shape);
+                }
+                self.lmb_down = pressed;
+                if pressed {
+                    *prev_sim_uv = self.pointer_uv;
+                    self.drag_origin_uv = self.pointer_uv;
+                } else {
+                    self.drag_origin_uv = None;
+                }
+            }
+            winit::event::MouseButton::Right => {
+                if pressed
+                    && tool.active == ToolKind::Solid
+                    && let Some(pos) = self.pointer_uv
+                    && let Some(idx) = shapes.iter().rposition(|s| s.contains(pos))
+                {
+                    shapes.remove(idx);
+                }
+                self.rmb_down = pressed;
+                if pressed {
+                    *prev_sim_uv = self.pointer_uv;
+                }
+            }
+            _ => {}
+        }
     }
 
     pub fn build_source_uniform(

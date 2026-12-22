@@ -21,6 +21,24 @@ struct SimStats {
     _pad: f32,
 };
 
+struct ShapeGpu {
+    geom: vec4<f32>,
+    kind_flags: vec4<u32>,
+};
+
+struct SolidUniform {
+    vel_n: u32,
+    tracer_n: u32,
+    dt: f32,
+    dx: f32,
+    tau_land: f32,
+    tau_drag: f32,
+    shape_count: u32,
+    _pad: u32,
+    preview: ShapeGpu,
+    shapes: array<ShapeGpu, 64>,
+};
+
 @group(0) @binding(0) var<uniform> panel: PanelUniform;
 
 @group(1) @binding(0) var<storage, read> u_field: array<f32>;
@@ -30,6 +48,8 @@ struct SimStats {
 @group(1) @binding(4) var<storage, read> temp_field: array<f32>;
 @group(1) @binding(5) var<storage, read> tracer_field: array<vec4<f32>>;
 @group(1) @binding(6) var<storage, read> stats: SimStats;
+@group(1) @binding(7) var<storage, read> solid_fraction: array<f32>;
+@group(1) @binding(8) var<uniform> solid_cfg: SolidUniform;
 
 struct VsOut {
     @builtin(position) pos: vec4<f32>,
@@ -229,6 +249,69 @@ fn sample_tracer(uv: vec2<f32>) -> vec4<f32> {
     );
 }
 
+fn sample_solid(uv: vec2<f32>) -> f32 {
+    let n = panel.grid_dims.x;
+    let fx = clamp(uv.x * f32(n) - 0.5, 0.0, f32(n - 1u));
+    let fy = clamp(uv.y * f32(n) - 0.5, 0.0, f32(n - 1u));
+    let i0 = u32(floor(fx));
+    let j0 = u32(floor(fy));
+    let i1 = min(i0 + 1u, n - 1u);
+    let j1 = min(j0 + 1u, n - 1u);
+    let tx = fx - f32(i0);
+    let ty = fy - f32(j0);
+    return mix(
+        mix(solid_fraction[j0 * n + i0], solid_fraction[j0 * n + i1], tx),
+        mix(solid_fraction[j1 * n + i0], solid_fraction[j1 * n + i1], tx),
+        ty,
+    );
+}
+
+fn shape_sdf(p: vec2<f32>, s: ShapeGpu) -> f32 {
+    let rel = p - s.geom.xy;
+    if s.kind_flags.x == 1u {
+        return length(rel) - s.geom.z;
+    }
+    if s.kind_flags.x == 2u {
+        let q = abs(rel) - s.geom.zw;
+        return length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0);
+    }
+    return 1e6;
+}
+
+fn overlay_solids(base_col: vec3<f32>, uv: vec2<f32>, px_uv: f32, is_main: bool) -> vec3<f32> {
+    var col = base_col;
+    let s_val = clamp(sample_solid(uv), 0.0, 1.0);
+    if s_val > 0.01 {
+        var min_d = 1e6;
+        let count = min(solid_cfg.shape_count, 64u);
+        for (var k = 0u; k < count; k += 1u) {
+            min_d = min(min_d, shape_sdf(uv, solid_cfg.shapes[k]));
+        }
+        let bevel = clamp(0.5 + (-uv.x - uv.y + 1.0) * 0.25, 0.35, 0.85);
+        let fill = vec3<f32>(0.10, 0.135, 0.185) * (0.85 + 0.35 * bevel);
+        let fill_alpha = smoothstep(0.02, 0.92, s_val) * 0.92;
+        col = mix(col, fill, fill_alpha);
+
+        // Crisp anti-aliased SDF edge highlight on active obstacles
+        if count > 0u {
+            let rim = 1.0 - smoothstep(px_uv * 0.7, px_uv * 2.0, abs(min_d));
+            let rim_vis = smoothstep(0.05, 0.65, s_val);
+            col = mix(col, vec3<f32>(0.48, 0.62, 0.74), rim * rim_vis * 0.75);
+        }
+    }
+
+    // Live drag preview shape on main view
+    if is_main && solid_cfg.preview.kind_flags.x != 0u {
+        let d = shape_sdf(uv, solid_cfg.preview);
+        let inside = 1.0 - smoothstep(-px_uv, px_uv, d);
+        let outline = 1.0 - smoothstep(px_uv * 0.7, px_uv * 2.1, abs(d));
+        let preview_col = vec3<f32>(0.965, 0.741, 0.310);
+        col = mix(col, preview_col, inside * 0.16);
+        col = mix(col, preview_col, outline * 0.90);
+    }
+    return col;
+}
+
 fn eval_chamber_bg_linear(uv: vec2<f32>) -> vec3<f32> {
     var bg = mix(vec3<f32>(0.0028, 0.0052, 0.0095), vec3<f32>(0.0011, 0.0020, 0.0038), uv.y);
     // Soft chamber ceiling beam for depth
@@ -374,10 +457,12 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         default: { color = eval_temperature(uv); }
     }
 
-    if is_main && panel.pointer_uv.x >= 0.0 && panel.pointer_uv.y >= 0.0 {
+    let px_uv = 1.25 / max(size_px.x, 1.0);
+    color = overlay_solids(color, uv, px_uv, is_main);
+
+    if is_main && solid_cfg.preview.kind_flags.x == 0u && panel.pointer_uv.x >= 0.0 && panel.pointer_uv.y >= 0.0 {
         let dist = length(uv - panel.pointer_uv);
         let r = max(panel.brush_radius_uv, 0.012);
-        let px_uv = 1.25 / max(size_px.x, 1.0);
         let ring = 1.0 - smoothstep(px_uv * 0.8, px_uv * 2.2, abs(dist - r));
         let pressed = (panel.flags & 3u) != 0u;
         let ring_color = select(panel.accent_rgb, vec3<f32>(0.95, 0.98, 1.0), pressed);
