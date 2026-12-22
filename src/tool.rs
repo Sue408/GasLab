@@ -61,9 +61,9 @@ impl ToolKind {
             Self::Tracer => "LMB release tracer · RMB erase · Wheel radius · Space pause",
             Self::Stir => "LMB stir momentum · RMB absorb momentum · Wheel radius · Space pause",
             Self::Temperature => "LMB heat gas · RMB cool gas · Wheel radius · Space pause",
-            Self::Solid => "LMB drag obstacle · RMB remove · Space pause",
-            Self::Boundary => "LMB paint / select port · RMB erase · Wheel port width",
-            Self::Emitter => "LMB place / drag dir · RMB remove · Wheel radius",
+            Self::Solid => "LMB create or drag obstacle · RMB remove · Wheel resize · Del",
+            Self::Boundary => "LMB select or paint port · RMB erase · Wheel width · Del",
+            Self::Emitter => "LMB place, move, or aim tip · RMB remove · Wheel radius · Del",
         }
     }
 }

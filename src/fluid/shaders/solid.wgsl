@@ -11,7 +11,7 @@ struct SolidUniform {
     tau_land: f32,
     tau_drag: f32,
     shape_count: u32,
-    _pad: u32,
+    moving_flag: u32,
     preview: ShapeGpu,
     shapes: array<ShapeGpu, 64>,
 };
@@ -65,6 +65,32 @@ fn advance_solid_fraction(@builtin(global_invocation_id) gid: vec3<u32>) {
     solid_fraction[idx] = next;
 }
 
+fn moving_solid_target_vel(p: vec2<f32>) -> vec3<f32> {
+    if solid.moving_flag == 0u {
+        return vec3<f32>(0.0);
+    }
+    let count = min(solid.shape_count, 64u);
+    let halo = 2.5 * solid.dx;
+    var best_w = 0.0;
+    var best_v = vec2<f32>(0.0);
+    for (var k = 0u; k < count; k += 1u) {
+        let s = solid.shapes[k];
+        let v = vec2<f32>(bitcast<f32>(s.kind_flags.z), bitcast<f32>(s.kind_flags.w));
+        if dot(v, v) < 1e-6 {
+            continue;
+        }
+        let d = shape_sdf(p, s);
+        if d < halo {
+            let w = 1.0 - smoothstep(-solid.dx, halo, d);
+            if w > best_w {
+                best_w = w;
+                best_v = v;
+            }
+        }
+    }
+    return vec3<f32>(best_v, best_w);
+}
+
 @compute @workgroup_size(16, 16)
 fn apply_solid_drag(@builtin(global_invocation_id) gid: vec3<u32>) {
     let n = solid.vel_n;
@@ -80,8 +106,15 @@ fn apply_solid_drag(@builtin(global_invocation_id) gid: vec3<u32>) {
         let idx = j * (n + 1u) + i;
         if s_l >= FULL_SOLID || s_r >= FULL_SOLID {
             u_field[idx] = 0.0;
-        } else if s_face > 1e-5 {
-            u_field[idx] = u_field[idx] / (1.0 + s_face * drag_rate);
+        } else {
+            let p = vec2<f32>(f32(i) * solid.dx, (f32(j) + 0.5) * solid.dx);
+            let mv = moving_solid_target_vel(p);
+            if mv.z > 1e-4 {
+                let eff = max(s_face, mv.z * 0.45) * drag_rate;
+                u_field[idx] = clamp((u_field[idx] + eff * mv.x) / (1.0 + eff), -12.0, 12.0);
+            } else if s_face > 1e-5 {
+                u_field[idx] = u_field[idx] / (1.0 + s_face * drag_rate);
+            }
         }
     }
 
@@ -93,8 +126,15 @@ fn apply_solid_drag(@builtin(global_invocation_id) gid: vec3<u32>) {
         let idx = j * n + i;
         if s_u >= FULL_SOLID || s_d >= FULL_SOLID {
             v_field[idx] = 0.0;
-        } else if s_face > 1e-5 {
-            v_field[idx] = v_field[idx] / (1.0 + s_face * drag_rate);
+        } else {
+            let p = vec2<f32>((f32(i) + 0.5) * solid.dx, f32(j) * solid.dx);
+            let mv = moving_solid_target_vel(p);
+            if mv.z > 1e-4 {
+                let eff = max(s_face, mv.z * 0.45) * drag_rate;
+                v_field[idx] = clamp((v_field[idx] + eff * mv.y) / (1.0 + eff), -12.0, 12.0);
+            } else if s_face > 1e-5 {
+                v_field[idx] = v_field[idx] / (1.0 + s_face * drag_rate);
+            }
         }
     }
 }

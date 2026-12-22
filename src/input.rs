@@ -1,197 +1,41 @@
-use crate::config::{FIXED_DT, SimConfig, ToneMapKind, ViewLayoutState};
-use crate::fluid::GpuFluid;
+use crate::config::{FIXED_DT, ToneMapKind};
 use crate::fluid::boundary::{BoundaryConfig, BoundaryEdge, BoundaryKind};
-use crate::fluid::emitter::{EmitterGpu, MAX_EMITTERS};
+use crate::fluid::emitter::EmitterGpu;
 use crate::fluid::fields::{GridDims, SourceUniform, srgb_to_oklab};
-use crate::fluid::solid::{MAX_SOLID_SHAPES, ShapeGpu};
-use crate::presets::PresetId;
+use crate::fluid::solid::ShapeGpu;
+use crate::scene::{SceneObjects, Selection};
 use crate::tool::{ToolKind, ToolState};
-use crate::ui::UiAction;
-use winit::keyboard::KeyCode;
 
-#[allow(clippy::too_many_arguments)]
-pub fn apply_ui_action(
-    action: UiAction,
-    sim: &mut SimConfig,
-    views: &mut ViewLayoutState,
-    tool: &mut ToolState,
-    canvas_input: &mut CanvasInputState,
-    prev_sim_uv: &mut Option<[f32; 2]>,
-    pending: &mut PendingClears,
-    pending_preset: &mut Option<PresetId>,
-    active_preset: &mut Option<PresetId>,
-    tune_open: &mut bool,
-    presets_open: &mut bool,
-) {
-    match action {
-        UiAction::SwapDiagSlot(slot) => views.swap_with_main(slot),
-        UiAction::RestoreTracer => views.restore_tracer(),
-        UiAction::ClearTracer => pending.tracer = true,
-        UiAction::ClearFlow => pending.flow = true,
-        UiAction::ClearTemperature => pending.temperature = true,
-        UiAction::ClearSolids => pending.solids = true,
-        UiAction::ResetBoundaries => pending.boundaries = true,
-        UiAction::ClearEmitters => pending.emitters = true,
-        UiAction::TogglePause => sim.paused = !sim.paused,
-        UiAction::TogglePresetsDrawer => {
-            *presets_open = !*presets_open;
-            if *presets_open {
-                *tune_open = false;
-            }
-        }
-        UiAction::ClosePresetsDrawer => *presets_open = false,
-        UiAction::LoadPreset(id) => {
-            *pending_preset = Some(id);
-            *active_preset = Some(id);
-            *presets_open = false;
-            canvas_input.cancel_interaction();
-            *prev_sim_uv = None;
-        }
-        UiAction::ToggleTuneDrawer => {
-            *tune_open = !*tune_open;
-            if *tune_open {
-                *presets_open = false;
-            }
-        }
-        UiAction::CloseTuneDrawer => *tune_open = false,
-        UiAction::ToggleContextCard => tool.context_minimized = !tool.context_minimized,
-        UiAction::SelectTool(kind) => {
-            tool.active = kind;
-            canvas_input.cancel_interaction();
-            *prev_sim_uv = None;
-        }
-    }
-}
+pub use crate::actions::{PendingClears, apply_ui_action, handle_key_code};
 
-#[allow(clippy::too_many_arguments)]
-pub fn handle_key_code(
-    code: KeyCode,
-    sim: &mut SimConfig,
-    views: &mut ViewLayoutState,
-    tool: &mut ToolState,
-    canvas_input: &mut CanvasInputState,
-    prev_sim_uv: &mut Option<[f32; 2]>,
-    pending: &mut PendingClears,
-    tune_open: &mut bool,
-    presets_open: &mut bool,
-) {
-    let mut select_tool = |kind: ToolKind| {
-        tool.active = kind;
-        canvas_input.cancel_interaction();
-        *prev_sim_uv = None;
-    };
-    match code {
-        KeyCode::Space => sim.paused = !sim.paused,
-        KeyCode::Digit1 => select_tool(ToolKind::Tracer),
-        KeyCode::Digit2 => select_tool(ToolKind::Stir),
-        KeyCode::Digit3 => select_tool(ToolKind::Temperature),
-        KeyCode::Digit4 => select_tool(ToolKind::Solid),
-        KeyCode::Digit5 => select_tool(ToolKind::Boundary),
-        KeyCode::Digit6 => select_tool(ToolKind::Emitter),
-        KeyCode::Digit0 => views.restore_tracer(),
-        KeyCode::KeyC => pending.tracer = true,
-        KeyCode::KeyV => pending.flow = true,
-        KeyCode::KeyH => pending.temperature = true,
-        KeyCode::KeyX => pending.solids = true,
-        KeyCode::KeyB => pending.boundaries = true,
-        KeyCode::KeyE => pending.emitters = true,
-        KeyCode::KeyM => tool.context_minimized = !tool.context_minimized,
-        KeyCode::KeyT => {
-            *tune_open = !*tune_open;
-            if *tune_open {
-                *presets_open = false;
-            }
-        }
-        KeyCode::KeyP => {
-            *presets_open = !*presets_open;
-            if *presets_open {
-                *tune_open = false;
-            }
-        }
-        KeyCode::KeyR => {
-            pending.reset_all = true;
-            canvas_input.cancel_interaction();
-            *prev_sim_uv = None;
-        }
-        KeyCode::Escape => {
-            if *tune_open || *presets_open {
-                *tune_open = false;
-                *presets_open = false;
-            } else {
-                canvas_input.cancel_interaction();
-                *prev_sim_uv = None;
-            }
-        }
-        _ => {}
-    }
-}
-
-#[derive(Debug, Default, Clone)]
-pub struct PendingClears {
-    pub tracer: bool,
-    pub flow: bool,
-    pub temperature: bool,
-    pub solids: bool,
-    pub boundaries: bool,
-    pub emitters: bool,
-    pub reset_all: bool,
-}
-
-impl PendingClears {
-    pub fn apply(
-        &mut self,
-        fluid: &mut GpuFluid,
-        shapes: &mut Vec<ShapeGpu>,
-        emitters: &mut Vec<EmitterGpu>,
-        boundary: &mut BoundaryConfig,
-        encoder: &mut wgpu::CommandEncoder,
-    ) {
-        if self.reset_all {
-            shapes.clear();
-            emitters.clear();
-            *boundary = BoundaryConfig::closed();
-            fluid.boundary = boundary.clone();
-            fluid.reset(encoder);
-            fluid.schedule_stats_copy(encoder);
-            *self = Self::default();
-            return;
-        }
-        let mut any = false;
-        if self.tracer {
-            fluid.clear_tracer(encoder);
-            self.tracer = false;
-            any = true;
-        }
-        if self.flow {
-            fluid.clear_flow(encoder);
-            self.flow = false;
-            any = true;
-        }
-        if self.temperature {
-            fluid.clear_temperature(encoder);
-            self.temperature = false;
-            any = true;
-        }
-        if self.solids {
-            shapes.clear();
-            fluid.clear_solids(encoder);
-            self.solids = false;
-            any = true;
-        }
-        if self.boundaries {
-            *boundary = BoundaryConfig::closed();
-            fluid.boundary = boundary.clone();
-            self.boundaries = false;
-        }
-        if self.emitters {
-            emitters.clear();
-            self.emitters = false;
-        }
-        if any {
-            fluid.encode_reduce(encoder);
-            fluid.schedule_stats_copy(encoder);
-        }
-    }
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub enum DragMode {
+    #[default]
+    None,
+    CreateSolid {
+        origin: [f32; 2],
+    },
+    MoveSolid {
+        idx: usize,
+        offset: [f32; 2],
+        prev_center: [f32; 2],
+    },
+    CreateEmitter {
+        origin: [f32; 2],
+    },
+    MoveEmitter {
+        idx: usize,
+        offset: [f32; 2],
+    },
+    AimEmitter {
+        idx: usize,
+    },
+    SelectBoundary {
+        edge: BoundaryEdge,
+        start_bin: u8,
+    },
+    PaintBoundary,
+    EraseBoundary,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -201,7 +45,7 @@ pub struct CanvasInputState {
     pub lmb_down: bool,
     pub rmb_down: bool,
     pub lmb_just_pressed: bool,
-    pub drag_origin_uv: Option<[f32; 2]>,
+    pub drag: DragMode,
 }
 
 impl CanvasInputState {
@@ -212,7 +56,8 @@ impl CanvasInputState {
             ToneMapKind::Linear => 2u32,
         };
         let bc_tool = tool.active == ToolKind::Boundary;
-        let hide_brush = tool.active == ToolKind::Emitter && self.lmb_down;
+        let hide_brush = matches!(tool.active, ToolKind::Solid | ToolKind::Boundary)
+            || (tool.active == ToolKind::Emitter && !matches!(self.drag, DragMode::None));
         u32::from(self.lmb_down)
             | (u32::from(self.rmb_down) << 1)
             | (tone_bits << 3)
@@ -224,21 +69,20 @@ impl CanvasInputState {
         self.lmb_down = false;
         self.rmb_down = false;
         self.lmb_just_pressed = false;
-        self.drag_origin_uv = None;
+        self.drag = DragMode::None;
     }
 
     pub fn active_solid_preview(&self, tool: &ToolState) -> Option<ShapeGpu> {
-        if tool.active != ToolKind::Solid || !self.lmb_down {
+        let DragMode::CreateSolid { origin } = self.drag else {
             return None;
-        }
-        ShapeGpu::from_drag(tool.solid_shape, self.drag_origin_uv?, self.pointer_uv?)
+        };
+        ShapeGpu::from_drag(tool.solid_shape, origin, self.pointer_uv?)
     }
 
     pub fn active_emitter_preview(&self, tool: &ToolState, sim_side_pt: f32) -> Option<EmitterGpu> {
-        if tool.active != ToolKind::Emitter || !self.lmb_down {
+        let DragMode::CreateEmitter { origin } = self.drag else {
             return None;
-        }
-        let origin = self.drag_origin_uv?;
+        };
         let current = self.pointer_uv.unwrap_or(origin);
         let radius_uv = (tool.emitter_radius_px / sim_side_pt.max(1.0)).clamp(0.008, 0.16);
         let color = srgb_to_oklab(tool.emitter_swatch().rgb_f32());
@@ -253,7 +97,7 @@ impl CanvasInputState {
     }
 
     pub fn hovered_emitter(&self, tool: &ToolState, emitters: &[EmitterGpu]) -> Option<usize> {
-        if tool.active != ToolKind::Emitter || self.lmb_down {
+        if tool.active != ToolKind::Emitter || !matches!(self.drag, DragMode::None) {
             return None;
         }
         let pos = self.pointer_uv?;
@@ -277,129 +121,244 @@ impl CanvasInputState {
         Some((hit.edge, b0, b1, kind))
     }
 
-    pub fn apply_boundary_drag(&self, tool: &ToolState, boundary: &mut BoundaryConfig) {
-        if tool.active != ToolKind::Boundary || (!self.lmb_down && !self.rmb_down) {
-            return;
-        }
+    pub fn handle_cursor_moved(&mut self, tool: &ToolState, scene: &mut SceneObjects) {
         let Some(pos) = self.pointer_uv else {
             return;
         };
-        let Some(hit) = BoundaryConfig::hit_test_edge(pos) else {
-            return;
-        };
-        let (b0, b1) = BoundaryConfig::span_for_brush(hit.t, tool.boundary_brush_pct);
-        if self.rmb_down {
-            boundary.paint_span(hit.edge, b0, b1, BoundaryKind::Wall, 0.0);
-        } else if self.lmb_down {
-            boundary.paint_span(
-                hit.edge,
-                b0,
-                b1,
-                tool.boundary_brush_kind,
-                tool.boundary_brush_speed,
-            );
+        match self.drag {
+            DragMode::MoveSolid { idx, offset, .. } => {
+                if let Some(shape) = scene.shapes.get_mut(idx) {
+                    shape.set_center([pos[0] - offset[0], pos[1] - offset[1]]);
+                }
+            }
+            DragMode::MoveEmitter { idx, offset } => {
+                if let Some(em) = scene.emitters.get_mut(idx) {
+                    em.set_pos([pos[0] - offset[0], pos[1] - offset[1]]);
+                }
+            }
+            DragMode::AimEmitter { idx } => {
+                if let Some(em) = scene.emitters.get_mut(idx) {
+                    let c = em.pos();
+                    em.set_dir([pos[0] - c[0], pos[1] - c[1]]);
+                }
+            }
+            DragMode::SelectBoundary { edge, start_bin } => {
+                if let Some(hit) = BoundaryConfig::hit_test_edge(pos)
+                    && (hit.edge != edge || hit.bin.abs_diff(start_bin) >= 2)
+                {
+                    self.drag = DragMode::PaintBoundary;
+                    let (b0, b1) = BoundaryConfig::span_for_brush(hit.t, tool.boundary_brush_pct);
+                    scene.paint_boundary_span(
+                        hit.edge,
+                        b0,
+                        b1,
+                        tool.boundary_brush_kind,
+                        tool.boundary_brush_speed,
+                    );
+                }
+            }
+            DragMode::PaintBoundary => {
+                if let Some(hit) = BoundaryConfig::hit_test_edge(pos) {
+                    let (b0, b1) = BoundaryConfig::span_for_brush(hit.t, tool.boundary_brush_pct);
+                    scene.paint_boundary_span(
+                        hit.edge,
+                        b0,
+                        b1,
+                        tool.boundary_brush_kind,
+                        tool.boundary_brush_speed,
+                    );
+                }
+            }
+            DragMode::EraseBoundary => {
+                if let Some(hit) = BoundaryConfig::hit_test_edge(pos) {
+                    let (b0, b1) = BoundaryConfig::span_for_brush(hit.t, tool.boundary_brush_pct);
+                    scene.paint_boundary_span(hit.edge, b0, b1, BoundaryKind::Wall, 0.0);
+                }
+            }
+            DragMode::None | DragMode::CreateSolid { .. } | DragMode::CreateEmitter { .. } => {}
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
+    /// Updates per-shape drag velocities before GPU upload so dragged obstacles stir the gas.
+    pub fn update_solid_drag_velocities(&mut self, scene: &mut SceneObjects, substeps: u32) {
+        scene.clear_solid_velocities();
+        if let DragMode::MoveSolid {
+            idx,
+            ref mut prev_center,
+            ..
+        } = self.drag
+            && let Some(shape) = scene.shapes.get_mut(idx)
+        {
+            let cur = shape.center();
+            if substeps > 0 {
+                let dt_frame = (FIXED_DT * substeps as f32).max(FIXED_DT);
+                shape.set_velocity([
+                    (cur[0] - prev_center[0]) / dt_frame,
+                    (cur[1] - prev_center[1]) / dt_frame,
+                ]);
+            }
+            *prev_center = cur;
+        }
+    }
+
+    pub fn handle_mouse_wheel(
+        &self,
+        tool: &mut ToolState,
+        scene: &mut SceneObjects,
+        delta_steps: f32,
+        sim_side_pt: f32,
+    ) {
+        if tool.active == ToolKind::Solid
+            && let Some(idx) = scene.selected_solid_idx()
+        {
+            scene.shapes[idx].adjust_size(delta_steps * 0.008);
+            return;
+        }
+        if tool.active == ToolKind::Emitter
+            && let Some(idx) = scene.selected_emitter_idx()
+        {
+            let step_uv = (delta_steps * 2.0) / sim_side_pt.max(1.0);
+            let next_r = scene.emitters[idx].radius_uv() + step_uv;
+            scene.emitters[idx].set_radius_uv(next_r);
+            return;
+        }
+        tool.adjust_brush_radius(delta_steps);
+    }
+
     pub fn handle_mouse_button(
         &mut self,
         tool: &mut ToolState,
-        shapes: &mut Vec<ShapeGpu>,
-        emitters: &mut Vec<EmitterGpu>,
-        boundary: &mut BoundaryConfig,
+        scene: &mut SceneObjects,
         prev_sim_uv: &mut Option<[f32; 2]>,
         sim_side_pt: f32,
         button: winit::event::MouseButton,
         pressed: bool,
     ) {
-        if tool.active == ToolKind::Boundary {
-            self.handle_boundary_button(tool, boundary, button, pressed);
-            return;
-        }
         match button {
             winit::event::MouseButton::Left => {
                 if pressed && !self.lmb_down {
                     self.lmb_just_pressed = true;
                 }
-                if !pressed {
-                    if let Some(shape) = self.active_solid_preview(tool)
-                        && shapes.len() < MAX_SOLID_SHAPES
-                    {
-                        shapes.push(shape);
-                    } else if let Some(emitter) = self.active_emitter_preview(tool, sim_side_pt)
-                        && emitters.len() < MAX_EMITTERS
-                    {
-                        emitters.push(emitter);
-                    }
-                }
                 self.lmb_down = pressed;
                 if pressed {
                     *prev_sim_uv = self.pointer_uv;
-                    self.drag_origin_uv = self.pointer_uv;
+                    self.begin_left_drag(tool, scene, sim_side_pt);
                 } else {
-                    self.drag_origin_uv = None;
+                    self.finish_left_drag(tool, scene, sim_side_pt);
                 }
             }
             winit::event::MouseButton::Right => {
-                if pressed && let Some(pos) = self.pointer_uv {
-                    if tool.active == ToolKind::Solid
-                        && let Some(idx) = shapes.iter().rposition(|s| s.contains(pos))
-                    {
-                        shapes.remove(idx);
-                    } else if tool.active == ToolKind::Emitter
-                        && let Some(idx) = emitters.iter().rposition(|e| e.contains(pos))
-                    {
-                        emitters.remove(idx);
-                    }
-                }
                 self.rmb_down = pressed;
                 if pressed {
                     *prev_sim_uv = self.pointer_uv;
+                    self.begin_right_action(tool, scene);
+                } else if matches!(self.drag, DragMode::EraseBoundary) {
+                    self.drag = DragMode::None;
                 }
             }
             _ => {}
         }
     }
 
-    fn handle_boundary_button(
+    fn begin_left_drag(
         &mut self,
         tool: &mut ToolState,
-        boundary: &mut BoundaryConfig,
-        button: winit::event::MouseButton,
-        pressed: bool,
+        scene: &mut SceneObjects,
+        sim_side_pt: f32,
     ) {
-        match button {
-            winit::event::MouseButton::Left => {
-                self.lmb_down = pressed;
-                if pressed
-                    && let Some(pos) = self.pointer_uv
-                    && let Some(hit) = BoundaryConfig::hit_test_edge(pos)
+        let Some(pos) = self.pointer_uv else { return };
+        match tool.active {
+            ToolKind::Solid => {
+                if let Some(idx) = scene.shapes.iter().rposition(|s| s.contains(pos)) {
+                    scene.selection = Some(Selection::Solid(idx));
+                    let c = scene.shapes[idx].center();
+                    self.drag = DragMode::MoveSolid {
+                        idx,
+                        offset: [pos[0] - c[0], pos[1] - c[1]],
+                        prev_center: c,
+                    };
+                } else {
+                    scene.selection = None;
+                    self.drag = DragMode::CreateSolid { origin: pos };
+                }
+            }
+            ToolKind::Emitter => {
+                if let Some(sel) = scene.selected_emitter_idx()
+                    && scene.emitters[sel].hits_aim_handle(pos, sim_side_pt)
                 {
-                    if let Some(idx) = boundary.port_index_at(hit.edge, hit.bin)
-                        && boundary.ports[idx].kind == tool.boundary_brush_kind
-                    {
-                        boundary.selected = Some(idx);
-                        if boundary.ports[idx].kind == BoundaryKind::Inflow {
-                            tool.boundary_brush_speed = boundary.ports[idx].speed;
+                    self.drag = DragMode::AimEmitter { idx: sel };
+                } else if let Some(idx) = scene.emitters.iter().rposition(|e| e.contains(pos)) {
+                    scene.selection = Some(Selection::Emitter(idx));
+                    let c = scene.emitters[idx].pos();
+                    self.drag = DragMode::MoveEmitter {
+                        idx,
+                        offset: [pos[0] - c[0], pos[1] - c[1]],
+                    };
+                } else {
+                    scene.selection = None;
+                    self.drag = DragMode::CreateEmitter { origin: pos };
+                }
+            }
+            ToolKind::Boundary => {
+                if let Some(hit) = BoundaryConfig::hit_test_edge(pos) {
+                    if let Some(idx) = scene.boundary.port_index_at(hit.edge, hit.bin) {
+                        scene.selection = Some(Selection::Boundary(idx));
+                        let port = scene.boundary.ports[idx];
+                        if port.kind == BoundaryKind::Inflow {
+                            tool.boundary_brush_speed = port.speed;
                         }
+                        self.drag = DragMode::SelectBoundary {
+                            edge: hit.edge,
+                            start_bin: hit.bin,
+                        };
                     } else {
                         let (b0, b1) =
                             BoundaryConfig::span_for_brush(hit.t, tool.boundary_brush_pct);
-                        boundary.paint_span(
+                        scene.paint_boundary_span(
                             hit.edge,
                             b0,
                             b1,
                             tool.boundary_brush_kind,
                             tool.boundary_brush_speed,
                         );
+                        self.drag = DragMode::PaintBoundary;
                     }
+                } else {
+                    scene.selection = None;
                 }
             }
-            winit::event::MouseButton::Right => {
-                self.rmb_down = pressed;
-                if pressed {
-                    self.apply_boundary_drag(tool, boundary);
+            _ => {}
+        }
+    }
+
+    fn finish_left_drag(&mut self, tool: &ToolState, scene: &mut SceneObjects, sim_side_pt: f32) {
+        if let Some(shape) = self.active_solid_preview(tool) {
+            scene.push_solid(shape);
+        } else if let Some(emitter) = self.active_emitter_preview(tool, sim_side_pt) {
+            scene.push_emitter(emitter);
+        }
+        scene.clear_solid_velocities();
+        self.drag = DragMode::None;
+    }
+
+    fn begin_right_action(&mut self, tool: &ToolState, scene: &mut SceneObjects) {
+        let Some(pos) = self.pointer_uv else { return };
+        match tool.active {
+            ToolKind::Solid => {
+                if let Some(idx) = scene.shapes.iter().rposition(|s| s.contains(pos)) {
+                    scene.remove_solid(idx);
+                }
+            }
+            ToolKind::Emitter => {
+                if let Some(idx) = scene.emitters.iter().rposition(|e| e.contains(pos)) {
+                    scene.remove_emitter(idx);
+                }
+            }
+            ToolKind::Boundary => {
+                if let Some(hit) = BoundaryConfig::hit_test_edge(pos) {
+                    let (b0, b1) = BoundaryConfig::span_for_brush(hit.t, tool.boundary_brush_pct);
+                    scene.paint_boundary_span(hit.edge, b0, b1, BoundaryKind::Wall, 0.0);
+                    self.drag = DragMode::EraseBoundary;
                 }
             }
             _ => {}
@@ -453,7 +412,6 @@ impl CanvasInputState {
             return (src, false);
         }
 
-        // Single click in Tracer mode emits a crisp finite puff even on brief taps.
         if mode == 1 && just_clicked {
             src.dt = (FIXED_DT * 3.5).min(0.04);
         }

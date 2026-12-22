@@ -11,7 +11,7 @@ pub const DEFAULT_DRAG_TAU_SEC: f32 = 0.004;
 #[derive(Debug, Clone, Copy, Pod, Zeroable, Default)]
 pub struct ShapeGpu {
     pub geom: [f32; 4], // [cx, cy, hx, hy]
-    pub meta: [u32; 4], // [kind: 0=none, 1=circle, 2=rect, 0, 0, 0]
+    pub meta: [u32; 4], // [kind: 0=none/1=circle/2=rect, flags: bit0=selected, vel_x_bits, vel_y_bits]
 }
 
 impl ShapeGpu {
@@ -83,6 +83,55 @@ impl ShapeGpu {
     pub fn contains(self, uv: [f32; 2]) -> bool {
         self.signed_distance(uv) <= 0.0
     }
+
+    pub fn is_circle(self) -> bool {
+        self.meta[0] == 1
+    }
+
+    pub fn center(self) -> [f32; 2] {
+        [self.geom[0], self.geom[1]]
+    }
+
+    pub fn set_center(&mut self, uv: [f32; 2]) {
+        self.geom[0] = uv[0].clamp(0.02, 0.98);
+        self.geom[1] = uv[1].clamp(0.02, 0.98);
+    }
+
+    pub fn set_radius(&mut self, r: f32) {
+        let clamped = r.clamp(0.012, 0.45);
+        self.geom[2] = clamped;
+        self.geom[3] = clamped;
+    }
+
+    pub fn set_half_extents(&mut self, hx: f32, hy: f32) {
+        self.geom[2] = hx.clamp(0.012, 0.45);
+        self.geom[3] = hy.clamp(0.012, 0.45);
+    }
+
+    pub fn adjust_size(&mut self, delta: f32) {
+        if self.is_circle() {
+            self.set_radius(self.geom[2] + delta);
+        } else {
+            self.set_half_extents(self.geom[2] + delta, self.geom[3] + delta);
+        }
+    }
+
+    pub fn set_selected(&mut self, selected: bool) {
+        if selected {
+            self.meta[1] |= 1;
+        } else {
+            self.meta[1] &= !1;
+        }
+    }
+
+    pub fn velocity(self) -> [f32; 2] {
+        [f32::from_bits(self.meta[2]), f32::from_bits(self.meta[3])]
+    }
+
+    pub fn set_velocity(&mut self, vel: [f32; 2]) {
+        self.meta[2] = vel[0].clamp(-3.5, 3.5).to_bits();
+        self.meta[3] = vel[1].clamp(-3.5, 3.5).to_bits();
+    }
 }
 
 #[repr(C)]
@@ -95,7 +144,7 @@ pub struct SolidUniform {
     pub tau_land: f32,
     pub tau_drag: f32,
     pub shape_count: u32,
-    pub _pad: u32,
+    pub moving_flag: u32, // bit0 = at least one shape has non-zero drag velocity
     pub preview: ShapeGpu,
     pub shapes: [ShapeGpu; MAX_SOLID_SHAPES],
 }
@@ -110,7 +159,7 @@ impl Default for SolidUniform {
             tau_land: 0.08,
             tau_drag: DEFAULT_DRAG_TAU_SEC,
             shape_count: 0,
-            _pad: 0,
+            moving_flag: 0,
             preview: ShapeGpu::none(),
             shapes: [ShapeGpu::none(); MAX_SOLID_SHAPES],
         }
@@ -126,6 +175,10 @@ impl SolidUniform {
         shapes: &[ShapeGpu],
         preview: Option<ShapeGpu>,
     ) -> Self {
+        let has_moving = shapes.iter().take(MAX_SOLID_SHAPES).any(|s| {
+            let v = s.velocity();
+            v[0] * v[0] + v[1] * v[1] > 1e-6
+        });
         let mut out = Self {
             vel_n,
             tracer_n,
@@ -134,7 +187,7 @@ impl SolidUniform {
             tau_land: tau_land_sec.clamp(0.02, 0.30),
             tau_drag: DEFAULT_DRAG_TAU_SEC,
             shape_count: shapes.len().min(MAX_SOLID_SHAPES) as u32,
-            _pad: 0,
+            moving_flag: u32::from(has_moving),
             preview: preview.unwrap_or_else(ShapeGpu::none),
             shapes: [ShapeGpu::none(); MAX_SOLID_SHAPES],
         };

@@ -9,6 +9,7 @@ use gaslab::gpu::profiler::{FrameTimingsMs, GpuProfiler};
 use gaslab::layout::WorkspaceLayout;
 use gaslab::render::Renderer;
 use gaslab::render::panels::build_panel_uniforms;
+use gaslab::scene::SceneObjects;
 use gaslab::tool::ToolState;
 use gaslab::ui;
 
@@ -109,6 +110,7 @@ fn run_case(
         ..Default::default()
     };
     let mut tool = ToolState::default();
+    let mut bench_scene = SceneObjects::default();
 
     let shapes = [ShapeGpu::circle(0.62, 0.48, 0.09)];
     let cyan = srgb_to_oklab([98.0 / 255.0, 234.0 / 255.0, 211.0 / 255.0]);
@@ -167,7 +169,7 @@ fn run_case(
                 &mut sim,
                 &views,
                 &mut tool,
-                &[],
+                &mut bench_scene,
                 None,
                 None,
                 fluid.cached_stats(),

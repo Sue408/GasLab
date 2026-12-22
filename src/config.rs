@@ -1,5 +1,3 @@
-use crate::fluid::boundary::BoundaryConfig;
-
 pub const FIXED_DT: f32 = 1.0 / 120.0;
 pub const MAX_SUBSTEPS: u32 = 8;
 pub const DEFAULT_WINDOW_WIDTH: f64 = 1240.0;
@@ -131,7 +129,6 @@ pub struct SimConfig {
     pub refraction_pct: f32,
     pub bloom: f32,
     pub tone_map: ToneMapKind,
-    pub boundary: BoundaryConfig,
 }
 
 impl Default for SimConfig {
@@ -148,7 +145,6 @@ impl Default for SimConfig {
             refraction_pct: 45.0,
             bloom: 0.20,
             tone_map: ToneMapKind::Agx,
-            boundary: BoundaryConfig::closed(),
         }
     }
 }

@@ -1,5 +1,6 @@
 mod diag;
 mod icons;
+mod inspector;
 mod overlays;
 mod panels;
 mod presets_ui;
@@ -12,6 +13,7 @@ use crate::fluid::emitter::EmitterGpu;
 use crate::fluid::fields::SimStats;
 use crate::layout::WorkspaceLayout;
 use crate::presets::PresetId;
+use crate::scene::SceneObjects;
 use crate::tool::{ToolKind, ToolState};
 use egui::{
     Align, Align2, Area, Button, Color32, Context, CornerRadius, FontId, Frame, Id, Layout, Margin,
@@ -50,7 +52,7 @@ pub fn build_ui(
     sim: &mut SimConfig,
     views: &ViewLayoutState,
     tool: &mut ToolState,
-    emitters: &[EmitterGpu],
+    scene: &mut SceneObjects,
     emitter_preview: Option<EmitterGpu>,
     hovered_emitter: Option<usize>,
     stats: SimStats,
@@ -64,22 +66,16 @@ pub fn build_ui(
     overlays::draw_emitter_overlays(
         ctx,
         layout,
-        emitters,
+        &scene.emitters,
         emitter_preview,
+        scene.selected_emitter_idx(),
         hovered_emitter,
         tool.active == ToolKind::Emitter,
     );
     draw_topbar(ctx, layout, sim, presets_open, fps, &mut actions);
     draw_tool_rail(ctx, layout, tool.active, &mut actions);
     draw_viewport_hud(ctx, layout, views, &mut actions);
-    panels::draw_context_card(
-        ctx,
-        layout,
-        tool,
-        &mut sim.boundary,
-        emitters.len(),
-        &mut actions,
-    );
+    panels::draw_context_card(ctx, layout, tool, scene, &mut actions);
     diag::draw_diag_rail(ctx, layout, views, stats, &mut actions);
 
     if tune_open {

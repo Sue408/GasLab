@@ -411,7 +411,7 @@ fn clear_temperature_and_reset_boundaries_are_independent() {
     let (device, queue) = create_headless_device();
     let dims = GridDims::new(64, 64);
     let mut fluid = GpuFluid::new(&device, dims);
-    let mut bc = crate::fluid::boundary::BoundaryConfig::wind_tunnel(0.85);
+    let bc = crate::fluid::boundary::BoundaryConfig::wind_tunnel(0.85);
     fluid.boundary = bc.clone();
 
     let heat = SourceUniform {
@@ -432,15 +432,17 @@ fn clear_temperature_and_reset_boundaries_are_independent() {
     }
     queue.submit(std::iter::once(enc.finish()));
 
-    let mut shapes = Vec::new();
-    let mut emitters = Vec::new();
+    let mut scene = crate::scene::SceneObjects {
+        boundary: bc,
+        ..Default::default()
+    };
     let mut pending = crate::input::PendingClears {
         temperature: true,
         boundaries: true,
         ..Default::default()
     };
     let mut enc = device.create_command_encoder(&Default::default());
-    pending.apply(&mut fluid, &mut shapes, &mut emitters, &mut bc, &mut enc);
+    pending.apply(&mut fluid, &mut scene, &mut enc);
     queue.submit(std::iter::once(enc.finish()));
 
     let stats: Vec<SimStats> = readback_vec(&device, &queue, &fluid.buffers.stats, 1);
@@ -455,7 +457,7 @@ fn clear_temperature_and_reset_boundaries_are_independent() {
         stats[0]
     );
     assert!(
-        bc.ports.is_empty() && fluid.boundary.ports.is_empty(),
+        scene.boundary.ports.is_empty() && fluid.boundary.ports.is_empty(),
         "reset boundaries must restore closed walls"
     );
 }

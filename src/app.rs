@@ -13,15 +13,14 @@ use crate::config::{
     MIN_WINDOW_WIDTH, SimConfig, ViewLayoutState,
 };
 use crate::fluid::GpuFluid;
-use crate::fluid::emitter::EmitterGpu;
 use crate::fluid::fields::GridDims;
-use crate::fluid::solid::ShapeGpu;
 use crate::gpu::GpuContext;
 use crate::input::{apply_ui_action, handle_key_code};
 use crate::layout::WorkspaceLayout;
 use crate::presets::PresetId;
 use crate::render::Renderer;
 use crate::render::panels::build_panel_uniforms;
+use crate::scene::SceneObjects;
 use crate::tool::{CanvasInputState, PendingClears, ToolState};
 use crate::ui;
 
@@ -44,8 +43,7 @@ pub struct App {
     sim: SimConfig,
     views: ViewLayoutState,
     tool: ToolState,
-    shapes: Vec<ShapeGpu>,
-    emitters: Vec<EmitterGpu>,
+    scene: SceneObjects,
     canvas_input: CanvasInputState,
     prev_sim_uv: Option<[f32; 2]>,
     pending: PendingClears,
@@ -77,7 +75,7 @@ impl App {
             );
             rt.fluid = GpuFluid::new(&rt.gpu.device, target_dims);
             rt.fluid.pressure_solver = self.sim.pressure_solver;
-            rt.fluid.boundary = self.sim.boundary.clone();
+            rt.fluid.boundary = self.scene.boundary.clone();
             rt.renderer.rebind_fields(
                 &rt.gpu.device,
                 &rt.fluid.buffers,
@@ -86,7 +84,7 @@ impl App {
             );
         }
         rt.fluid.pressure_solver = self.sim.pressure_solver;
-        rt.fluid.boundary = self.sim.boundary.clone();
+        rt.fluid.boundary = self.scene.boundary.clone();
 
         let now = Instant::now();
         let dt = now
@@ -128,7 +126,7 @@ impl App {
             .active_emitter_preview(&self.tool, sim_side_pt);
         let hovered_emitter = self
             .canvas_input
-            .hovered_emitter(&self.tool, &self.emitters);
+            .hovered_emitter(&self.tool, &self.scene.emitters);
         let raw_input = rt.egui_state.take_egui_input(&rt.window);
         let mut ui_out = None;
         let full_output = rt.egui_ctx.run_ui(raw_input, |ui| {
@@ -138,7 +136,7 @@ impl App {
                 &mut self.sim,
                 &self.views,
                 &mut self.tool,
-                &self.emitters,
+                &mut self.scene,
                 emitter_preview,
                 hovered_emitter,
                 stats,
@@ -200,39 +198,34 @@ impl App {
             });
 
         if let Some(preset) = self.pending_preset.take() {
-            preset.build().apply(
-                &mut self.sim,
-                &mut rt.fluid,
-                &mut self.shapes,
-                &mut self.emitters,
-                &mut encoder,
-            );
+            preset
+                .build()
+                .apply(&mut self.sim, &mut rt.fluid, &mut self.scene, &mut encoder);
             self.pending = PendingClears::default();
         } else {
             if self.pending.reset_all {
                 self.active_preset = None;
             }
-            self.pending.apply(
-                &mut rt.fluid,
-                &mut self.shapes,
-                &mut self.emitters,
-                &mut self.sim.boundary,
-                &mut encoder,
-            );
+            self.pending
+                .apply(&mut rt.fluid, &mut self.scene, &mut encoder);
         }
-        rt.fluid.boundary = self.sim.boundary.clone();
+        rt.fluid.boundary = self.scene.boundary.clone();
+        self.scene.sync_solid_flags();
+        self.canvas_input
+            .update_solid_drag_velocities(&mut self.scene, substeps);
 
         let preview = self.canvas_input.active_solid_preview(&self.tool);
         rt.fluid.write_solid_uniform(
             &rt.gpu.queue,
             FIXED_DT,
             self.tool.solid_soft_landing_ms * 0.001,
-            &self.shapes,
+            &self.scene.shapes,
             preview,
         );
         rt.fluid
-            .write_emitter_uniform(&rt.gpu.queue, FIXED_DT, &self.emitters);
+            .write_emitter_uniform(&rt.gpu.queue, FIXED_DT, &self.scene.emitters);
         let bc_hover = self.canvas_input.active_boundary_hover(&self.tool);
+        let bc_sel = self.scene.selected_boundary_idx();
 
         if let Some((src_uniform, has_source)) = source_step {
             rt.fluid.write_step_uniforms(
@@ -243,7 +236,8 @@ impl App {
                 self.sim.temp_relax,
                 src_uniform,
             );
-            rt.fluid.write_boundary_uniform(&rt.gpu.queue, bc_hover);
+            rt.fluid
+                .write_boundary_uniform(&rt.gpu.queue, bc_hover, bc_sel);
             for _ in 0..substeps {
                 rt.fluid.encode_step(
                     &mut encoder,
@@ -254,35 +248,29 @@ impl App {
             }
             rt.fluid.schedule_stats_copy(&mut encoder);
         } else {
-            rt.fluid.write_boundary_uniform(&rt.gpu.queue, bc_hover);
+            rt.fluid
+                .write_boundary_uniform(&rt.gpu.queue, bc_hover, bc_sel);
         }
 
-        let surface_w = rt.gpu.surface_config.width;
-        let surface_h = rt.gpu.surface_config.height;
-        let pointer_uv = self.canvas_input.pointer_uv.unwrap_or([-1.0, -1.0]);
-        let brush_radius_uv =
-            (self.tool.active_brush_radius_px() / sim_side_pt.max(1.0)).clamp(0.01, 0.25);
-        let base_flags = self.canvas_input.panel_flags(&self.tool, self.sim.tone_map);
         let panel_uniforms = build_panel_uniforms(
             &rt.layout,
             &self.views,
             [dims.vel_n, dims.tracer_n],
             ppp,
-            pointer_uv,
-            brush_radius_uv,
+            self.canvas_input.pointer_uv.unwrap_or([-1.0, -1.0]),
+            (self.tool.active_brush_radius_px() / sim_side_pt.max(1.0)).clamp(0.01, 0.25),
             (self.sim.refraction_pct / 100.0).clamp(0.0, 1.0),
             self.sim.bloom.clamp(0.0, 1.0),
             self.tool.accent_rgb_f32(self.canvas_input.rmb_down),
-            base_flags,
+            self.canvas_input.panel_flags(&self.tool, self.sim.tone_map),
         );
-
         let (extra_cmds, freed_textures) = rt.renderer.encode_frame(
             &rt.gpu.device,
             &rt.gpu.queue,
             &mut encoder,
             &view,
-            surface_w,
-            surface_h,
+            rt.gpu.surface_config.width,
+            rt.gpu.surface_config.height,
             ppp,
             &panel_uniforms,
             rt.fluid.vel_swap_index(),
@@ -305,6 +293,7 @@ impl App {
                 &mut self.sim,
                 &mut self.views,
                 &mut self.tool,
+                &mut self.scene,
                 &mut self.canvas_input,
                 &mut self.prev_sim_uv,
                 &mut self.pending,
@@ -424,7 +413,7 @@ impl ApplicationHandler for App {
                     rt.layout.map_pointer_to_sim(pt)
                 };
                 self.canvas_input
-                    .apply_boundary_drag(&self.tool, &mut self.sim.boundary);
+                    .handle_cursor_moved(&self.tool, &mut self.scene);
             }
             WindowEvent::CursorLeft { .. } => {
                 self.canvas_input.pointer_pt = None;
@@ -443,9 +432,7 @@ impl ApplicationHandler for App {
                 let sim_side_pt = rt.layout.sim_viewport.w;
                 self.canvas_input.handle_mouse_button(
                     &mut self.tool,
-                    &mut self.shapes,
-                    &mut self.emitters,
-                    &mut self.sim.boundary,
+                    &mut self.scene,
                     &mut self.prev_sim_uv,
                     sim_side_pt,
                     button,
@@ -461,7 +448,13 @@ impl ApplicationHandler for App {
                     MouseScrollDelta::PixelDelta(pos) => (pos.y as f32) / 32.0,
                 };
                 if lines.abs() > 0.0 {
-                    self.tool.adjust_brush_radius(lines);
+                    let sim_side_pt = rt.layout.sim_viewport.w;
+                    self.canvas_input.handle_mouse_wheel(
+                        &mut self.tool,
+                        &mut self.scene,
+                        lines,
+                        sim_side_pt,
+                    );
                 }
             }
             WindowEvent::KeyboardInput { event, .. } => {
@@ -476,6 +469,7 @@ impl ApplicationHandler for App {
                         &mut self.sim,
                         &mut self.views,
                         &mut self.tool,
+                        &mut self.scene,
                         &mut self.canvas_input,
                         &mut self.prev_sim_uv,
                         &mut self.pending,

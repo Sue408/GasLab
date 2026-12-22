@@ -201,10 +201,10 @@ fn partial_wall_nozzle_and_vent_conserve_flux_and_stay_divergence_free() {
     // Narrow 25% Inflow nozzle on Left middle + narrow 25% Outflow vent on Top right
     fluid
         .boundary
-        .paint_span(BoundaryEdge::Left, 24, 40, BoundaryKind::Inflow, 1.2);
+        .paint_span(BoundaryEdge::Left, 24, 40, BoundaryKind::Inflow, 1.2, None);
     fluid
         .boundary
-        .paint_span(BoundaryEdge::Top, 40, 56, BoundaryKind::Outflow, 0.0);
+        .paint_span(BoundaryEdge::Top, 40, 56, BoundaryKind::Outflow, 0.0, None);
 
     let idle = SourceUniform {
         vel_n: dims.vel_n,
@@ -275,7 +275,7 @@ fn covering_inflow_with_outflow_on_same_edge_stays_stable_without_oscillation() 
     // Paint Outflow over bottom 80% of Left edge (directly touching top 20% Inflow on same edge!)
     fluid
         .boundary
-        .paint_span(BoundaryEdge::Left, 12, 64, BoundaryKind::Outflow, 0.0);
+        .paint_span(BoundaryEdge::Left, 12, 64, BoundaryKind::Outflow, 0.0, None);
     fluid.write_step_uniforms(&queue, FIXED_DT, 0.60, 0.0, 0.0, idle);
 
     let mut pressures = Vec::new();

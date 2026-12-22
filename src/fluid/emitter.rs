@@ -134,6 +134,83 @@ impl EmitterGpu {
         self.meta[0]
     }
 
+    pub fn strength(self) -> f32 {
+        self.color_strength[3]
+    }
+
+    pub fn is_directional(self) -> bool {
+        let [dx, dy] = self.dir();
+        dx * dx + dy * dy > 1e-4
+    }
+
+    pub fn set_pos(&mut self, uv: [f32; 2]) {
+        self.pos_dir[0] = uv[0].clamp(0.02, 0.98);
+        self.pos_dir[1] = uv[1].clamp(0.02, 0.98);
+    }
+
+    pub fn set_dir(&mut self, dir: [f32; 2]) {
+        let len = (dir[0] * dir[0] + dir[1] * dir[1]).sqrt();
+        if len > 1e-4 {
+            self.pos_dir[2] = dir[0] / len;
+            self.pos_dir[3] = dir[1] / len;
+        } else {
+            self.pos_dir[2] = 0.0;
+            self.pos_dir[3] = 0.0;
+        }
+    }
+
+    pub fn angle_deg(self) -> f32 {
+        let [dx, dy] = self.dir();
+        if dx * dx + dy * dy <= 1e-4 {
+            return 0.0;
+        }
+        dy.atan2(dx).to_degrees().rem_euclid(360.0)
+    }
+
+    pub fn set_angle_deg(&mut self, deg: f32) {
+        let rad = deg.to_radians();
+        self.pos_dir[2] = rad.cos();
+        self.pos_dir[3] = rad.sin();
+    }
+
+    pub fn set_radius_uv(&mut self, r: f32) {
+        self.meta[0] = r.clamp(0.008, 0.16);
+    }
+
+    pub fn set_strength(&mut self, s: f32) {
+        self.color_strength[3] = s.clamp(0.05, 1.0);
+    }
+
+    pub fn set_color_oklab(&mut self, oklab: [f32; 3]) {
+        self.color_strength[0] = oklab[0];
+        self.color_strength[1] = oklab[1];
+        self.color_strength[2] = oklab[2];
+    }
+
+    pub fn set_kind(&mut self, kind: EmitterKind) {
+        self.meta[1] = kind as u32 as f32;
+    }
+
+    pub fn aim_handle_uv(self, sim_side_pt: f32) -> Option<[f32; 2]> {
+        if !self.is_directional() {
+            return None;
+        }
+        let [cx, cy] = self.pos();
+        let [dx, dy] = self.dir();
+        let shaft = self.meta[0].max(6.0 / sim_side_pt.max(1.0)) + 12.0 / sim_side_pt.max(1.0);
+        Some([cx + dx * shaft, cy + dy * shaft])
+    }
+
+    pub fn hits_aim_handle(self, uv: [f32; 2], sim_side_pt: f32) -> bool {
+        let Some(tip) = self.aim_handle_uv(sim_side_pt) else {
+            return false;
+        };
+        let dx = uv[0] - tip[0];
+        let dy = uv[1] - tip[1];
+        let hit_r = (14.0 / sim_side_pt.max(1.0)).max(0.020);
+        dx * dx + dy * dy <= hit_r * hit_r
+    }
+
     pub fn contains(self, uv: [f32; 2]) -> bool {
         let dx = uv[0] - self.pos_dir[0];
         let dy = uv[1] - self.pos_dir[1];

@@ -168,8 +168,9 @@ impl GpuFluid {
         &self,
         queue: &wgpu::Queue,
         hover: Option<(BoundaryEdge, u8, u8, BoundaryKind)>,
+        selected: Option<usize>,
     ) {
-        let u = self.boundary.to_uniform(hover);
+        let u = self.boundary.to_uniform(hover, selected);
         queue.write_buffer(&self.boundary_uniform_buf, 0, bytemuck::bytes_of(&u));
     }
 
@@ -206,7 +207,7 @@ impl GpuFluid {
         };
         queue.write_buffer(&self.params_buf, 0, bytemuck::bytes_of(&params));
         queue.write_buffer(&self.source_buf, 0, bytemuck::bytes_of(&source));
-        self.write_boundary_uniform(queue, None);
+        self.write_boundary_uniform(queue, None, None);
     }
 
     pub fn encode_step(

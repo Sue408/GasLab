@@ -4,6 +4,7 @@ use crate::fluid::boundary::BoundaryConfig;
 use crate::fluid::emitter::{EmitterGpu, EmitterKind};
 use crate::fluid::fields::srgb_to_oklab;
 use crate::fluid::solid::ShapeGpu;
+use crate::scene::SceneObjects;
 use crate::tool::TRACER_SWATCHES;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -189,19 +190,19 @@ impl PresetScene {
         self,
         sim: &mut SimConfig,
         fluid: &mut GpuFluid,
-        shapes: &mut Vec<ShapeGpu>,
-        emitters: &mut Vec<EmitterGpu>,
+        scene: &mut SceneObjects,
         encoder: &mut wgpu::CommandEncoder,
     ) {
-        sim.boundary = self.boundary;
         sim.buoyancy = self.buoyancy;
         sim.vorticity = self.vorticity;
         sim.temp_relax = self.temp_relax;
         sim.paused = false;
 
-        *shapes = self.shapes;
-        *emitters = self.emitters;
-        fluid.boundary = sim.boundary.clone();
+        scene.boundary = self.boundary;
+        scene.shapes = self.shapes;
+        scene.emitters = self.emitters;
+        scene.selection = None;
+        fluid.boundary = scene.boundary.clone();
         fluid.reset(encoder);
         fluid.schedule_stats_copy(encoder);
     }
@@ -259,17 +260,15 @@ mod tests {
         let dims = crate::fluid::fields::GridDims::new(64, 64);
         let mut fluid = GpuFluid::new(&device, dims);
         let mut sim = SimConfig::default();
-        let mut shapes = Vec::new();
-        let mut emitters = Vec::new();
+        let mut scene = SceneObjects::default();
 
         for id in PresetId::ALL {
             let mut enc = device.create_command_encoder(&Default::default());
-            id.build()
-                .apply(&mut sim, &mut fluid, &mut shapes, &mut emitters, &mut enc);
+            id.build().apply(&mut sim, &mut fluid, &mut scene, &mut enc);
             queue.submit(std::iter::once(enc.finish()));
 
-            fluid.write_solid_uniform(&queue, crate::config::FIXED_DT, 0.02, &shapes, None);
-            fluid.write_emitter_uniform(&queue, crate::config::FIXED_DT, &emitters);
+            fluid.write_solid_uniform(&queue, crate::config::FIXED_DT, 0.02, &scene.shapes, None);
+            fluid.write_emitter_uniform(&queue, crate::config::FIXED_DT, &scene.emitters);
             fluid.write_step_uniforms(
                 &queue,
                 crate::config::FIXED_DT,

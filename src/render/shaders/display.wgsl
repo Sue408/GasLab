@@ -251,9 +251,15 @@ fn overlay_solids(base_col: vec3<f32>, uv: vec2<f32>, px_uv: f32, is_main: bool)
     let s_val = clamp(sample_solid(uv), 0.0, 1.0);
     if s_val > 0.01 {
         var min_d = 1e6;
+        var sel_d = 1e6;
         let count = min(solid_cfg.shape_count, 64u);
         for (var k = 0u; k < count; k += 1u) {
-            min_d = min(min_d, shape_sdf(uv, solid_cfg.shapes[k]));
+            let s = solid_cfg.shapes[k];
+            let d = shape_sdf(uv, s);
+            min_d = min(min_d, d);
+            if (s.kind_flags.y & 1u) != 0u {
+                sel_d = min(sel_d, d);
+            }
         }
         let bevel = clamp(0.5 + (-uv.x - uv.y + 1.0) * 0.25, 0.35, 0.85);
         let fill = vec3<f32>(0.10, 0.135, 0.185) * (0.85 + 0.35 * bevel);
@@ -265,6 +271,10 @@ fn overlay_solids(base_col: vec3<f32>, uv: vec2<f32>, px_uv: f32, is_main: bool)
             let rim = 1.0 - smoothstep(px_uv * 0.7, px_uv * 2.0, abs(min_d));
             let rim_vis = smoothstep(0.05, 0.65, s_val);
             col = mix(col, vec3<f32>(0.48, 0.62, 0.74), rim * rim_vis * 0.75);
+        }
+        if is_main && sel_d < 1e5 {
+            let sel_rim = 1.0 - smoothstep(px_uv * 0.9, px_uv * 2.6, abs(sel_d));
+            col = mix(col, vec3<f32>(0.97, 0.98, 1.0), sel_rim * 0.92);
         }
     }
 

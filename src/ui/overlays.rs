@@ -44,6 +44,7 @@ fn draw_single_emitter(
     sim: egui::Rect,
     e: EmitterGpu,
     is_preview: bool,
+    is_selected: bool,
     is_hovered: bool,
     tool_active: bool,
 ) {
@@ -53,22 +54,22 @@ fn draw_single_emitter(
     let radius = (e.radius_uv() * sim.width()).max(6.0);
     let [r, g, b] = emitter_rgb(e);
 
-    let ring_alpha = if is_preview || is_hovered {
+    let ring_alpha = if is_preview || is_selected || is_hovered {
         235
     } else if tool_active {
         195
     } else {
         130
     };
-    let fill_alpha = if is_preview {
+    let fill_alpha = if is_preview || is_selected {
         44
     } else if is_hovered {
         56
     } else {
         22
     };
-    let ring_col = if is_hovered {
-        Color32::from_rgba_unmultiplied(255, 255, 255, 235)
+    let ring_col = if is_selected || is_hovered {
+        Color32::from_rgba_unmultiplied(255, 255, 255, 240)
     } else {
         Color32::from_rgba_unmultiplied(r, g, b, ring_alpha)
     };
@@ -78,7 +79,14 @@ fn draw_single_emitter(
     painter.circle_stroke(
         center,
         radius,
-        Stroke::new(if is_preview || is_hovered { 1.8 } else { 1.3 }, ring_col),
+        Stroke::new(
+            if is_preview || is_selected || is_hovered {
+                1.8
+            } else {
+                1.3
+            },
+            ring_col,
+        ),
     );
 
     let [dx, dy] = e.dir();
@@ -101,6 +109,10 @@ fn draw_single_emitter(
         painter.line_segment([tip, left], glyph_stroke);
         painter.line_segment([tip, right], glyph_stroke);
         painter.circle_filled(center, 2.2, glyph_col);
+        if is_selected && tool_active {
+            painter.circle_filled(tip, 4.0, Color32::WHITE);
+            painter.circle_stroke(tip, 4.0, Stroke::new(1.2, glyph_col));
+        }
     } else {
         match kind {
             EmitterKind::Heat => {
@@ -127,7 +139,13 @@ fn draw_single_emitter(
         }
     }
 
-    if is_hovered {
+    if is_selected {
+        painter.circle_stroke(
+            center,
+            radius + 3.5,
+            Stroke::new(1.2, Color32::from_rgba_unmultiplied(98, 234, 211, 200)),
+        );
+    } else if is_hovered {
         painter.circle_stroke(
             center,
             radius + 3.0,
@@ -141,6 +159,7 @@ pub fn draw_emitter_overlays(
     layout: &WorkspaceLayout,
     emitters: &[EmitterGpu],
     preview: Option<EmitterGpu>,
+    selected_idx: Option<usize>,
     hovered_idx: Option<usize>,
     emitter_tool_active: bool,
 ) {
@@ -162,12 +181,13 @@ pub fn draw_emitter_overlays(
                     sim,
                     e,
                     false,
+                    selected_idx == Some(idx),
                     hovered_idx == Some(idx),
                     emitter_tool_active,
                 );
             }
             if let Some(p) = preview {
-                draw_single_emitter(&painter, sim, p, true, false, true);
+                draw_single_emitter(&painter, sim, p, true, false, false, true);
             }
         });
 }
