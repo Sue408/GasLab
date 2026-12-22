@@ -34,7 +34,7 @@ impl GridDims {
     }
 }
 
-pub const TEMP_MAX: f32 = 5.0;
+pub const TEMP_MAX: f32 = 8.0;
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
@@ -144,6 +144,7 @@ impl FluidBuffers {
         let u_bytes = dims.u_faces() as u64 * f32_bytes;
         let v_bytes = dims.v_faces() as u64 * f32_bytes;
         let cell_bytes = dims.vel_cells() as u64 * f32_bytes;
+        let thermal_bytes = dims.vel_cells() as u64 * vec4_bytes;
         let tracer_bytes = dims.tracer_cells() as u64 * vec4_bytes;
 
         let vel_blocks = (dims.vel_cells() as u32).div_ceil(REDUCE_WG_SIZE);
@@ -158,9 +159,9 @@ impl FluidBuffers {
             p: create_zeroed_storage_buffer(device, "pressure", cell_bytes, empty),
             div: create_zeroed_storage_buffer(device, "divergence", cell_bytes, empty),
             omega: create_zeroed_storage_buffer(device, "vorticity", cell_bytes, empty),
-            temperature: PingPongBuffer::new(device, "temperature", cell_bytes, empty),
-            temp_hat: create_zeroed_storage_buffer(device, "temp-hat", cell_bytes, empty),
-            temp_back: create_zeroed_storage_buffer(device, "temp-back", cell_bytes, empty),
+            temperature: PingPongBuffer::new(device, "temperature", thermal_bytes, empty),
+            temp_hat: create_zeroed_storage_buffer(device, "temp-hat", thermal_bytes, empty),
+            temp_back: create_zeroed_storage_buffer(device, "temp-back", thermal_bytes, empty),
             solid_fraction: create_zeroed_storage_buffer(
                 device,
                 "solid-fraction",

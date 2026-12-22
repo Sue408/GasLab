@@ -1,4 +1,4 @@
-use crate::fluid::emitter::{EmitterGpu, EmitterKind};
+use crate::fluid::emitter::{EmitterGpu, MatterKind, ThermalMode};
 use crate::layout::WorkspaceLayout;
 use egui::{Area, Color32, Context, Id, Order, Painter, Stroke, pos2, vec2};
 
@@ -26,16 +26,15 @@ fn oklab_to_srgb_u8(lab: [f32; 3]) -> [u8; 3] {
 }
 
 fn emitter_rgb(e: EmitterGpu) -> [u8; 3] {
-    match e.kind() {
-        Some(EmitterKind::Nozzle) => oklab_to_srgb_u8([
-            e.color_strength[0],
-            e.color_strength[1],
-            e.color_strength[2],
-        ]),
-        Some(EmitterKind::Fan) => [98, 234, 211],
-        Some(EmitterKind::Heat) => [251, 113, 133],
-        Some(EmitterKind::Cool) => [125, 211, 252],
-        None => [200, 210, 220],
+    match (e.matter(), e.thermal_mode()) {
+        (MatterKind::Smoke, _) => {
+            oklab_to_srgb_u8([e.color_rate[0], e.color_rate[1], e.color_rate[2]])
+        }
+        (MatterKind::Fuel, ThermalMode::Heat) => [255, 175, 68],
+        (MatterKind::Fuel, _) => [110, 200, 255],
+        (MatterKind::None, ThermalMode::Heat) => [251, 113, 133],
+        (MatterKind::None, ThermalMode::Cool) => [125, 211, 252],
+        (MatterKind::None, ThermalMode::Off) => [98, 234, 211],
     }
 }
 
@@ -48,7 +47,9 @@ fn draw_single_emitter(
     is_hovered: bool,
     tool_active: bool,
 ) {
-    let Some(kind) = e.kind() else { return };
+    if !e.is_active() {
+        return;
+    }
     let [u, v] = e.pos();
     let center = pos2(sim.min.x + u * sim.width(), sim.min.y + v * sim.height());
     let radius = (e.radius_uv() * sim.width()).max(6.0);
@@ -89,14 +90,11 @@ fn draw_single_emitter(
         ),
     );
 
-    let [dx, dy] = e.dir();
-    let dir_len = (dx * dx + dy * dy).sqrt();
     let glyph_col = Color32::from_rgba_unmultiplied(r, g, b, ring_alpha);
     let glyph_stroke = Stroke::new(1.6, glyph_col);
 
-    if dir_len > 0.01 {
-        let ux = dx / dir_len;
-        let uy = dy / dir_len;
+    if e.is_directional() {
+        let [ux, uy] = e.dir_unit();
         let shaft_len = radius + 12.0;
         let tip = pos2(center.x + ux * shaft_len, center.y + uy * shaft_len);
         painter.line_segment([center, tip], glyph_stroke);
@@ -108,34 +106,32 @@ fn draw_single_emitter(
         let right = pos2(tip.x - ux * head - px * wing, tip.y - uy * head - py * wing);
         painter.line_segment([tip, left], glyph_stroke);
         painter.line_segment([tip, right], glyph_stroke);
-        painter.circle_filled(center, 2.2, glyph_col);
         if is_selected && tool_active {
             painter.circle_filled(tip, 4.0, Color32::WHITE);
             painter.circle_stroke(tip, 4.0, Stroke::new(1.2, glyph_col));
         }
-    } else {
-        match kind {
-            EmitterKind::Heat => {
-                let s = (radius * 0.42).clamp(3.0, 6.0);
-                painter.line_segment(
-                    [center + vec2(-s, 0.0), center + vec2(s, 0.0)],
-                    glyph_stroke,
-                );
-                painter.line_segment(
-                    [center + vec2(0.0, -s), center + vec2(0.0, s)],
-                    glyph_stroke,
-                );
-            }
-            EmitterKind::Cool => {
-                let s = (radius * 0.42).clamp(3.0, 6.0);
-                painter.line_segment(
-                    [center + vec2(-s, 0.0), center + vec2(s, 0.0)],
-                    glyph_stroke,
-                );
-            }
-            EmitterKind::Nozzle | EmitterKind::Fan => {
-                painter.circle_filled(center, 2.6, glyph_col);
-            }
+    }
+
+    match e.thermal_mode() {
+        ThermalMode::Heat => {
+            let s = (radius * 0.40).clamp(3.0, 5.5);
+            let h_stroke = Stroke::new(
+                1.5,
+                Color32::from_rgba_unmultiplied(251, 113, 133, ring_alpha),
+            );
+            painter.line_segment([center + vec2(-s, 0.0), center + vec2(s, 0.0)], h_stroke);
+            painter.line_segment([center + vec2(0.0, -s), center + vec2(0.0, s)], h_stroke);
+        }
+        ThermalMode::Cool => {
+            let s = (radius * 0.40).clamp(3.0, 5.5);
+            let c_stroke = Stroke::new(
+                1.5,
+                Color32::from_rgba_unmultiplied(125, 211, 252, ring_alpha),
+            );
+            painter.line_segment([center + vec2(-s, 0.0), center + vec2(s, 0.0)], c_stroke);
+        }
+        ThermalMode::Off => {
+            painter.circle_filled(center, 2.4, glyph_col);
         }
     }
 

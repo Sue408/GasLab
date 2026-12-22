@@ -1,8 +1,10 @@
 use crate::fluid::boundary::{BoundaryConfig, BoundaryKind};
-use crate::fluid::emitter::MAX_EMITTERS;
+use crate::fluid::emitter::{
+    MAX_EMITTERS, MAX_HEAT_POWER, MAX_JET_POWER, MAX_MATTER_RATE, MatterKind, ThermalMode,
+};
 use crate::layout::WorkspaceLayout;
 use crate::scene::{SceneObjects, Selection};
-use crate::tool::{EmitterUiType, SolidShapeKind, ToolKind, ToolState};
+use crate::tool::{SolidShapeKind, ToolKind, ToolState, TracerBrushMode};
 use crate::ui::inspector::{
     draw_selected_boundary, draw_selected_emitter, draw_selected_solid, draw_swatch_picker,
 };
@@ -118,15 +120,48 @@ pub fn draw_context_card(
                     ui.add_space(6.0);
                     match tool.active {
                         ToolKind::Tracer => {
-                            label_row(ui, "Color", tool.current_swatch().name);
-                            draw_swatch_picker(ui, &mut tool.tracer_swatch_idx);
+                            let mode_name = match tool.tracer_mode {
+                                TracerBrushMode::Smoke => "Smoke",
+                                TracerBrushMode::Fuel => "Fuel",
+                            };
+                            label_row(ui, "Mode", mode_name);
+                            segmented_pair(
+                                ui,
+                                ("Smoke", TracerBrushMode::Smoke),
+                                ("Fuel", TracerBrushMode::Fuel),
+                                &mut tool.tracer_mode,
+                            );
+                            ui.add_space(4.0);
+                            match tool.tracer_mode {
+                                TracerBrushMode::Smoke => {
+                                    label_row(ui, "Color", tool.current_swatch().name);
+                                    draw_swatch_picker(ui, &mut tool.tracer_swatch_idx);
+                                }
+                                TracerBrushMode::Fuel => {
+                                    ui.horizontal(|ui| {
+                                        let w = (ui.available_width() - 6.0) * 0.5;
+                                        status_pill(
+                                            ui,
+                                            "Fuel · LMB",
+                                            Color32::from_rgb(110, 200, 255),
+                                            vec2(w, 24.0),
+                                        );
+                                        status_pill(
+                                            ui,
+                                            "Ignite · RMB",
+                                            Color32::from_rgb(255, 175, 68),
+                                            vec2(w, 24.0),
+                                        );
+                                    });
+                                }
+                            }
                             ui.add_space(4.0);
                             slider_row(
                                 ui,
                                 "Release",
                                 format!("{:.2}", tool.tracer_release),
                                 &mut tool.tracer_release,
-                                0.0..=1.0,
+                                0.0..=2.5,
                             );
                             slider_row(
                                 ui,
@@ -142,7 +177,7 @@ pub fn draw_context_card(
                                 "Strength",
                                 format!("{:.2}", tool.stir_strength),
                                 &mut tool.stir_strength,
-                                0.0..=1.0,
+                                0.0..=2.0,
                             );
                             slider_row(
                                 ui,
@@ -175,7 +210,7 @@ pub fn draw_context_card(
                                 "Power",
                                 format!("{:.2}", tool.temp_power),
                                 &mut tool.temp_power,
-                                0.0..=1.0,
+                                0.0..=2.5,
                             );
                             slider_row(
                                 ui,
@@ -275,57 +310,131 @@ pub fn draw_context_card(
                         }
                         ToolKind::Emitter => {
                             let emitter_count = scene.emitters.len();
-                            label_row(ui, "Type", &format!("{emitter_count} / {MAX_EMITTERS}"));
-                            ui.horizontal(|ui| {
-                                let w = (ui.available_width() - 8.0) / 3.0;
-                                for kind in [
-                                    EmitterUiType::Nozzle,
-                                    EmitterUiType::Fan,
-                                    EmitterUiType::Thermal,
-                                ] {
-                                    if seg_btn(
-                                        ui,
-                                        kind.label(),
-                                        tool.emitter_type == kind,
-                                        vec2(w, 24.0),
-                                    ) {
-                                        tool.emitter_type = kind;
-                                    }
-                                }
-                            });
-                            ui.add_space(4.0);
                             if scene.selected_emitter_idx().is_some() {
                                 draw_selected_emitter(ui, scene, sim.width());
                             } else {
-                                match tool.emitter_type {
-                                    EmitterUiType::Nozzle => {
-                                        label_row(ui, "Color", tool.emitter_swatch().name);
-                                        draw_swatch_picker(ui, &mut tool.emitter_swatch_idx);
-                                        ui.add_space(4.0);
-                                    }
-                                    EmitterUiType::Thermal => {
-                                        let mode_lbl = if tool.emitter_thermal_heat {
-                                            "Heat"
-                                        } else {
-                                            "Cool"
-                                        };
-                                        label_row(ui, "Mode", mode_lbl);
-                                        segmented_pair(
-                                            ui,
-                                            ("Heat", true),
-                                            ("Cool", false),
-                                            &mut tool.emitter_thermal_heat,
+                                label_row(
+                                    ui,
+                                    "Quick fill",
+                                    &format!("{emitter_count} / {MAX_EMITTERS}"),
+                                );
+                                let w4 = (ui.available_width() - 12.0) / 4.0;
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 4.0;
+                                    if seg_btn(
+                                        ui,
+                                        "Smoke",
+                                        tool.emitter_matter == MatterKind::Smoke
+                                            && tool.emitter_thermal == ThermalMode::Off,
+                                        vec2(w4, 22.0),
+                                    ) {
+                                        tool.apply_emitter_template(
+                                            MatterKind::Smoke,
+                                            ThermalMode::Off,
+                                            0.0,
                                         );
-                                        ui.add_space(4.0);
                                     }
-                                    EmitterUiType::Fan => {}
+                                    if seg_btn(
+                                        ui,
+                                        "Fuel",
+                                        tool.emitter_matter == MatterKind::Fuel
+                                            && tool.emitter_thermal == ThermalMode::Off,
+                                        vec2(w4, 22.0),
+                                    ) {
+                                        tool.apply_emitter_template(
+                                            MatterKind::Fuel,
+                                            ThermalMode::Off,
+                                            0.65,
+                                        );
+                                    }
+                                    if seg_btn(
+                                        ui,
+                                        "Fan",
+                                        tool.emitter_matter == MatterKind::None
+                                            && tool.emitter_thermal == ThermalMode::Off
+                                            && tool.emitter_jet_power > 0.0,
+                                        vec2(w4, 22.0),
+                                    ) {
+                                        tool.apply_emitter_template(
+                                            MatterKind::None,
+                                            ThermalMode::Off,
+                                            0.90,
+                                        );
+                                    }
+                                    if seg_btn(
+                                        ui,
+                                        "Heat",
+                                        tool.emitter_matter == MatterKind::None
+                                            && tool.emitter_thermal != ThermalMode::Off,
+                                        vec2(w4, 22.0),
+                                    ) {
+                                        tool.apply_emitter_template(
+                                            MatterKind::None,
+                                            ThermalMode::Heat,
+                                            0.0,
+                                        );
+                                    }
+                                });
+                                ui.add_space(4.0);
+                                label_row(ui, "Matter", tool.emitter_matter.label());
+                                let w3 = (ui.available_width() - 8.0) / 3.0;
+                                ui.horizontal(|ui| {
+                                    for m in [MatterKind::None, MatterKind::Smoke, MatterKind::Fuel]
+                                    {
+                                        if seg_btn(
+                                            ui,
+                                            m.label(),
+                                            tool.emitter_matter == m,
+                                            vec2(w3, 22.0),
+                                        ) {
+                                            tool.emitter_matter = m;
+                                        }
+                                    }
+                                });
+                                if tool.emitter_matter == MatterKind::Smoke {
+                                    ui.add_space(3.0);
+                                    draw_swatch_picker(ui, &mut tool.emitter_swatch_idx);
+                                }
+                                if tool.emitter_matter != MatterKind::None {
+                                    slider_row(
+                                        ui,
+                                        "Density",
+                                        format!("{:.2}", tool.emitter_matter_rate),
+                                        &mut tool.emitter_matter_rate,
+                                        0.10..=MAX_MATTER_RATE,
+                                    );
+                                }
+                                ui.add_space(3.0);
+                                label_row(ui, "Thermal", tool.emitter_thermal.label());
+                                ui.horizontal(|ui| {
+                                    for t in
+                                        [ThermalMode::Off, ThermalMode::Heat, ThermalMode::Cool]
+                                    {
+                                        if seg_btn(
+                                            ui,
+                                            t.label(),
+                                            tool.emitter_thermal == t,
+                                            vec2(w3, 22.0),
+                                        ) {
+                                            tool.emitter_thermal = t;
+                                        }
+                                    }
+                                });
+                                if tool.emitter_thermal != ThermalMode::Off {
+                                    slider_row(
+                                        ui,
+                                        "Thermal power",
+                                        format!("{:.2}", tool.emitter_heat_power),
+                                        &mut tool.emitter_heat_power,
+                                        0.10..=MAX_HEAT_POWER,
+                                    );
                                 }
                                 slider_row(
                                     ui,
-                                    tool.emitter_type.strength_label(),
-                                    format!("{:.2}", tool.emitter_strength),
-                                    &mut tool.emitter_strength,
-                                    0.10..=1.0,
+                                    "Jet thrust",
+                                    format!("{:.2}", tool.emitter_jet_power),
+                                    &mut tool.emitter_jet_power,
+                                    0.0..=MAX_JET_POWER,
                                 );
                                 slider_row(
                                     ui,

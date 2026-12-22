@@ -4,7 +4,7 @@ use crate::fluid::emitter::EmitterGpu;
 use crate::fluid::fields::{GridDims, SourceUniform, srgb_to_oklab};
 use crate::fluid::solid::ShapeGpu;
 use crate::scene::{SceneObjects, Selection};
-use crate::tool::{ToolKind, ToolState};
+use crate::tool::{ToolKind, ToolState, TracerBrushMode};
 
 pub use crate::actions::{PendingClears, apply_ui_action, handle_key_code};
 
@@ -87,12 +87,14 @@ impl CanvasInputState {
         let radius_uv = (tool.emitter_radius_px / sim_side_pt.max(1.0)).clamp(0.008, 0.16);
         let color = srgb_to_oklab(tool.emitter_swatch().rgb_f32());
         Some(EmitterGpu::from_drag(
-            tool.active_emitter_kind(),
             origin,
             current,
             radius_uv,
-            tool.emitter_strength,
+            tool.emitter_matter,
+            tool.emitter_matter_rate,
             color,
+            tool.emitter_signed_heat(),
+            tool.emitter_jet_power,
         ))
     }
 
@@ -139,7 +141,7 @@ impl CanvasInputState {
             DragMode::AimEmitter { idx } => {
                 if let Some(em) = scene.emitters.get_mut(idx) {
                     let c = em.pos();
-                    em.set_dir([pos[0] - c[0], pos[1] - c[1]]);
+                    em.set_jet_dir([pos[0] - c[0], pos[1] - c[1]]);
                 }
             }
             DragMode::SelectBoundary { edge, start_bin } => {
@@ -397,6 +399,12 @@ impl CanvasInputState {
         let radius_uv = (tool.active_brush_radius_px() / sim_side_pt.max(1.0)).clamp(0.008, 0.25);
 
         let (mode, strength) = match tool.active {
+            ToolKind::Tracer if tool.tracer_mode == TracerBrushMode::Fuel && self.lmb_down => {
+                (7u32, tool.tracer_release)
+            }
+            ToolKind::Tracer if tool.tracer_mode == TracerBrushMode::Fuel && self.rmb_down => {
+                (8u32, 1.0)
+            }
             ToolKind::Tracer if self.lmb_down => (1u32, tool.tracer_release),
             ToolKind::Tracer if self.rmb_down => (2u32, 1.0),
             ToolKind::Stir if self.lmb_down => (3u32, tool.stir_strength),
@@ -412,7 +420,7 @@ impl CanvasInputState {
             return (src, false);
         }
 
-        if mode == 1 && just_clicked {
+        if (mode == 1 || mode == 7) && just_clicked {
             src.dt = (FIXED_DT * 3.5).min(0.04);
         }
 

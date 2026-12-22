@@ -1,8 +1,55 @@
-use super::emitter::{EmitterGpu, EmitterKind};
+use super::emitter::{EmitterGpu, EmitterUniform, MAX_EMITTERS, MatterKind};
 use super::tests::{create_headless_device, readback_vec};
 use super::*;
 use crate::config::{FIXED_DT, PressureSolverKind};
 use crate::fluid::fields::{GridDims, SourceUniform, srgb_to_oklab};
+
+#[test]
+fn emitter_uniform_matches_wgsl_layout_and_drag_rules() {
+    assert_eq!(std::mem::size_of::<EmitterGpu>(), 48);
+    assert_eq!(
+        std::mem::size_of::<EmitterUniform>(),
+        16 + MAX_EMITTERS * 48
+    );
+
+    let passive = EmitterGpu::from_drag(
+        [0.3, 0.5],
+        [0.302, 0.5],
+        0.02,
+        MatterKind::Smoke,
+        0.8,
+        [0.8, 0.0, 0.0],
+        0.0,
+        0.0,
+    );
+    assert_eq!(passive.jet_power(), 0.0);
+    assert!(passive.contains([0.31, 0.5]));
+    assert!(!passive.contains([0.4, 0.5]));
+
+    let jet = EmitterGpu::from_drag(
+        [0.3, 0.5],
+        [0.4, 0.5],
+        0.02,
+        MatterKind::Smoke,
+        0.8,
+        [0.8, 0.0, 0.0],
+        0.0,
+        0.0,
+    );
+    assert!(jet.jet_power() > 0.5 && (jet.dir_unit()[0] - 1.0).abs() < 1e-5);
+
+    let click_fan = EmitterGpu::from_drag(
+        [0.5, 0.5],
+        [0.5, 0.5],
+        0.03,
+        MatterKind::None,
+        0.0,
+        [0.0; 3],
+        0.0,
+        1.0,
+    );
+    assert!((click_fan.jet_power() - 1.0).abs() < 1e-5 && click_fan.dir_unit() == [1.0, 0.0]);
+}
 
 #[test]
 fn persistent_nozzle_emits_oklab_smoke_without_mouse_input() {
@@ -12,14 +59,7 @@ fn persistent_nozzle_emits_oklab_smoke_without_mouse_input() {
     fluid.pressure_solver = PressureSolverKind::Multigrid;
 
     let cyan = srgb_to_oklab([98.0 / 255.0, 234.0 / 255.0, 211.0 / 255.0]);
-    let nozzle = EmitterGpu::new(
-        EmitterKind::Nozzle,
-        [0.5, 0.5],
-        [0.0, 0.0],
-        0.04,
-        0.75,
-        cyan,
-    );
+    let nozzle = EmitterGpu::smoke([0.5, 0.5], 0.04, 0.75, cyan);
     fluid.write_emitter_uniform(&queue, FIXED_DT, &[nozzle]);
     fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.0, 0.0, SourceUniform::default());
 
@@ -72,14 +112,7 @@ fn persistent_fan_drives_divergence_free_jet_in_closed_box() {
     let mut fluid = GpuFluid::new(&device, dims);
     fluid.pressure_solver = PressureSolverKind::Multigrid;
 
-    let fan = EmitterGpu::new(
-        EmitterKind::Fan,
-        [0.35, 0.50],
-        [1.0, 0.0],
-        0.045,
-        0.85,
-        [0.0; 3],
-    );
+    let fan = EmitterGpu::fan([0.35, 0.50], [1.0, 0.0], 0.95, 0.045);
     fluid.write_emitter_uniform(&queue, FIXED_DT, &[fan]);
     fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.0, 0.0, SourceUniform::default());
 
@@ -123,22 +156,8 @@ fn persistent_thermal_emitters_drive_buoyant_plumes() {
     let mut fluid = GpuFluid::new(&device, dims);
     fluid.pressure_solver = PressureSolverKind::Multigrid;
 
-    let heater = EmitterGpu::new(
-        EmitterKind::Heat,
-        [0.30, 0.65],
-        [0.0, 0.0],
-        0.045,
-        0.80,
-        [0.0; 3],
-    );
-    let cooler = EmitterGpu::new(
-        EmitterKind::Cool,
-        [0.70, 0.35],
-        [0.0, 0.0],
-        0.045,
-        0.80,
-        [0.0; 3],
-    );
+    let heater = EmitterGpu::thermal([0.30, 0.65], 0.045, 1.10);
+    let cooler = EmitterGpu::thermal([0.70, 0.35], 0.045, -1.10);
     fluid.write_emitter_uniform(&queue, FIXED_DT, &[heater, cooler]);
     fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.85, 0.05, SourceUniform::default());
 
@@ -148,7 +167,7 @@ fn persistent_thermal_emitters_drive_buoyant_plumes() {
     }
     queue.submit(std::iter::once(enc.finish()));
 
-    let temp: Vec<f32> = readback_vec(
+    let temp: Vec<[f32; 4]> = readback_vec(
         &device,
         &queue,
         fluid.buffers.temperature.read(),
@@ -162,8 +181,8 @@ fn persistent_thermal_emitters_drive_buoyant_plumes() {
     let cold_i = (0.70 * n as f32) as usize;
     let cold_j = (0.35 * n as f32) as usize;
 
-    let t_hot = temp[hot_j * n + hot_i];
-    let t_cold = temp[cold_j * n + cold_i];
+    let t_hot = temp[hot_j * n + hot_i][0];
+    let t_cold = temp[cold_j * n + cold_i][0];
     let v_hot = v[hot_j * n + hot_i];
     let v_cold = v[cold_j * n + cold_i];
 
@@ -179,5 +198,99 @@ fn persistent_thermal_emitters_drive_buoyant_plumes() {
     assert!(
         v_cold > 0.05,
         "cooled gas must sink (positive v in UV y-down): v_cold={v_cold}"
+    );
+}
+
+#[test]
+fn fuel_ignites_exothermically_expands_and_creates_soot() {
+    let (device, queue) = create_headless_device();
+    let dims = GridDims::new(64, 64);
+    let mut fluid = GpuFluid::new(&device, dims);
+    fluid.boundary = super::boundary::BoundaryConfig::open_top();
+
+    // Inject a fuel cloud in the center with zero initial temperature (must NOT self-ignite).
+    let fuel_src = SourceUniform {
+        pos_uv: [0.50, 0.55],
+        prev_uv: [0.50, 0.55],
+        radius_uv: 0.12,
+        strength: 1.0,
+        mode: 7,
+        dt: FIXED_DT * 6.0,
+        vel_n: dims.vel_n,
+        tracer_n: dims.tracer_n,
+        ..Default::default()
+    };
+    fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.0, 0.0, fuel_src);
+    let mut enc = device.create_command_encoder(&Default::default());
+    fluid.encode_step(&mut enc, 0.0, 0.0, true);
+    queue.submit(std::iter::once(enc.finish()));
+
+    let before: Vec<[f32; 4]> = readback_vec(
+        &device,
+        &queue,
+        fluid.buffers.temperature.read(),
+        dims.vel_cells(),
+    );
+    let fuel_before: f64 = before.iter().map(|c| f64::from(c[1])).sum();
+    let max_burn_before = before.iter().fold(0.0_f32, |acc, c| acc.max(c[2]));
+    assert!(
+        fuel_before > 20.0 && max_burn_before == 0.0,
+        "cold fuel must stay unburned: fuel={fuel_before}, burn={max_burn_before}"
+    );
+
+    // Spark the center with mode 8 (Ignite), then let combustion run for 25 steps with buoyancy=0
+    // so ANY velocity must come purely from Low-Mach thermal expansion!
+    let spark = SourceUniform {
+        pos_uv: [0.50, 0.55],
+        prev_uv: [0.50, 0.55],
+        radius_uv: 0.05,
+        strength: 1.0,
+        mode: 8,
+        dt: FIXED_DT,
+        vel_n: dims.vel_n,
+        tracer_n: dims.tracer_n,
+        ..Default::default()
+    };
+    fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.0, 0.0, spark);
+    let mut enc = device.create_command_encoder(&Default::default());
+    fluid.encode_step(&mut enc, 0.0, 0.0, true);
+    queue.submit(std::iter::once(enc.finish()));
+
+    let idle = SourceUniform {
+        vel_n: dims.vel_n,
+        tracer_n: dims.tracer_n,
+        ..Default::default()
+    };
+    fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.0, 0.05, idle);
+    let mut enc = device.create_command_encoder(&Default::default());
+    for _ in 0..45 {
+        fluid.encode_step(&mut enc, 0.0, 0.0, false);
+    }
+    queue.submit(std::iter::once(enc.finish()));
+
+    let after: Vec<[f32; 4]> = readback_vec(
+        &device,
+        &queue,
+        fluid.buffers.temperature.read(),
+        dims.vel_cells(),
+    );
+    let stats: Vec<SimStats> = readback_vec(&device, &queue, &fluid.buffers.stats, 1);
+    let fuel_after: f64 = after.iter().map(|c| f64::from(c[1])).sum();
+    let max_burn = after.iter().fold(0.0_f32, |acc, c| acc.max(c[2]));
+
+    assert!(
+        fuel_after < fuel_before * 0.85 && stats[0].max_temp > 2.0,
+        "sparked fuel must burn exothermically: fuel {fuel_before}->{fuel_after}, max_t={}, burn={max_burn}",
+        stats[0].max_temp
+    );
+    assert!(
+        stats[0].max_speed > 0.04,
+        "thermal expansion must drive outward flow even at zero buoyancy: max_speed={}",
+        stats[0].max_speed
+    );
+    assert!(
+        stats[0].max_smoke > 0.02 && stats[0].max_smoke <= 0.65,
+        "combustion should generate bounded light charcoal soot: max_smoke={}",
+        stats[0].max_smoke
     );
 }

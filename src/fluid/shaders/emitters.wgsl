@@ -1,7 +1,7 @@
 struct EmitterGpu {
-    pos_dir: vec4<f32>,        // cx, cy, dir_x, dir_y
-    color_strength: vec4<f32>, // oklab_L, oklab_a, oklab_b, strength
-    geom_kind: vec4<f32>,      // radius_uv, kind (1=nozzle, 2=fan, 3=heat, 4=cool), 0, 0
+    pos_dir: vec4<f32>,    // cx, cy, jet_vx, jet_vy (length = jet power 0..2.5)
+    color_rate: vec4<f32>, // oklab_L, oklab_a, oklab_b, matter_rate (0..2.5)
+    geom_heat: vec4<f32>,  // radius_uv, matter_kind (0=none,1=smoke,2=fuel), signed_heat (-3..+3), active
 };
 
 struct EmitterUniform {
@@ -12,12 +12,16 @@ struct EmitterUniform {
     emitters: array<EmitterGpu, 32>,
 };
 
+const TEMP_LIMIT: f32 = 8.0;
+const FUEL_LIMIT: f32 = 1.5;
+
 @group(0) @binding(0) var<uniform> em: EmitterUniform;
 @group(0) @binding(1) var<storage, read_write> u_field: array<f32>;
 @group(0) @binding(2) var<storage, read_write> v_field: array<f32>;
 @group(0) @binding(3) var<storage, read_write> tracer: array<vec4<f32>>;
-@group(0) @binding(4) var<storage, read_write> temp_field: array<f32>;
+@group(0) @binding(4) var<storage, read_write> temp_field: array<vec4<f32>>;
 
+// Target-bounded exponential relaxation toward jet velocity: high power stays fast yet never accumulates to infinity.
 @compute @workgroup_size(16, 16)
 fn apply_emitter_vel(@builtin(global_invocation_id) gid: vec3<u32>) {
     let count = min(em.count, 32u);
@@ -37,45 +41,52 @@ fn apply_emitter_vel(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     let pu = vec2<f32>(f32(i) * dx, (f32(j) + 0.5) * dx);
     let pv = vec2<f32>((f32(i) + 0.5) * dx, f32(j) * dx);
-    var du = 0.0;
-    var dv = 0.0;
+    var u_val = select(0.0, u_field[j * (n + 1u) + i], do_u);
+    var v_val = select(0.0, v_field[j * n + i], do_v);
+    var touched_u = false;
+    var touched_v = false;
 
     for (var k = 0u; k < count; k += 1u) {
         let e = em.emitters[k];
-        let kind = u32(round(e.geom_kind.y));
-        if kind != 1u && kind != 2u {
+        if e.geom_heat.w < 0.5 {
             continue;
         }
-        let dir = e.pos_dir.zw;
-        if dot(dir, dir) < 1e-4 {
+        let jvec = e.pos_dir.zw;
+        let jpwr = length(jvec);
+        if jpwr < 1e-4 {
             continue;
         }
-        let r = max(e.geom_kind.x, dx);
+        let target_v = jvec * 1.9; // jet_power 0..2.5 -> target speed 0..4.75 u/s
+        let r = max(e.geom_heat.x, dx);
         let inv_r2 = 1.0 / (r * r * 0.55);
         let cutoff = r * 2.5;
-        let gain = select(28.0, 10.0, kind == 1u) * e.color_strength.w * em.dt;
+        let relax_rate = 18.0 * em.dt;
 
         if do_u {
             let d = length(pu - e.pos_dir.xy);
             if d < cutoff {
-                du += dir.x * gain * exp(-d * d * inv_r2);
+                let w = exp(-d * d * inv_r2);
+                let alpha = 1.0 - exp(-relax_rate * w);
+                u_val = mix(u_val, target_v.x, alpha);
+                touched_u = true;
             }
         }
         if do_v {
             let d = length(pv - e.pos_dir.xy);
             if d < cutoff {
-                dv += dir.y * gain * exp(-d * d * inv_r2);
+                let w = exp(-d * d * inv_r2);
+                let alpha = 1.0 - exp(-relax_rate * w);
+                v_val = mix(v_val, target_v.y, alpha);
+                touched_v = true;
             }
         }
     }
 
-    if do_u && du != 0.0 {
-        let idx = j * (n + 1u) + i;
-        u_field[idx] = clamp(u_field[idx] + du, -12.0, 12.0);
+    if touched_u {
+        u_field[j * (n + 1u) + i] = clamp(u_val, -12.0, 12.0);
     }
-    if do_v && dv != 0.0 {
-        let idx = j * n + i;
-        v_field[idx] = clamp(v_field[idx] + dv, -12.0, 12.0);
+    if touched_v {
+        v_field[j * n + i] = clamp(v_val, -12.0, 12.0);
     }
 }
 
@@ -95,20 +106,20 @@ fn apply_emitter_tracer(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     for (var k = 0u; k < count; k += 1u) {
         let e = em.emitters[k];
-        if u32(round(e.geom_kind.y)) != 1u {
+        if e.geom_heat.w < 0.5 || u32(round(e.geom_heat.y)) != 1u || e.color_rate.w <= 1e-4 {
             continue;
         }
-        let r = max(e.geom_kind.x, tdx);
+        let r = max(e.geom_heat.x, tdx);
         let d = length(p - e.pos_dir.xy);
         if d >= r * 2.5 {
             continue;
         }
         let w = exp(-d * d / (r * r * 0.45));
-        let raw_add = e.color_strength.w * w * em.dt * 24.0;
+        let raw_add = e.color_rate.w * w * em.dt * 24.0;
         let total = cur.w + raw_add;
         if total > 1e-6 {
             let new_smoke = min(1.5, total);
-            let blended_pre = (cur.xyz + e.color_strength.xyz * raw_add) * (new_smoke / total);
+            let blended_pre = (cur.xyz + e.color_rate.xyz * raw_add) * (new_smoke / total);
             cur = vec4<f32>(blended_pre, new_smoke);
             touched = true;
         }
@@ -129,26 +140,44 @@ fn apply_emitter_temp(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     let dx = 1.0 / f32(n);
     let p = vec2<f32>((f32(gid.x) + 0.5) * dx, (f32(gid.y) + 0.5) * dx);
-    var delta_t = 0.0;
+    let idx = gid.y * n + gid.x;
+    var cell = temp_field[idx];
+    var touched = false;
 
     for (var k = 0u; k < count; k += 1u) {
         let e = em.emitters[k];
-        let kind = u32(round(e.geom_kind.y));
-        if kind != 3u && kind != 4u {
+        if e.geom_heat.w < 0.5 {
             continue;
         }
-        let r = max(e.geom_kind.x, dx);
+        let matter_kind = u32(round(e.geom_heat.y));
+        let heat = e.geom_heat.z;
+        let has_fuel = matter_kind == 2u && e.color_rate.w > 1e-4;
+        let has_heat = abs(heat) > 1e-4;
+        if !has_fuel && !has_heat {
+            continue;
+        }
+        let r = max(e.geom_heat.x, dx);
         let d = length(p - e.pos_dir.xy);
         if d >= r * 2.5 {
             continue;
         }
         let w = exp(-d * d / (r * r * 0.45));
-        let sign = select(-1.0, 1.0, kind == 3u);
-        delta_t += sign * e.color_strength.w * w * em.dt * 20.0;
+        if has_fuel {
+            cell.y = min(FUEL_LIMIT, cell.y + e.color_rate.w * w * em.dt * 24.0);
+            touched = true;
+        }
+        if has_heat {
+            // Target-bounded thermal relaxation: high power reaches high temp rapidly without unbounded drift.
+            let target_t = clamp(heat * 2.6, -TEMP_LIMIT, TEMP_LIMIT);
+            let alpha = 1.0 - exp(-18.0 * w * em.dt);
+            if (heat > 0.0 && cell.x < target_t) || (heat < 0.0 && cell.x > target_t) {
+                cell.x = mix(cell.x, target_t, alpha);
+            }
+            touched = true;
+        }
     }
 
-    if delta_t != 0.0 {
-        let idx = gid.y * n + gid.x;
-        temp_field[idx] = clamp(temp_field[idx] + delta_t, -5.0, 5.0);
+    if touched {
+        temp_field[idx] = cell;
     }
 }

@@ -1,7 +1,7 @@
 use crate::config::SimConfig;
 use crate::fluid::GpuFluid;
 use crate::fluid::boundary::BoundaryConfig;
-use crate::fluid::emitter::{EmitterGpu, EmitterKind};
+use crate::fluid::emitter::{EmitterGpu, MatterKind};
 use crate::fluid::fields::srgb_to_oklab;
 use crate::fluid::solid::ShapeGpu;
 use crate::scene::SceneObjects;
@@ -12,16 +12,20 @@ pub enum PresetId {
     FreeChamber,
     KarmanVortex,
     ThermalPlume,
+    BunsenBurner,
+    Afterburner,
     VenturiJet,
     TwinJets,
     TubeBank,
 }
 
 impl PresetId {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 8] = [
         Self::FreeChamber,
         Self::KarmanVortex,
         Self::ThermalPlume,
+        Self::BunsenBurner,
+        Self::Afterburner,
         Self::VenturiJet,
         Self::TwinJets,
         Self::TubeBank,
@@ -32,6 +36,8 @@ impl PresetId {
             Self::FreeChamber => "Free Chamber",
             Self::KarmanVortex => "Kármán Vortex",
             Self::ThermalPlume => "Thermal Plume",
+            Self::BunsenBurner => "Bunsen Burner",
+            Self::Afterburner => "Afterburner",
             Self::VenturiJet => "Venturi Jet",
             Self::TwinJets => "Twin Colliding Jets",
             Self::TubeBank => "Tube Bank",
@@ -43,6 +49,8 @@ impl PresetId {
             Self::FreeChamber => "Closed walls · clean canvas",
             Self::KarmanVortex => "Wind tunnel · cylinder wake & 3-color smoke rake",
             Self::ThermalPlume => "Open top · buoyant hot column & side entrainment",
+            Self::BunsenBurner => "Open top · ignited fuel jet with HDR flame & soot",
+            Self::Afterburner => "Converging throat · flameholder & roaring exhaust",
             Self::VenturiJet => "Converging throat · Bernoulli speed-up & low-p core",
             Self::TwinJets => "Closed cavity · opposing fans & shear roll-up",
             Self::TubeBank => "Wind tunnel · staggered 5-cylinder wake interference",
@@ -51,9 +59,8 @@ impl PresetId {
 
     pub fn build(self) -> PresetScene {
         let swatch = |idx: usize| srgb_to_oklab(TRACER_SWATCHES[idx].rgb_f32());
-        let nozzle = |x: f32, y: f32, r: f32, s: f32, sw: usize| {
-            EmitterGpu::new(EmitterKind::Nozzle, [x, y], [0.0, 0.0], r, s, swatch(sw))
-        };
+        let smoke =
+            |x: f32, y: f32, r: f32, s: f32, sw: usize| EmitterGpu::smoke([x, y], r, s, swatch(sw));
 
         match self {
             Self::FreeChamber => PresetScene {
@@ -66,12 +73,11 @@ impl PresetId {
             },
             Self::KarmanVortex => PresetScene {
                 boundary: BoundaryConfig::wind_tunnel(0.95),
-                // Slight vertical offset breaks numerical symmetry quickly for crisp vortex shedding.
                 shapes: vec![ShapeGpu::circle(0.28, 0.493, 0.068)],
                 emitters: vec![
-                    nozzle(0.11, 0.44, 0.016, 0.72, 0),
-                    nozzle(0.11, 0.50, 0.016, 0.72, 1),
-                    nozzle(0.11, 0.56, 0.016, 0.72, 2),
+                    smoke(0.11, 0.44, 0.016, 0.80, 0),
+                    smoke(0.11, 0.50, 0.016, 0.80, 1),
+                    smoke(0.11, 0.56, 0.016, 0.80, 2),
                 ],
                 buoyancy: 0.85,
                 vorticity: 0.55,
@@ -81,21 +87,52 @@ impl PresetId {
                 boundary: BoundaryConfig::open_top(),
                 shapes: Vec::new(),
                 emitters: vec![
-                    EmitterGpu::new(
-                        EmitterKind::Heat,
-                        [0.50, 0.86],
+                    EmitterGpu::build(
+                        [0.50, 0.85],
                         [0.0, 0.0],
-                        0.048,
-                        0.90,
-                        [0.0; 3],
+                        0.0,
+                        0.044,
+                        MatterKind::Smoke,
+                        0.85,
+                        swatch(1),
+                        1.45,
                     ),
-                    nozzle(0.50, 0.84, 0.026, 0.72, 1),
-                    nozzle(0.36, 0.82, 0.015, 0.50, 0),
-                    nozzle(0.64, 0.82, 0.015, 0.50, 2),
+                    smoke(0.36, 0.82, 0.015, 0.60, 0),
+                    smoke(0.64, 0.82, 0.015, 0.60, 2),
                 ],
                 buoyancy: 1.25,
                 vorticity: 0.45,
                 temp_relax: 0.04,
+            },
+            Self::BunsenBurner => PresetScene {
+                boundary: BoundaryConfig::open_top(),
+                shapes: vec![
+                    ShapeGpu::rect_from_corners([0.43, 0.84], [0.46, 0.99]),
+                    ShapeGpu::rect_from_corners([0.54, 0.84], [0.57, 0.99]),
+                ],
+                emitters: vec![
+                    EmitterGpu::fuel_jet([0.50, 0.86], [0.0, -1.0], 0.70, 0.028, 1.15),
+                    EmitterGpu::thermal([0.50, 0.79], 0.022, 1.35),
+                ],
+                buoyancy: 1.20,
+                vorticity: 0.50,
+                temp_relax: 0.14,
+            },
+            Self::Afterburner => PresetScene {
+                boundary: BoundaryConfig::wind_tunnel(0.85),
+                shapes: vec![
+                    ShapeGpu::rect_from_corners([0.28, 0.0], [0.46, 0.34]),
+                    ShapeGpu::rect_from_corners([0.28, 0.66], [0.46, 1.0]),
+                    ShapeGpu::circle(0.24, 0.50, 0.032),
+                ],
+                emitters: vec![
+                    EmitterGpu::fuel_jet([0.16, 0.46], [1.0, 0.0], 0.60, 0.024, 1.10),
+                    EmitterGpu::fuel_jet([0.16, 0.54], [1.0, 0.0], 0.60, 0.024, 1.10),
+                    EmitterGpu::thermal([0.30, 0.50], 0.024, 1.45),
+                ],
+                buoyancy: 0.35,
+                vorticity: 0.45,
+                temp_relax: 0.18,
             },
             Self::VenturiJet => PresetScene {
                 boundary: BoundaryConfig::wind_tunnel(0.75),
@@ -104,9 +141,9 @@ impl PresetId {
                     ShapeGpu::rect_from_corners([0.30, 0.64], [0.46, 1.0]),
                 ],
                 emitters: vec![
-                    nozzle(0.10, 0.40, 0.018, 0.70, 0),
-                    nozzle(0.10, 0.50, 0.018, 0.70, 4),
-                    nozzle(0.10, 0.60, 0.018, 0.70, 3),
+                    smoke(0.10, 0.40, 0.018, 0.80, 0),
+                    smoke(0.10, 0.50, 0.018, 0.80, 4),
+                    smoke(0.10, 0.60, 0.018, 0.80, 3),
                 ],
                 buoyancy: 0.85,
                 vorticity: 0.40,
@@ -116,36 +153,13 @@ impl PresetId {
                 boundary: BoundaryConfig::closed(),
                 shapes: Vec::new(),
                 emitters: vec![
-                    EmitterGpu::new(
-                        EmitterKind::Fan,
-                        [0.14, 0.46],
-                        [0.98, 0.18],
-                        0.042,
-                        0.90,
-                        [0.0; 3],
-                    ),
-                    EmitterGpu::new(
-                        EmitterKind::Nozzle,
-                        [0.20, 0.47],
-                        [0.98, 0.18],
-                        0.022,
-                        0.75,
-                        swatch(0),
-                    ),
-                    EmitterGpu::new(
-                        EmitterKind::Fan,
-                        [0.86, 0.54],
+                    EmitterGpu::smoke_jet([0.16, 0.46], [0.98, 0.18], 1.10, 0.034, 0.90, swatch(0)),
+                    EmitterGpu::smoke_jet(
+                        [0.84, 0.54],
                         [-0.98, -0.18],
-                        0.042,
+                        1.10,
+                        0.034,
                         0.90,
-                        [0.0; 3],
-                    ),
-                    EmitterGpu::new(
-                        EmitterKind::Nozzle,
-                        [0.80, 0.53],
-                        [-0.98, -0.18],
-                        0.022,
-                        0.75,
                         swatch(2),
                     ),
                 ],
@@ -163,10 +177,10 @@ impl PresetId {
                     ShapeGpu::circle(0.52, 0.78, 0.055),
                 ],
                 emitters: vec![
-                    nozzle(0.10, 0.26, 0.015, 0.68, 0),
-                    nozzle(0.10, 0.42, 0.015, 0.68, 1),
-                    nozzle(0.10, 0.58, 0.015, 0.68, 2),
-                    nozzle(0.10, 0.74, 0.015, 0.68, 3),
+                    smoke(0.10, 0.26, 0.015, 0.78, 0),
+                    smoke(0.10, 0.42, 0.015, 0.78, 1),
+                    smoke(0.10, 0.58, 0.015, 0.78, 2),
+                    smoke(0.10, 0.74, 0.015, 0.78, 3),
                 ],
                 buoyancy: 0.85,
                 vorticity: 0.45,
@@ -302,8 +316,8 @@ mod tests {
             );
             if id != PresetId::FreeChamber {
                 assert!(
-                    st.max_speed > 0.05 && st.max_smoke > 0.1,
-                    "active preset {:?} should drive flow & smoke: {:?}",
+                    st.max_speed > 0.05 && (st.max_smoke > 0.05 || st.max_temp > 1.0),
+                    "active preset {:?} should drive flow & visual tracer/fire: {:?}",
                     id,
                     st
                 );

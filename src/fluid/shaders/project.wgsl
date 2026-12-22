@@ -44,6 +44,7 @@ const FULL_SOLID: f32 = 0.98;
 @group(0) @binding(6) var<storage, read> stats: SimStats;
 @group(0) @binding(7) var<storage, read> solid_fraction: array<f32>;
 @group(0) @binding(8) var<uniform> bc: BoundaryUniform;
+@group(0) @binding(9) var<storage, read> temp_field: array<vec4<f32>>;
 
 fn edge_val(edge: u32, cell_idx: u32, n: u32) -> f32 {
     let k = min((cell_idx * 64u) / n, 63u);
@@ -137,7 +138,10 @@ fn compute_divergence(@builtin(global_invocation_id) gid: vec3<u32>) {
     let u_r = u_field[j * u_stride + i + 1u];
     let v_u = v_field[j * n + i];
     let v_d = v_field[(j + 1u) * n + i];
-    div_field[idx] = ((u_r - u_l) + (v_d - v_u)) / params.dx;
+    let raw_div = ((u_r - u_l) + (v_d - v_u)) / params.dx;
+    // Low-Mach thermal expansion: burning cells push surrounding gas outward.
+    let burn_rate = max(temp_field[idx].z, 0.0);
+    div_field[idx] = raw_div - 2.6 * burn_rate;
 }
 
 @compute @workgroup_size(16, 16)

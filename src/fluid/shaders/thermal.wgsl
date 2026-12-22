@@ -23,14 +23,17 @@ struct BoundaryUniform {
 };
 
 const FULL_SOLID: f32 = 0.98;
+const FUEL_MAX: f32 = 1.5;
+const T_IGNITION: f32 = 0.85;
 
+// Packed thermal/combustion cell: (temperature, fuel, burn_rate, 0.0)
 @group(0) @binding(0) var<uniform> params: SimParams;
 @group(0) @binding(1) var<storage, read> u_field: array<f32>;
 @group(0) @binding(2) var<storage, read_write> v_field: array<f32>;
-@group(0) @binding(3) var<storage, read> temp_in: array<f32>;
-@group(0) @binding(4) var<storage, read_write> temp_hat: array<f32>;
-@group(0) @binding(5) var<storage, read_write> temp_back: array<f32>;
-@group(0) @binding(6) var<storage, read_write> temp_out: array<f32>;
+@group(0) @binding(3) var<storage, read> temp_in: array<vec4<f32>>;
+@group(0) @binding(4) var<storage, read_write> temp_hat: array<vec4<f32>>;
+@group(0) @binding(5) var<storage, read_write> temp_back: array<vec4<f32>>;
+@group(0) @binding(6) var<storage, read_write> temp_out: array<vec4<f32>>;
 @group(0) @binding(7) var<storage, read> solid_fraction: array<f32>;
 @group(0) @binding(8) var<uniform> bc: BoundaryUniform;
 
@@ -107,7 +110,7 @@ fn trace_rk2_raw(pos: vec2<f32>, dt: f32) -> vec2<f32> {
     return select(back_raw, mid, is_solid_pos(back));
 }
 
-fn sample_temp_in(pos: vec2<f32>) -> f32 {
+fn sample_th_in(pos: vec2<f32>) -> vec2<f32> {
     let n = params.vel_n;
     let fx = clamp(pos.x / params.dx - 0.5, 0.0, f32(n - 1u));
     let fy = clamp(pos.y / params.dx - 0.5, 0.0, f32(n - 1u));
@@ -118,13 +121,13 @@ fn sample_temp_in(pos: vec2<f32>) -> f32 {
     let tx = fx - f32(i0);
     let ty = fy - f32(j0);
     return mix(
-        mix(temp_in[j0 * n + i0], temp_in[j0 * n + i1], tx),
-        mix(temp_in[j1 * n + i0], temp_in[j1 * n + i1], tx),
+        mix(temp_in[j0 * n + i0].xy, temp_in[j0 * n + i1].xy, tx),
+        mix(temp_in[j1 * n + i0].xy, temp_in[j1 * n + i1].xy, tx),
         ty,
     );
 }
 
-fn sample_temp_hat(pos: vec2<f32>) -> f32 {
+fn sample_th_hat(pos: vec2<f32>) -> vec2<f32> {
     let n = params.vel_n;
     let fx = clamp(pos.x / params.dx - 0.5, 0.0, f32(n - 1u));
     let fy = clamp(pos.y / params.dx - 0.5, 0.0, f32(n - 1u));
@@ -135,8 +138,8 @@ fn sample_temp_hat(pos: vec2<f32>) -> f32 {
     let tx = fx - f32(i0);
     let ty = fy - f32(j0);
     return mix(
-        mix(temp_hat[j0 * n + i0], temp_hat[j0 * n + i1], tx),
-        mix(temp_hat[j1 * n + i0], temp_hat[j1 * n + i1], tx),
+        mix(temp_hat[j0 * n + i0].xy, temp_hat[j0 * n + i1].xy, tx),
+        mix(temp_hat[j1 * n + i0].xy, temp_hat[j1 * n + i1].xy, tx),
         ty,
     );
 }
@@ -153,7 +156,7 @@ fn apply_buoyancy(@builtin(global_invocation_id) gid: vec3<u32>) {
     if i >= n || j == 0u || j >= n || is_solid(i, j - 1u) || is_solid(i, j) {
         return;
     }
-    let t_face = 0.5 * (temp_in[(j - 1u) * n + i] + temp_in[j * n + i]);
+    let t_face = 0.5 * (temp_in[(j - 1u) * n + i].x + temp_in[j * n + i].x);
     let idx = j * n + i;
     v_field[idx] = clamp(v_field[idx] - (2.0 * params.buoyancy) * t_face * params.dt, -12.0, 12.0);
 }
@@ -166,11 +169,12 @@ fn temp_advect_forward(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let pos = vec2<f32>((f32(gid.x) + 0.5) * params.dx, (f32(gid.y) + 0.5) * params.dx);
     let raw_back = trace_rk2_raw(pos, params.dt);
-    temp_hat[gid.y * n + gid.x] = select(
-        sample_temp_in(clamp(raw_back, vec2<f32>(0.0), vec2<f32>(1.0))),
-        0.0,
+    let val = select(
+        sample_th_in(clamp(raw_back, vec2<f32>(0.0), vec2<f32>(1.0))),
+        vec2<f32>(0.0),
         crossed_open_edge(raw_back),
     );
+    temp_hat[gid.y * n + gid.x] = vec4<f32>(val, 0.0, 0.0);
 }
 
 @compute @workgroup_size(16, 16)
@@ -181,11 +185,12 @@ fn temp_advect_backward(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let pos = vec2<f32>((f32(gid.x) + 0.5) * params.dx, (f32(gid.y) + 0.5) * params.dx);
     let raw_fwd = trace_rk2_raw(pos, -params.dt);
-    temp_back[gid.y * n + gid.x] = select(
-        sample_temp_hat(clamp(raw_fwd, vec2<f32>(0.0), vec2<f32>(1.0))),
-        temp_in[gid.y * n + gid.x],
+    let val = select(
+        sample_th_hat(clamp(raw_fwd, vec2<f32>(0.0), vec2<f32>(1.0))),
+        temp_in[gid.y * n + gid.x].xy,
         crossed_open_edge(raw_fwd),
     );
+    temp_back[gid.y * n + gid.x] = vec4<f32>(val, 0.0, 0.0);
 }
 
 @compute @workgroup_size(16, 16)
@@ -196,17 +201,16 @@ fn temp_maccormack_combine(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let idx = gid.y * n + gid.x;
     if is_solid(gid.x, gid.y) {
-        temp_out[idx] = 0.0;
+        temp_out[idx] = vec4<f32>(0.0);
         return;
     }
     let pos = vec2<f32>((f32(gid.x) + 0.5) * params.dx, (f32(gid.y) + 0.5) * params.dx);
     let raw_back = trace_rk2_raw(pos, params.dt);
     if crossed_open_edge(raw_back) {
-        temp_out[idx] = 0.0;
+        temp_out[idx] = vec4<f32>(0.0);
         return;
     }
     let back = clamp(raw_back, vec2<f32>(0.0), vec2<f32>(1.0));
-
     let fx = clamp(back.x / params.dx - 0.5, 0.0, f32(n - 1u));
     let fy = clamp(back.y / params.dx - 0.5, 0.0, f32(n - 1u));
     let i0 = u32(floor(fx));
@@ -214,33 +218,73 @@ fn temp_maccormack_combine(@builtin(global_invocation_id) gid: vec3<u32>) {
     let i1 = min(i0 + 1u, n - 1u);
     let j1 = min(j0 + 1u, n - 1u);
 
-    let t00 = temp_in[j0 * n + i0];
-    let t10 = temp_in[j0 * n + i1];
-    let t01 = temp_in[j1 * n + i0];
-    let t11 = temp_in[j1 * n + i1];
-    let lo = min(min(t00, t10), min(t01, t11));
-    let hi = max(max(t00, t10), max(t01, t11));
+    let v00 = temp_in[j0 * n + i0].xy;
+    let v10 = temp_in[j0 * n + i1].xy;
+    let v01 = temp_in[j1 * n + i0].xy;
+    let v11 = temp_in[j1 * n + i1].xy;
+    let lo = min(min(v00, v10), min(v01, v11));
+    let hi = max(max(v00, v10), max(v01, v11));
 
-    let corr = temp_hat[idx] + 0.5 * (temp_in[idx] - temp_back[idx]);
+    let corr = temp_hat[idx].xy + 0.5 * (temp_in[idx].xy - temp_back[idx].xy);
     let advected = clamp(corr, lo, hi);
 
-    // Mild explicit thermal diffusion (adiabatic Neumann outer walls & obstacle walls).
+    // Mild explicit thermal & fuel diffusion (adiabatic Neumann walls).
     let im = select(0u, gid.x - 1u, gid.x > 0u);
     let ip = min(gid.x + 1u, n - 1u);
     let jm = select(0u, gid.y - 1u, gid.y > 0u);
     let jp = min(gid.y + 1u, n - 1u);
-    let tc = temp_hat[idx];
-    let tl = select(temp_hat[gid.y * n + im], tc, is_solid(im, gid.y));
-    let tr = select(temp_hat[gid.y * n + ip], tc, is_solid(ip, gid.y));
-    let tu = select(temp_hat[jm * n + gid.x], tc, is_solid(gid.x, jm));
-    let td = select(temp_hat[jp * n + gid.x], tc, is_solid(gid.x, jp));
-    let lap = tl + tr + tu + td - 4.0 * tc;
-    let kappa_t = 2.0e-4;
-    let alpha = min(kappa_t * params.dt / (params.dx * params.dx), 0.18);
-    let diffused = advected + alpha * lap;
+    let vc = temp_hat[idx].xy;
+    let vl = select(temp_hat[gid.y * n + im].xy, vc, is_solid(im, gid.y));
+    let vr = select(temp_hat[gid.y * n + ip].xy, vc, is_solid(ip, gid.y));
+    let vu = select(temp_hat[jm * n + gid.x].xy, vc, is_solid(gid.x, jm));
+    let vd = select(temp_hat[jp * n + gid.x].xy, vc, is_solid(gid.x, jp));
+    let lap = vl + vr + vu + vd - 4.0 * vc;
 
-    // Exact exponential relaxation toward ambient temperature (T = 0).
+    let inv_dx2 = 1.0 / (params.dx * params.dx);
+    let alpha_t = min(2.4e-4 * params.dt * inv_dx2, 0.18);
+    let alpha_f = min(4.5e-5 * params.dt * inv_dx2, 0.10);
+
+    var t_val = advected.x + alpha_t * lap.x;
+    // Dilute fuel concentration under Low-Mach thermal expansion (conservation of fuel mass: Df/Dt = -f * div(u)).
+    let dil = 1.0 / (1.0 + 2.6 * max(temp_in[idx].z, 0.0) * params.dt);
+    var f_val = clamp((advected.y + alpha_f * lap.y) * dil, 0.0, FUEL_MAX);
+
     let decay = exp(-max(params.temp_relax, 0.0) * params.dt);
-    let relaxed = clamp(diffused * decay, -params.temp_max, params.temp_max);
-    temp_out[idx] = select(0.0, relaxed, abs(relaxed) > 1e-6);
+    t_val = clamp(t_val * decay, -params.temp_max, params.temp_max);
+
+    // Low-Mach combustion: fuel above ignition temperature burns exothermically.
+    var burn_rate = 0.0;
+    if f_val > 1e-4 && t_val > T_IGNITION {
+        let ign = smoothstep(T_IGNITION, T_IGNITION + 0.75, t_val);
+        let df = min(f_val, (4.2 * ign * f_val) * params.dt);
+        f_val = max(0.0, f_val - df);
+        burn_rate = df / max(params.dt, 1e-5);
+        t_val = clamp(t_val + df * 4.8, -params.temp_max, params.temp_max);
+    }
+
+    t_val = select(0.0, t_val, abs(t_val) > 1e-6);
+    f_val = select(0.0, f_val, f_val > 1e-5);
+    temp_out[idx] = vec4<f32>(t_val, f_val, burn_rate, 0.0);
+}
+
+@compute @workgroup_size(16, 16)
+fn clear_temp_channel(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let n = params.vel_n;
+    if gid.x >= n || gid.y >= n {
+        return;
+    }
+    let idx = gid.y * n + gid.x;
+    let cur = temp_out[idx];
+    temp_out[idx] = vec4<f32>(0.0, cur.y, 0.0, 0.0);
+}
+
+@compute @workgroup_size(16, 16)
+fn clear_fuel_channel(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let n = params.vel_n;
+    if gid.x >= n || gid.y >= n {
+        return;
+    }
+    let idx = gid.y * n + gid.x;
+    let cur = temp_out[idx];
+    temp_out[idx] = vec4<f32>(cur.x, 0.0, 0.0, 0.0);
 }

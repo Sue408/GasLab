@@ -33,6 +33,7 @@ const FULL_SOLID: f32 = 0.98;
 @group(0) @binding(6) var<storage, read_write> tracer_out: array<vec4<f32>>;
 @group(0) @binding(7) var<storage, read> solid_fraction: array<f32>;
 @group(0) @binding(8) var<uniform> bc: BoundaryUniform;
+@group(0) @binding(9) var<storage, read> temp_field: array<vec4<f32>>;
 
 fn is_open_edge(edge: u32, t: f32) -> bool {
     let k = min(u32(floor(clamp(t, 0.0, 0.999999) * 64.0)), 63u);
@@ -209,14 +210,28 @@ fn maccormack_combine(@builtin(global_invocation_id) gid: vec3<u32>) {
     let clamped = clamp(phi_corr, lo, hi);
 
     // OKLab-safe bounds: smoke & L are non-negative; signed a, b keep full negative/positive range.
-    let smoke = max(0.0, clamped.w);
+    var smoke = max(0.0, clamped.w);
+    var l_pre = clamp(clamped.x, 0.0, smoke);
+    let max_ab = 0.45 * smoke;
+    var a_pre = clamp(clamped.y, -max_ab, max_ab);
+    var b_pre = clamp(clamped.z, -max_ab, max_ab);
+
+    // Subtle charcoal soot from active combustion (kept light so fire stays crisp & colored dye stays clean).
+    let vn = params.vel_n;
+    let si = min(u32(floor(clamp(pos.x, 0.0, 0.999999) * f32(vn))), vn - 1u);
+    let sj = min(u32(floor(clamp(pos.y, 0.0, 0.999999) * f32(vn))), vn - 1u);
+    let burn_rate = max(temp_field[sj * vn + si].z, 0.0);
+    if burn_rate > 0.02 && smoke < 0.60 {
+        let soot_add = min(0.60 - smoke, burn_rate * params.dt * 0.24);
+        l_pre += 0.24 * soot_add;
+        a_pre += 0.004 * soot_add;
+        b_pre += 0.008 * soot_add;
+        smoke += soot_add;
+    }
+
     if smoke < 1e-6 {
         tracer_out[idx] = vec4<f32>(0.0);
         return;
     }
-    let l_pre = clamp(clamped.x, 0.0, smoke);
-    let max_ab = 0.45 * smoke;
-    let a_pre = clamp(clamped.y, -max_ab, max_ab);
-    let b_pre = clamp(clamped.z, -max_ab, max_ab);
     tracer_out[idx] = vec4<f32>(l_pre, a_pre, b_pre, smoke);
 }

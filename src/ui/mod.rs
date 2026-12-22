@@ -317,7 +317,7 @@ fn draw_tool_rail(
                         let clear_items: [(&str, &str, UiAction, IconFn); 6] = [
                             (
                                 "C",
-                                "Clear tracer (C)",
+                                "Clear tracer & fuel (C)",
                                 UiAction::ClearTracer,
                                 icons::draw_clear_tracer_icon,
                             ),

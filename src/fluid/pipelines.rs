@@ -242,6 +242,7 @@ impl FluidPipelines {
                 storage_entry(6, true),
                 storage_entry(7, true),
                 uniform_entry(8),
+                storage_entry(9, true),
             ],
         );
         let project_mod = make_wgsl(
@@ -307,6 +308,7 @@ impl FluidPipelines {
                     buf_entry(6, &buffers.stats),
                     buf_entry(7, solid),
                     buf_entry(8, bc_buf),
+                    buf_entry(9, temp_pair[1 - vs]),
                 ],
             )
         });
@@ -358,6 +360,7 @@ impl FluidPipelines {
                 storage_entry(6, false),
                 storage_entry(7, true),
                 uniform_entry(8),
+                storage_entry(9, true),
             ],
         );
         let dye_mod = make_wgsl(device, "dye-shader", include_str!("shaders/dye_bfecc.wgsl"));
@@ -388,6 +391,7 @@ impl FluidPipelines {
                         buf_entry(6, t_pair[dst]),
                         buf_entry(7, solid),
                         buf_entry(8, bc_buf),
+                        buf_entry(9, temp_pair[vs]),
                     ],
                 )
             })

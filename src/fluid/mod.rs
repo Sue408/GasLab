@@ -131,6 +131,12 @@ impl GpuFluid {
 
     pub fn clear_tracer(&self, encoder: &mut wgpu::CommandEncoder) {
         self.buffers.clear_tracer(encoder);
+        self.thermal.encode_clear_channel(
+            encoder,
+            self.buffers.dims.vel_n,
+            self.vel_swap_index(),
+            true,
+        );
     }
 
     pub fn clear_flow(&self, encoder: &mut wgpu::CommandEncoder) {
@@ -138,7 +144,12 @@ impl GpuFluid {
     }
 
     pub fn clear_temperature(&self, encoder: &mut wgpu::CommandEncoder) {
-        self.buffers.clear_temperature(encoder);
+        self.thermal.encode_clear_channel(
+            encoder,
+            self.buffers.dims.vel_n,
+            self.vel_swap_index(),
+            false,
+        );
     }
 
     pub fn clear_solids(&self, encoder: &mut wgpu::CommandEncoder) {

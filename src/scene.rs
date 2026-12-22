@@ -170,7 +170,6 @@ impl SceneObjects {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fluid::emitter::EmitterKind;
 
     #[test]
     fn selection_stays_consistent_across_removals_and_clears() {
@@ -184,14 +183,7 @@ mod tests {
         assert_eq!(scene.selection, Some(Selection::Solid(0)));
 
         // Adding emitter switches single global selection.
-        scene.push_emitter(EmitterGpu::new(
-            EmitterKind::Fan,
-            [0.5, 0.5],
-            [1.0, 0.0],
-            0.03,
-            0.7,
-            [0.0; 3],
-        ));
+        scene.push_emitter(EmitterGpu::fan([0.5, 0.5], [1.0, 0.0], 0.9, 0.03));
         assert_eq!(scene.selection, Some(Selection::Emitter(0)));
 
         // Clearing solids preserves Emitter selection.

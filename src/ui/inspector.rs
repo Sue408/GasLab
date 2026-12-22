@@ -1,10 +1,12 @@
 use crate::fluid::boundary::BoundaryKind;
-use crate::fluid::emitter::EmitterKind;
+use crate::fluid::emitter::{
+    MAX_HEAT_POWER, MAX_JET_POWER, MAX_MATTER_RATE, MatterKind, ThermalMode,
+};
 use crate::fluid::fields::srgb_to_oklab;
 use crate::scene::{SceneObjects, Selection};
 use crate::tool::{TRACER_SWATCHES, ToolState};
 use crate::ui::theme;
-use crate::ui::widgets::{label_row, seg_btn, segmented_pair, slider_row};
+use crate::ui::widgets::{label_row, seg_btn, slider_row};
 use egui::{Button, Color32, CornerRadius, RichText, Sense, Stroke, vec2};
 
 pub fn draw_swatch_picker(ui: &mut egui::Ui, swatch_idx: &mut usize) {
@@ -135,76 +137,90 @@ pub fn draw_selected_emitter(ui: &mut egui::Ui, scene: &mut SceneObjects, sim_si
         return;
     };
     let em = scene.emitters[idx];
-    let Some(kind) = em.kind() else { return };
-
-    ui.add_space(4.0);
-    ui.separator();
-    label_row(ui, "Selected", kind.label());
-
-    match kind {
-        EmitterKind::Nozzle => {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 7.0;
-                for sw in TRACER_SWATCHES {
-                    let c = Color32::from_rgb(sw.rgb[0], sw.rgb[1], sw.rgb[2]);
-                    let (r, resp) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::click());
-                    ui.painter().circle_filled(r.center(), 8.0, c);
-                    if resp.on_hover_text(sw.name).clicked() {
-                        scene.emitters[idx].set_color_oklab(srgb_to_oklab(sw.rgb_f32()));
-                    }
-                }
-            });
-            ui.add_space(3.0);
-            let mut is_jet = em.is_directional();
-            let w = (ui.available_width() - 6.0) * 0.5;
-            ui.horizontal(|ui| {
-                if seg_btn(ui, "Passive", !is_jet, vec2(w, 22.0)) {
-                    is_jet = false;
-                    scene.emitters[idx].set_dir([0.0, 0.0]);
-                }
-                if seg_btn(ui, "Jet", is_jet, vec2(w, 22.0)) {
-                    if !is_jet {
-                        scene.emitters[idx].set_dir([1.0, 0.0]);
-                    }
-                    is_jet = true;
-                }
-            });
-            if is_jet {
-                let mut deg = scene.emitters[idx].angle_deg();
-                slider_row(ui, "Angle", format!("{deg:.0}°"), &mut deg, 0.0..=360.0);
-                scene.emitters[idx].set_angle_deg(deg);
-            }
-        }
-        EmitterKind::Fan => {
-            let mut deg = em.angle_deg();
-            slider_row(ui, "Angle", format!("{deg:.0}°"), &mut deg, 0.0..=360.0);
-            scene.emitters[idx].set_angle_deg(deg);
-        }
-        EmitterKind::Heat | EmitterKind::Cool => {
-            let mut is_heat = kind == EmitterKind::Heat;
-            segmented_pair(ui, ("Heat", true), ("Cool", false), &mut is_heat);
-            scene.emitters[idx].set_kind(if is_heat {
-                EmitterKind::Heat
-            } else {
-                EmitterKind::Cool
-            });
-        }
+    if !em.is_active() {
+        return;
     }
 
-    let mut strength = em.strength();
-    let strength_lbl = match kind {
-        EmitterKind::Nozzle => "Output",
-        EmitterKind::Fan => "Thrust",
-        EmitterKind::Heat | EmitterKind::Cool => "Power",
-    };
+    label_row(ui, "Selected", &em.summary_label());
+    let w3 = (ui.available_width() - 8.0) / 3.0;
+
+    let matter = em.matter();
+    label_row(ui, "Matter", matter.label());
+    ui.horizontal(|ui| {
+        for m in [MatterKind::None, MatterKind::Smoke, MatterKind::Fuel] {
+            if seg_btn(ui, m.label(), matter == m, vec2(w3, 22.0)) {
+                scene.emitters[idx].set_matter(m, 0.80);
+            }
+        }
+    });
+    if matter == MatterKind::Smoke {
+        ui.add_space(3.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 7.0;
+            for sw in TRACER_SWATCHES {
+                let c = Color32::from_rgb(sw.rgb[0], sw.rgb[1], sw.rgb[2]);
+                let (r, resp) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::click());
+                ui.painter().circle_filled(r.center(), 8.0, c);
+                if resp.on_hover_text(sw.name).clicked() {
+                    scene.emitters[idx].set_color_oklab(srgb_to_oklab(sw.rgb_f32()));
+                }
+            }
+        });
+    }
+    if matter != MatterKind::None {
+        let mut rate = scene.emitters[idx].matter_rate();
+        slider_row(
+            ui,
+            "Density",
+            format!("{rate:.2}"),
+            &mut rate,
+            0.05..=MAX_MATTER_RATE,
+        );
+        scene.emitters[idx].set_matter_rate(rate);
+    }
+
+    let tmode = scene.emitters[idx].thermal_mode();
+    label_row(ui, "Thermal", tmode.label());
+    ui.horizontal(|ui| {
+        for t in [ThermalMode::Off, ThermalMode::Heat, ThermalMode::Cool] {
+            if seg_btn(ui, t.label(), tmode == t, vec2(w3, 22.0)) {
+                let cur_mag = scene.emitters[idx].signed_heat().abs().max(1.0);
+                let next = match t {
+                    ThermalMode::Off => 0.0,
+                    ThermalMode::Heat => cur_mag,
+                    ThermalMode::Cool => -cur_mag,
+                };
+                scene.emitters[idx].set_signed_heat(next);
+            }
+        }
+    });
+    let signed_h = scene.emitters[idx].signed_heat();
+    if signed_h.abs() > 1e-4 {
+        let mut mag = signed_h.abs();
+        slider_row(
+            ui,
+            "Thermal power",
+            format!("{mag:.2}"),
+            &mut mag,
+            0.10..=MAX_HEAT_POWER,
+        );
+        scene.emitters[idx].set_signed_heat(mag * signed_h.signum());
+    }
+
+    let mut jet = scene.emitters[idx].jet_power();
     slider_row(
         ui,
-        strength_lbl,
-        format!("{strength:.2}"),
-        &mut strength,
-        0.05..=1.0,
+        "Jet thrust",
+        format!("{jet:.2}"),
+        &mut jet,
+        0.0..=MAX_JET_POWER,
     );
-    scene.emitters[idx].set_strength(strength);
+    scene.emitters[idx].set_jet_power(jet);
+    if scene.emitters[idx].is_directional() {
+        let mut deg = scene.emitters[idx].angle_deg();
+        slider_row(ui, "Angle", format!("{deg:.0}°"), &mut deg, 0.0..=360.0);
+        scene.emitters[idx].set_angle_deg(deg);
+    }
 
     let mut r_px = (em.radius_uv() * sim_side_pt.max(1.0)).clamp(8.0, 48.0);
     slider_row(ui, "Radius", format!("{r_px:.0} px"), &mut r_px, 8.0..=48.0);

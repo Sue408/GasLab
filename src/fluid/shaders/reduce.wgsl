@@ -42,7 +42,7 @@ const FULL_SOLID: f32 = 0.98;
 @group(0) @binding(2) var<storage, read> v_field: array<f32>;
 @group(0) @binding(3) var<storage, read> p_field: array<f32>;
 @group(0) @binding(4) var<storage, read> omega_field: array<f32>;
-@group(0) @binding(5) var<storage, read> temp_field: array<f32>;
+@group(0) @binding(5) var<storage, read> temp_field: array<vec4<f32>>;
 @group(0) @binding(6) var<storage, read_write> vel_partials: array<VelPartialBlock>;
 @group(0) @binding(7) var<storage, read> solid_fraction: array<f32>;
 
@@ -88,7 +88,7 @@ fn reduce_vel_pass1(
         sh_sum_p[l] = pv;
         sh_vort[l] = abs(omega_field[idx]);
 
-        let tv = temp_field[idx];
+        let tv = temp_field[idx].x;
         sh_min_t[l] = tv;
         sh_max_t[l] = tv;
         sh_fluid[l] = 1.0;

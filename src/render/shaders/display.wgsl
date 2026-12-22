@@ -58,7 +58,7 @@ struct SolidUniform {
 @group(1) @binding(1) var<storage, read> v_field: array<f32>;
 @group(1) @binding(2) var<storage, read> p_field: array<f32>;
 @group(1) @binding(3) var<storage, read> omega_field: array<f32>;
-@group(1) @binding(4) var<storage, read> temp_field: array<f32>;
+@group(1) @binding(4) var<storage, read> temp_field: array<vec4<f32>>;
 @group(1) @binding(5) var<storage, read> tracer_field: array<vec4<f32>>;
 @group(1) @binding(6) var<storage, read> stats: SimStats;
 @group(1) @binding(7) var<storage, read> solid_fraction: array<f32>;
@@ -150,47 +150,22 @@ fn oklab_to_linear_srgb(lab: vec3<f32>) -> vec3<f32> {
 fn sample_vel(uv: vec2<f32>) -> vec2<f32> {
     let n = panel.grid_dims.x;
     let fn_ = f32(n);
-
     let ux = clamp(uv.x * fn_, 0.0, fn_);
     let uy = clamp(uv.y * fn_ - 0.5, 0.0, fn_ - 1.0);
-    let ui0 = u32(floor(ux));
-    let uj0 = u32(floor(uy));
-    let ui1 = min(ui0 + 1u, n);
-    let uj1 = min(uj0 + 1u, n - 1u);
-    let utx = ux - f32(ui0);
-    let uty = uy - f32(uj0);
-    let u_stride = n + 1u;
-    let u_val = mix(
-        mix(u_field[uj0 * u_stride + ui0], u_field[uj0 * u_stride + ui1], utx),
-        mix(u_field[uj1 * u_stride + ui0], u_field[uj1 * u_stride + ui1], utx),
-        uty,
-    );
+    let ui0 = u32(floor(ux)); let uj0 = u32(floor(uy));
+    let ui1 = min(ui0 + 1u, n); let uj1 = min(uj0 + 1u, n - 1u);
+    let us = n + 1u;
+    let u_val = mix(mix(u_field[uj0 * us + ui0], u_field[uj0 * us + ui1], ux - f32(ui0)), mix(u_field[uj1 * us + ui0], u_field[uj1 * us + ui1], ux - f32(ui0)), uy - f32(uj0));
 
     let vx = clamp(uv.x * fn_ - 0.5, 0.0, fn_ - 1.0);
     let vy = clamp(uv.y * fn_, 0.0, fn_);
-    let vi0 = u32(floor(vx));
-    let vj0 = u32(floor(vy));
-    let vi1 = min(vi0 + 1u, n - 1u);
-    let vj1 = min(vj0 + 1u, n);
-    let vtx = vx - f32(vi0);
-    let vty = vy - f32(vj0);
-    let v_val = mix(
-        mix(v_field[vj0 * n + vi0], v_field[vj0 * n + vi1], vtx),
-        mix(v_field[vj1 * n + vi0], v_field[vj1 * n + vi1], vtx),
-        vty,
-    );
-
+    let vi0 = u32(floor(vx)); let vj0 = u32(floor(vy));
+    let vi1 = min(vi0 + 1u, n - 1u); let vj1 = min(vj0 + 1u, n);
+    let v_val = mix(mix(v_field[vj0 * n + vi0], v_field[vj0 * n + vi1], vx - f32(vi0)), mix(v_field[vj1 * n + vi0], v_field[vj1 * n + vi1], vx - f32(vi0)), vy - f32(vj0));
     return vec2<f32>(u_val, v_val);
 }
 
-struct BilinearCell {
-    idx00: u32,
-    idx10: u32,
-    idx01: u32,
-    idx11: u32,
-    tx: f32,
-    ty: f32,
-};
+struct BilinearCell { idx00: u32, idx10: u32, idx01: u32, idx11: u32, tx: f32, ty: f32 };
 
 fn bilinear_cell(uv: vec2<f32>, n: u32) -> BilinearCell {
     let fx = clamp(uv.x * f32(n) - 0.5, 0.0, f32(n - 1u));
@@ -199,14 +174,7 @@ fn bilinear_cell(uv: vec2<f32>, n: u32) -> BilinearCell {
     let j0 = u32(floor(fy));
     let i1 = min(i0 + 1u, n - 1u);
     let j1 = min(j0 + 1u, n - 1u);
-    return BilinearCell(
-        j0 * n + i0,
-        j0 * n + i1,
-        j1 * n + i0,
-        j1 * n + i1,
-        fx - f32(i0),
-        fy - f32(j0),
-    );
+    return BilinearCell(j0 * n + i0, j0 * n + i1, j1 * n + i0, j1 * n + i1, fx - f32(i0), fy - f32(j0));
 }
 
 fn sample_cell_p(uv: vec2<f32>) -> f32 {
@@ -219,9 +187,17 @@ fn sample_cell_omega(uv: vec2<f32>) -> f32 {
     return mix(mix(omega_field[b.idx00], omega_field[b.idx10], b.tx), mix(omega_field[b.idx01], omega_field[b.idx11], b.tx), b.ty);
 }
 
-fn sample_cell_temp(uv: vec2<f32>) -> f32 {
+fn sample_cell_thermal(uv: vec2<f32>) -> vec4<f32> {
     let b = bilinear_cell(uv, panel.grid_dims.x);
     return mix(mix(temp_field[b.idx00], temp_field[b.idx10], b.tx), mix(temp_field[b.idx01], temp_field[b.idx11], b.tx), b.ty);
+}
+
+fn eval_fire_hdr(burn: f32) -> vec3<f32> {
+    let f = clamp(burn * 0.50, 0.0, 1.5);
+    let low = mix(vec3<f32>(0.90, 0.14, 0.01), vec3<f32>(2.10, 0.78, 0.06), clamp(f * 2.4, 0.0, 1.0));
+    let mid = mix(low, vec3<f32>(3.00, 2.05, 0.42), smoothstep(0.32, 0.85, f));
+    let hot = mix(mid, vec3<f32>(3.70, 3.55, 4.10), smoothstep(0.82, 1.45, f));
+    return hot * smoothstep(0.02, 0.22, f);
 }
 
 fn sample_tracer(uv: vec2<f32>) -> vec4<f32> {
@@ -318,11 +294,11 @@ fn eval_tracer_hdr(uv: vec2<f32>, is_main: bool) -> vec3<f32> {
         let grad_s = vec2<f32>(sx_r - sx_l, sy_d - sy_u) * 3.0;
 
         let eps_t = 1.5 / f32(panel.grid_dims.x);
-        let tx_r = sample_cell_temp(uv + vec2<f32>(eps_t, 0.0));
-        let tx_l = sample_cell_temp(uv - vec2<f32>(eps_t, 0.0));
-        let ty_d = sample_cell_temp(uv + vec2<f32>(0.0, eps_t));
-        let ty_u = sample_cell_temp(uv - vec2<f32>(0.0, eps_t));
-        let grad_t = vec2<f32>(tx_r - tx_l, ty_d - ty_u) * 0.95;
+        let th_r = sample_cell_thermal(uv + vec2<f32>(eps_t, 0.0));
+        let th_l = sample_cell_thermal(uv - vec2<f32>(eps_t, 0.0));
+        let th_d = sample_cell_thermal(uv + vec2<f32>(0.0, eps_t));
+        let th_u = sample_cell_thermal(uv - vec2<f32>(0.0, eps_t));
+        let grad_t = vec2<f32>((th_r.x - th_l.x) + (th_r.y - th_l.y) * 0.35, (th_d.x - th_u.x) + (th_d.y - th_u.y) * 0.35) * 0.95;
 
         let grad = (grad_s + grad_t) * (1.25 * refract_amt);
         normal = normalize(vec3<f32>(-grad.x, -grad.y, 1.0));
@@ -365,6 +341,15 @@ fn eval_tracer_hdr(uv: vec2<f32>, is_main: bool) -> vec3<f32> {
         hdr = mix(bg_lin, smoke_lit, opacity);
     }
 
+    // Subtle unburned fuel mist + emissive HDR blackbody flame front (optically distinct from smoke).
+    let th = sample_cell_thermal(uv);
+    if th.y > 0.005 {
+        let fuel_alpha = (1.0 - exp(-1.1 * th.y)) * 0.15;
+        hdr = mix(hdr, vec3<f32>(0.12, 0.42, 0.72), fuel_alpha);
+    }
+    if th.z > 0.02 {
+        hdr += eval_fire_hdr(th.z) * exp(-0.55 * smoke);
+    }
     return hdr;
 }
 
@@ -405,7 +390,7 @@ fn eval_vorticity(uv: vec2<f32>) -> vec3<f32> {
 }
 
 fn eval_temperature(uv: vec2<f32>) -> vec3<f32> {
-    return diverging_map(sample_cell_temp(uv), max(max(abs(stats.min_temp), abs(stats.max_temp)), 0.5), vec3<f32>(0.04, 0.06, 0.09), vec3<f32>(0.34, 0.78, 0.98), vec3<f32>(0.98, 0.42, 0.48));
+    return diverging_map(sample_cell_thermal(uv).x, max(max(abs(stats.min_temp), abs(stats.max_temp)), 0.5), vec3<f32>(0.04, 0.06, 0.09), vec3<f32>(0.34, 0.78, 0.98), vec3<f32>(0.98, 0.42, 0.48));
 }
 
 @fragment

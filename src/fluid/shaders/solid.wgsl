@@ -23,7 +23,7 @@ const FULL_SOLID: f32 = 0.98;
 @group(0) @binding(2) var<storage, read_write> u_field: array<f32>;
 @group(0) @binding(3) var<storage, read_write> v_field: array<f32>;
 @group(0) @binding(4) var<storage, read_write> p_field: array<f32>;
-@group(0) @binding(5) var<storage, read_write> temp_field: array<f32>;
+@group(0) @binding(5) var<storage, read_write> temp_field: array<vec4<f32>>;
 @group(0) @binding(6) var<storage, read_write> omega_field: array<f32>;
 @group(0) @binding(7) var<storage, read_write> tracer_field: array<vec4<f32>>;
 
@@ -148,7 +148,7 @@ fn cleanup_inside_solid(@builtin(global_invocation_id) gid: vec3<u32>) {
     let idx = gid.y * n + gid.x;
     if solid_fraction[idx] >= FULL_SOLID {
         p_field[idx] = 0.0;
-        temp_field[idx] = 0.0;
+        temp_field[idx] = vec4<f32>(0.0);
         omega_field[idx] = 0.0;
     }
 }

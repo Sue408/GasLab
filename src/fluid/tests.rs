@@ -294,7 +294,7 @@ fn hot_gas_rises_and_cold_gas_sinks_under_buoyancy() {
         queue.submit(std::iter::once(encoder.finish()));
     }
 
-    let temp: Vec<f32> = readback_vec(
+    let temp: Vec<[f32; 4]> = readback_vec(
         &device,
         &queue,
         fluid.buffers.temperature.read(),
@@ -308,7 +308,7 @@ fn hot_gas_rises_and_cold_gas_sinks_under_buoyancy() {
     for j in 0..n {
         let y = (j as f64 + 0.5) * f64::from(dx);
         for i in 0..n {
-            let t = temp[j * n + i];
+            let t = temp[j * n + i][0];
             assert!(t.is_finite(), "NaN/Inf temperature at ({i}, {j})");
             if t > 0.05 {
                 hot_y_num += y * f64::from(t);
@@ -358,14 +358,14 @@ fn temperature_relaxes_monotonically_toward_ambient() {
     fluid.encode_step(&mut encoder, 0.0, 0.0, true);
     queue.submit(std::iter::once(encoder.finish()));
 
-    let temp_init: Vec<f32> = readback_vec(
+    let temp_init: Vec<[f32; 4]> = readback_vec(
         &device,
         &queue,
         fluid.buffers.temperature.read(),
         dims.vel_cells(),
     );
-    let sum_t0: f64 = temp_init.iter().map(|&t| f64::from(t)).sum();
-    let max_t0 = temp_init.iter().fold(0.0_f32, |acc, &t| acc.max(t));
+    let sum_t0: f64 = temp_init.iter().map(|c| f64::from(c[0])).sum();
+    let max_t0 = temp_init.iter().fold(0.0_f32, |acc, c| acc.max(c[0]));
     assert!(
         max_t0 > 0.5 && sum_t0 > 1.0,
         "expected initial heat blob: max_t0={max_t0}, sum_t0={sum_t0}"
@@ -385,14 +385,14 @@ fn temperature_relaxes_monotonically_toward_ambient() {
         queue.submit(std::iter::once(encoder.finish()));
     }
 
-    let temp_end: Vec<f32> = readback_vec(
+    let temp_end: Vec<[f32; 4]> = readback_vec(
         &device,
         &queue,
         fluid.buffers.temperature.read(),
         dims.vel_cells(),
     );
-    let sum_t_end: f64 = temp_end.iter().map(|&t| f64::from(t)).sum();
-    let max_t_end = temp_end.iter().fold(0.0_f32, |acc, &t| acc.max(t));
+    let sum_t_end: f64 = temp_end.iter().map(|c| f64::from(c[0])).sum();
+    let max_t_end = temp_end.iter().fold(0.0_f32, |acc, c| acc.max(c[0]));
     let expected_sum = sum_t0 * f64::from((-lambda * FIXED_DT * steps as f32).exp());
     let rel_err = (sum_t_end - expected_sum).abs() / expected_sum;
 

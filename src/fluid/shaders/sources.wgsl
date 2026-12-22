@@ -5,7 +5,7 @@ struct SourceUniform {
     radius_uv: f32,
     strength: f32,
     color_oklab: vec3<f32>,
-    mode: u32, // 0=none, 1=tracer_add, 2=tracer_erase, 3=stir, 4=heat, 5=cool, 6=vel_damp
+    mode: u32, // 0=none, 1=tracer_add, 2=tracer_erase, 3=stir, 4=heat, 5=cool, 6=vel_damp, 7=fuel_add, 8=ignite
     dt: f32,
     vel_n: u32,
     tracer_n: u32,
@@ -16,7 +16,7 @@ struct SourceUniform {
 @group(0) @binding(1) var<storage, read_write> u_field: array<f32>;
 @group(0) @binding(2) var<storage, read_write> v_field: array<f32>;
 @group(0) @binding(3) var<storage, read_write> tracer: array<vec4<f32>>;
-@group(0) @binding(4) var<storage, read_write> temp_field: array<f32>;
+@group(0) @binding(4) var<storage, read_write> temp_field: array<vec4<f32>>;
 
 fn segment_dist(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> f32 {
     let ab = b - a;
@@ -30,7 +30,7 @@ fn segment_dist(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> f32 {
 
 @compute @workgroup_size(16, 16)
 fn apply_vel_sources(@builtin(global_invocation_id) gid: vec3<u32>) {
-    if src.mode != 1u && src.mode != 3u && src.mode != 6u {
+    if src.mode != 1u && src.mode != 3u && src.mode != 6u && src.mode != 7u {
         return;
     }
     let n = src.vel_n;
@@ -118,7 +118,7 @@ fn apply_tracer_sources(@builtin(global_invocation_id) gid: vec3<u32>) {
 
 @compute @workgroup_size(16, 16)
 fn apply_temp_sources(@builtin(global_invocation_id) gid: vec3<u32>) {
-    if src.mode != 4u && src.mode != 5u {
+    if src.mode != 4u && src.mode != 5u && src.mode != 7u && src.mode != 8u {
         return;
     }
     let n = src.vel_n;
@@ -135,8 +135,19 @@ fn apply_temp_sources(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 
     let w = exp(-d * d / (r * r * 0.45));
-    let sign = select(-1.0, 1.0, src.mode == 4u);
     let idx = gid.y * n + gid.x;
-    let delta_t = sign * src.strength * w * src.dt * 26.0;
-    temp_field[idx] = clamp(temp_field[idx] + delta_t, -5.0, 5.0);
+    var cell = temp_field[idx];
+    if src.mode == 4u || src.mode == 5u {
+        let sign = select(-1.0, 1.0, src.mode == 4u);
+        let delta_t = sign * src.strength * w * src.dt * 28.0;
+        cell.x = clamp(cell.x + delta_t, -8.0, 8.0);
+    } else if src.mode == 7u {
+        let add_f = src.strength * w * src.dt * 26.0;
+        cell.y = min(1.5, cell.y + add_f);
+    } else if src.mode == 8u {
+        // Spark / ignite: rapidly heat above ignition point.
+        let spark_t = mix(cell.x, 3.6, clamp(w * 0.9, 0.0, 1.0));
+        cell.x = max(cell.x, spark_t);
+    }
+    temp_field[idx] = cell;
 }

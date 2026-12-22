@@ -6,6 +6,8 @@ pub struct ThermalPipelines {
     pub temp_forward: wgpu::ComputePipeline,
     pub temp_backward: wgpu::ComputePipeline,
     pub temp_combine: wgpu::ComputePipeline,
+    pub clear_temp_channel: wgpu::ComputePipeline,
+    pub clear_fuel_channel: wgpu::ComputePipeline,
     /// Indexed by current `vel_swap` AFTER velocity advection swap:
     /// reads `u[vs], v[vs], temp[1-vs]` and writes `temp[vs]`.
     pub bgs: [wgpu::BindGroup; 2],
@@ -61,6 +63,20 @@ impl ThermalPipelines {
             &module,
             "temp_maccormack_combine",
         );
+        let clear_temp_channel = make_compute(
+            device,
+            "clear-temp-channel",
+            &pl,
+            &module,
+            "clear_temp_channel",
+        );
+        let clear_fuel_channel = make_compute(
+            device,
+            "clear-fuel-channel",
+            &pl,
+            &module,
+            "clear_fuel_channel",
+        );
 
         let u_pair = [&buffers.u.a, &buffers.u.b];
         let v_pair = [&buffers.v.a, &buffers.v.b];
@@ -90,7 +106,34 @@ impl ThermalPipelines {
             temp_forward,
             temp_backward,
             temp_combine,
+            clear_temp_channel,
+            clear_fuel_channel,
             bgs,
         }
+    }
+
+    pub fn encode_clear_channel(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        vel_n: u32,
+        vel_swap: usize,
+        fuel: bool,
+    ) {
+        let wg = vel_n.div_ceil(16);
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some(if fuel {
+                "clear-fuel-pass"
+            } else {
+                "clear-temp-pass"
+            }),
+            timestamp_writes: None,
+        });
+        pass.set_bind_group(0, &self.bgs[vel_swap], &[]);
+        pass.set_pipeline(if fuel {
+            &self.clear_fuel_channel
+        } else {
+            &self.clear_temp_channel
+        });
+        pass.dispatch_workgroups(wg, wg, 1);
     }
 }

@@ -6,141 +6,260 @@ use crate::fluid::pipelines::{
 };
 
 pub const MAX_EMITTERS: usize = 32;
+pub const MAX_MATTER_RATE: f32 = 2.5;
+pub const MAX_HEAT_POWER: f32 = 3.0;
+pub const MAX_JET_POWER: f32 = 2.5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u32)]
-pub enum EmitterKind {
-    Nozzle = 1,
-    Fan = 2,
-    Heat = 3,
-    Cool = 4,
+pub enum MatterKind {
+    None = 0,
+    Smoke = 1,
+    Fuel = 2,
 }
 
-impl EmitterKind {
-    pub const fn from_u32(v: u32) -> Option<Self> {
+impl MatterKind {
+    pub const fn from_u32(v: u32) -> Self {
         match v {
-            1 => Some(Self::Nozzle),
-            2 => Some(Self::Fan),
-            3 => Some(Self::Heat),
-            4 => Some(Self::Cool),
-            _ => None,
+            1 => Self::Smoke,
+            2 => Self::Fuel,
+            _ => Self::None,
         }
     }
 
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Nozzle => "Nozzle",
-            Self::Fan => "Fan",
-            Self::Heat => "Heater",
-            Self::Cool => "Cooler",
+            Self::None => "None",
+            Self::Smoke => "Smoke",
+            Self::Fuel => "Fuel",
         }
     }
 }
 
-/// GPU-ready persistent interior emitter (48 bytes, 16-byte aligned).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThermalMode {
+    Off,
+    Heat,
+    Cool,
+}
+
+impl ThermalMode {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::Heat => "Heat",
+            Self::Cool => "Cool",
+        }
+    }
+}
+
+/// GPU-ready orthogonal 3-channel interior emitter (48 bytes, 16-byte aligned).
+/// Channels combine freely: Matter (None/Smoke/Fuel) x Thermal (Off/Heat/Cool) x Jet (0..MAX_JET_POWER).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable, Default)]
 pub struct EmitterGpu {
-    /// `[cx, cy, dir_x, dir_y]` in `[0, 1]^2` UV space. `dir` is zero for omnidirectional sources.
+    /// `[cx, cy, jet_vx, jet_vy]`: jet vector length = jet power in `[0, MAX_JET_POWER]`.
     pub pos_dir: [f32; 4],
-    /// `[oklab_L, oklab_a, oklab_b, strength]` (color used by Nozzle).
-    pub color_strength: [f32; 4],
-    /// `[radius_uv, kind_as_f32 (0=none,1=nozzle,2=fan,3=heat,4=cool), 0.0, 0.0]`.
-    pub meta: [f32; 4],
+    /// `[oklab_L, oklab_a, oklab_b, matter_rate]` (`matter_rate` in `[0, MAX_MATTER_RATE]`).
+    pub color_rate: [f32; 4],
+    /// `[radius_uv, matter_kind (0=none,1=smoke,2=fuel), signed_heat (-MAX..+MAX), active_flag]`.
+    pub geom_heat: [f32; 4],
 }
 
 impl EmitterGpu {
     pub const fn none() -> Self {
         Self {
             pos_dir: [0.0; 4],
-            color_strength: [0.0; 4],
-            meta: [0.0; 4],
+            color_rate: [0.0; 4],
+            geom_heat: [0.0; 4],
         }
     }
 
-    pub fn new(
-        kind: EmitterKind,
+    #[allow(clippy::too_many_arguments)]
+    pub fn build(
         pos_uv: [f32; 2],
         dir: [f32; 2],
+        jet_power: f32,
         radius_uv: f32,
-        strength: f32,
+        matter: MatterKind,
+        matter_rate: f32,
         color_oklab: [f32; 3],
+        signed_heat: f32,
     ) -> Self {
         let cx = pos_uv[0].clamp(0.02, 0.98);
         let cy = pos_uv[1].clamp(0.02, 0.98);
+        let jp = jet_power.clamp(0.0, MAX_JET_POWER);
         let len = (dir[0] * dir[0] + dir[1] * dir[1]).sqrt();
-        let (dx, dy) = if len > 1e-4 {
-            (dir[0] / len, dir[1] / len)
+        let (jx, jy) = if jp > 1e-4 && len > 1e-4 {
+            (dir[0] / len * jp, dir[1] / len * jp)
         } else {
             (0.0, 0.0)
         };
+        let mr = if matter == MatterKind::None {
+            0.0
+        } else {
+            matter_rate.clamp(0.0, MAX_MATTER_RATE)
+        };
         Self {
-            pos_dir: [cx, cy, dx, dy],
-            color_strength: [
-                color_oklab[0],
-                color_oklab[1],
-                color_oklab[2],
-                strength.clamp(0.05, 1.0),
+            pos_dir: [cx, cy, jx, jy],
+            color_rate: [color_oklab[0], color_oklab[1], color_oklab[2], mr],
+            geom_heat: [
+                radius_uv.clamp(0.008, 0.16),
+                matter as u32 as f32,
+                signed_heat.clamp(-MAX_HEAT_POWER, MAX_HEAT_POWER),
+                1.0,
             ],
-            meta: [radius_uv.clamp(0.008, 0.16), kind as u32 as f32, 0.0, 0.0],
         }
     }
 
-    /// Build an emitter from an LMB click-or-drag gesture.
+    pub fn smoke(pos: [f32; 2], r: f32, rate: f32, col: [f32; 3]) -> Self {
+        Self::build(pos, [0.0; 2], 0.0, r, MatterKind::Smoke, rate, col, 0.0)
+    }
+
+    pub fn smoke_jet(
+        pos: [f32; 2],
+        dir: [f32; 2],
+        jet: f32,
+        r: f32,
+        rate: f32,
+        col: [f32; 3],
+    ) -> Self {
+        Self::build(pos, dir, jet, r, MatterKind::Smoke, rate, col, 0.0)
+    }
+
+    pub fn fuel_jet(pos: [f32; 2], dir: [f32; 2], jet: f32, r: f32, rate: f32) -> Self {
+        Self::build(pos, dir, jet, r, MatterKind::Fuel, rate, [0.0; 3], 0.0)
+    }
+
+    pub fn fan(pos: [f32; 2], dir: [f32; 2], jet: f32, r: f32) -> Self {
+        Self::build(pos, dir, jet, r, MatterKind::None, 0.0, [0.0; 3], 0.0)
+    }
+
+    pub fn thermal(pos: [f32; 2], r: f32, signed_heat: f32) -> Self {
+        Self::build(
+            pos,
+            [0.0; 2],
+            0.0,
+            r,
+            MatterKind::None,
+            0.0,
+            [0.0; 3],
+            signed_heat,
+        )
+    }
+
+    /// Build from an LMB click-or-drag gesture using current channel settings.
+    #[allow(clippy::too_many_arguments)]
     pub fn from_drag(
-        kind: EmitterKind,
         origin: [f32; 2],
         current: [f32; 2],
         radius_uv: f32,
-        strength: f32,
+        matter: MatterKind,
+        matter_rate: f32,
         color_oklab: [f32; 3],
+        signed_heat: f32,
+        default_jet: f32,
     ) -> Self {
         let dx = current[0] - origin[0];
         let dy = current[1] - origin[1];
         let dist = (dx * dx + dy * dy).sqrt();
-        let dir = match kind {
-            EmitterKind::Nozzle => {
-                if dist >= 0.015 {
-                    [dx / dist, dy / dist]
-                } else {
-                    [0.0, 0.0]
-                }
-            }
-            EmitterKind::Fan => {
-                if dist >= 0.012 {
-                    [dx / dist, dy / dist]
-                } else {
-                    [1.0, 0.0]
-                }
-            }
-            EmitterKind::Heat | EmitterKind::Cool => [0.0, 0.0],
+        let (dir, jet) = if dist >= 0.014 {
+            ([dx / dist, dy / dist], default_jet.max(0.55))
+        } else if default_jet > 1e-4 {
+            ([1.0, 0.0], default_jet)
+        } else {
+            ([0.0, 0.0], 0.0)
         };
-        Self::new(kind, origin, dir, radius_uv, strength, color_oklab)
+        Self::build(
+            origin,
+            dir,
+            jet,
+            radius_uv,
+            matter,
+            matter_rate,
+            color_oklab,
+            signed_heat,
+        )
     }
 
-    pub fn kind(self) -> Option<EmitterKind> {
-        EmitterKind::from_u32(self.meta[1].round() as u32)
+    pub fn is_active(self) -> bool {
+        self.geom_heat[3] > 0.5
     }
 
     pub fn pos(self) -> [f32; 2] {
         [self.pos_dir[0], self.pos_dir[1]]
     }
 
-    pub fn dir(self) -> [f32; 2] {
+    pub fn jet_vec(self) -> [f32; 2] {
         [self.pos_dir[2], self.pos_dir[3]]
     }
 
-    pub fn radius_uv(self) -> f32 {
-        self.meta[0]
+    pub fn jet_power(self) -> f32 {
+        let [jx, jy] = self.jet_vec();
+        (jx * jx + jy * jy).sqrt()
     }
 
-    pub fn strength(self) -> f32 {
-        self.color_strength[3]
+    pub fn dir_unit(self) -> [f32; 2] {
+        let [jx, jy] = self.jet_vec();
+        let len = (jx * jx + jy * jy).sqrt();
+        if len > 1e-4 {
+            [jx / len, jy / len]
+        } else {
+            [0.0, 0.0]
+        }
     }
 
     pub fn is_directional(self) -> bool {
-        let [dx, dy] = self.dir();
-        dx * dx + dy * dy > 1e-4
+        self.jet_power() > 1e-4
+    }
+
+    pub fn radius_uv(self) -> f32 {
+        self.geom_heat[0]
+    }
+
+    pub fn matter(self) -> MatterKind {
+        MatterKind::from_u32(self.geom_heat[1].round() as u32)
+    }
+
+    pub fn matter_rate(self) -> f32 {
+        self.color_rate[3]
+    }
+
+    pub fn signed_heat(self) -> f32 {
+        self.geom_heat[2]
+    }
+
+    pub fn thermal_mode(self) -> ThermalMode {
+        let h = self.signed_heat();
+        if h > 1e-4 {
+            ThermalMode::Heat
+        } else if h < -1e-4 {
+            ThermalMode::Cool
+        } else {
+            ThermalMode::Off
+        }
+    }
+
+    pub fn summary_label(self) -> String {
+        let mut parts = Vec::new();
+        match self.matter() {
+            MatterKind::Smoke => parts.push("Smoke"),
+            MatterKind::Fuel => parts.push("Fuel"),
+            MatterKind::None => {}
+        }
+        match self.thermal_mode() {
+            ThermalMode::Heat => parts.push("Heat"),
+            ThermalMode::Cool => parts.push("Cool"),
+            ThermalMode::Off => {}
+        }
+        if self.is_directional() {
+            parts.push("Jet");
+        }
+        if parts.is_empty() {
+            "Idle".to_owned()
+        } else {
+            parts.join(" + ")
+        }
     }
 
     pub fn set_pos(&mut self, uv: [f32; 2]) {
@@ -148,47 +267,75 @@ impl EmitterGpu {
         self.pos_dir[1] = uv[1].clamp(0.02, 0.98);
     }
 
-    pub fn set_dir(&mut self, dir: [f32; 2]) {
+    pub fn set_jet_dir(&mut self, dir: [f32; 2]) {
+        let pwr = self.jet_power().max(0.5);
         let len = (dir[0] * dir[0] + dir[1] * dir[1]).sqrt();
         if len > 1e-4 {
-            self.pos_dir[2] = dir[0] / len;
-            self.pos_dir[3] = dir[1] / len;
-        } else {
+            self.pos_dir[2] = dir[0] / len * pwr;
+            self.pos_dir[3] = dir[1] / len * pwr;
+        }
+    }
+
+    pub fn set_jet_power(&mut self, power: f32) {
+        let p = power.clamp(0.0, MAX_JET_POWER);
+        if p <= 1e-4 {
             self.pos_dir[2] = 0.0;
             self.pos_dir[3] = 0.0;
+        } else {
+            let [ux, uy] = self.dir_unit();
+            let (dx, dy) = if ux * ux + uy * uy > 1e-4 {
+                (ux, uy)
+            } else {
+                (1.0, 0.0)
+            };
+            self.pos_dir[2] = dx * p;
+            self.pos_dir[3] = dy * p;
         }
     }
 
     pub fn angle_deg(self) -> f32 {
-        let [dx, dy] = self.dir();
-        if dx * dx + dy * dy <= 1e-4 {
+        let [ux, uy] = self.dir_unit();
+        if ux * ux + uy * uy <= 1e-4 {
             return 0.0;
         }
-        dy.atan2(dx).to_degrees().rem_euclid(360.0)
+        uy.atan2(ux).to_degrees().rem_euclid(360.0)
     }
 
     pub fn set_angle_deg(&mut self, deg: f32) {
+        let p = self.jet_power();
+        if p <= 1e-4 {
+            return;
+        }
         let rad = deg.to_radians();
-        self.pos_dir[2] = rad.cos();
-        self.pos_dir[3] = rad.sin();
+        self.pos_dir[2] = rad.cos() * p;
+        self.pos_dir[3] = rad.sin() * p;
     }
 
     pub fn set_radius_uv(&mut self, r: f32) {
-        self.meta[0] = r.clamp(0.008, 0.16);
+        self.geom_heat[0] = r.clamp(0.008, 0.16);
     }
 
-    pub fn set_strength(&mut self, s: f32) {
-        self.color_strength[3] = s.clamp(0.05, 1.0);
+    pub fn set_matter(&mut self, kind: MatterKind, default_rate: f32) {
+        self.geom_heat[1] = kind as u32 as f32;
+        if kind == MatterKind::None {
+            self.color_rate[3] = 0.0;
+        } else if self.color_rate[3] <= 1e-4 {
+            self.color_rate[3] = default_rate.clamp(0.1, MAX_MATTER_RATE);
+        }
+    }
+
+    pub fn set_matter_rate(&mut self, rate: f32) {
+        self.color_rate[3] = rate.clamp(0.0, MAX_MATTER_RATE);
     }
 
     pub fn set_color_oklab(&mut self, oklab: [f32; 3]) {
-        self.color_strength[0] = oklab[0];
-        self.color_strength[1] = oklab[1];
-        self.color_strength[2] = oklab[2];
+        self.color_rate[0] = oklab[0];
+        self.color_rate[1] = oklab[1];
+        self.color_rate[2] = oklab[2];
     }
 
-    pub fn set_kind(&mut self, kind: EmitterKind) {
-        self.meta[1] = kind as u32 as f32;
+    pub fn set_signed_heat(&mut self, heat: f32) {
+        self.geom_heat[2] = heat.clamp(-MAX_HEAT_POWER, MAX_HEAT_POWER);
     }
 
     pub fn aim_handle_uv(self, sim_side_pt: f32) -> Option<[f32; 2]> {
@@ -196,9 +343,9 @@ impl EmitterGpu {
             return None;
         }
         let [cx, cy] = self.pos();
-        let [dx, dy] = self.dir();
-        let shaft = self.meta[0].max(6.0 / sim_side_pt.max(1.0)) + 12.0 / sim_side_pt.max(1.0);
-        Some([cx + dx * shaft, cy + dy * shaft])
+        let [ux, uy] = self.dir_unit();
+        let shaft = self.geom_heat[0].max(6.0 / sim_side_pt.max(1.0)) + 12.0 / sim_side_pt.max(1.0);
+        Some([cx + ux * shaft, cy + uy * shaft])
     }
 
     pub fn hits_aim_handle(self, uv: [f32; 2], sim_side_pt: f32) -> bool {
@@ -214,7 +361,7 @@ impl EmitterGpu {
     pub fn contains(self, uv: [f32; 2]) -> bool {
         let dx = uv[0] - self.pos_dir[0];
         let dy = uv[1] - self.pos_dir[1];
-        let hit_r = self.meta[0].max(0.022);
+        let hit_r = self.geom_heat[0].max(0.022);
         dx * dx + dy * dy <= hit_r * hit_r
     }
 }
@@ -326,57 +473,5 @@ impl EmitterPipelines {
             apply_temp,
             bgs,
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn emitter_uniform_matches_wgsl_layout() {
-        assert_eq!(std::mem::size_of::<EmitterGpu>(), 48);
-        assert_eq!(
-            std::mem::size_of::<EmitterUniform>(),
-            16 + MAX_EMITTERS * 48
-        );
-    }
-
-    #[test]
-    fn emitter_drag_rules_and_hit_test() {
-        // Click nozzle is passive (zero dir); dragged nozzle is directional.
-        let passive = EmitterGpu::from_drag(
-            EmitterKind::Nozzle,
-            [0.3, 0.5],
-            [0.302, 0.5],
-            0.02,
-            0.6,
-            [0.8, 0.0, 0.0],
-        );
-        assert_eq!(passive.dir(), [0.0, 0.0]);
-        assert!(passive.contains([0.31, 0.5]));
-        assert!(!passive.contains([0.4, 0.5]));
-
-        let jet = EmitterGpu::from_drag(
-            EmitterKind::Nozzle,
-            [0.3, 0.5],
-            [0.4, 0.5],
-            0.02,
-            0.6,
-            [0.8, 0.0, 0.0],
-        );
-        assert!((jet.dir()[0] - 1.0).abs() < 1e-5);
-        assert!(jet.dir()[1].abs() < 1e-5);
-
-        // Click fan defaults to blowing right (+x).
-        let click_fan = EmitterGpu::from_drag(
-            EmitterKind::Fan,
-            [0.5, 0.5],
-            [0.5, 0.5],
-            0.03,
-            0.8,
-            [0.0; 3],
-        );
-        assert_eq!(click_fan.dir(), [1.0, 0.0]);
     }
 }
