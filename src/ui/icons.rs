@@ -1,4 +1,4 @@
-use egui::{Color32, Painter, Pos2, Rect, Stroke, pos2, vec2};
+use egui::{Color32, Painter, Pos2, Rect, Stroke, StrokeKind, pos2, vec2};
 
 use crate::tool::ToolKind;
 
@@ -6,13 +6,11 @@ pub fn draw_tool_icon(painter: &Painter, center: Pos2, tool: ToolKind, color: Co
     let stroke = Stroke::new(1.6, color);
     match tool {
         ToolKind::Tracer => {
-            // Layered gas plume / smoke waves
             draw_wave(painter, center + vec2(0.0, -3.5), 7.0, 2.0, stroke);
             draw_wave(painter, center + vec2(0.0, 1.0), 8.0, 2.2, stroke);
             draw_wave(painter, center + vec2(0.0, 5.5), 5.5, 1.5, stroke);
         }
         ToolKind::Stir => {
-            // Circular vortex swirl + tangential arrow head
             let mut pts = Vec::with_capacity(14);
             for k in 0..13 {
                 let t = k as f32 / 12.0;
@@ -26,9 +24,8 @@ pub fn draw_tool_icon(painter: &Painter, center: Pos2, tool: ToolKind, color: Co
             painter.line_segment([tip, tip + vec2(-1.4, 3.2)], stroke);
         }
         ToolKind::Temperature => {
-            // Thermometer stem + bulb + tick marks
             let stem = Rect::from_center_size(center + vec2(-1.0, -2.0), vec2(4.0, 10.0));
-            painter.rect_stroke(stem, 2.0, stroke, egui::StrokeKind::Middle);
+            painter.rect_stroke(stem, 2.0, stroke, StrokeKind::Middle);
             painter.circle_filled(center + vec2(-1.0, 5.2), 3.3, color);
             for dy in [-4.5, -1.5, 1.5] {
                 painter.line_segment(
@@ -38,19 +35,67 @@ pub fn draw_tool_icon(painter: &Painter, center: Pos2, tool: ToolKind, color: Co
             }
         }
         ToolKind::Solid => {
-            // Overlapping geometric obstacles (rect + circle)
             let sq = Rect::from_min_size(center + vec2(-7.0, -6.0), vec2(9.0, 9.0));
-            painter.rect_stroke(sq, 2.0, stroke, egui::StrokeKind::Middle);
+            painter.rect_stroke(sq, 2.0, stroke, StrokeKind::Middle);
             painter.circle_stroke(center + vec2(3.5, 3.0), 4.2, stroke);
         }
     }
 }
 
-pub fn draw_clear_icon(painter: &Painter, center: Pos2, color: Color32) {
-    let stroke = Stroke::new(1.6, color);
-    let r = 5.2;
+pub fn draw_clear_tracer_icon(painter: &Painter, center: Pos2, color: Color32) {
+    let stroke = Stroke::new(1.4, color);
+    draw_wave(painter, center + vec2(0.0, -2.5), 6.0, 1.6, stroke);
+    draw_wave(painter, center + vec2(0.0, 2.5), 6.0, 1.6, stroke);
+    painter.line_segment(
+        [center + vec2(-6.0, 5.5), center + vec2(6.0, -5.5)],
+        Stroke::new(1.6, color),
+    );
+}
+
+pub fn draw_clear_flow_icon(painter: &Painter, center: Pos2, color: Color32) {
+    let stroke = Stroke::new(1.5, color);
+    let mut pts = Vec::with_capacity(13);
+    for k in 0..=12 {
+        let t = k as f32 / 12.0;
+        let angle = -0.7 + t * 4.9;
+        let r = 5.4;
+        pts.push(pos2(center.x + angle.cos() * r, center.y + angle.sin() * r));
+    }
+    painter.line(pts, stroke);
+    let tip = pos2(
+        center.x + (-0.7_f32).cos() * 5.4,
+        center.y + (-0.7_f32).sin() * 5.4,
+    );
+    painter.line_segment([tip, tip + vec2(-3.5, -0.3)], stroke);
+    painter.line_segment([tip, tip + vec2(-0.5, -3.5)], stroke);
+}
+
+pub fn draw_clear_solids_icon(painter: &Painter, center: Pos2, color: Color32) {
+    let stroke = Stroke::new(1.4, color);
+    let sq = Rect::from_center_size(center, vec2(10.0, 10.0));
+    painter.rect_stroke(sq, 2.0, stroke, StrokeKind::Middle);
+    painter.line_segment(
+        [center + vec2(-6.0, 6.0), center + vec2(6.0, -6.0)],
+        Stroke::new(1.6, color),
+    );
+}
+
+pub fn draw_close_icon(painter: &Painter, center: Pos2, color: Color32) {
+    let stroke = Stroke::new(1.7, color);
+    let r = 4.5;
     painter.line_segment([center + vec2(-r, -r), center + vec2(r, r)], stroke);
     painter.line_segment([center + vec2(r, -r), center + vec2(-r, r)], stroke);
+}
+
+pub fn draw_chevron_icon(painter: &Painter, center: Pos2, up: bool, color: Color32) {
+    let stroke = Stroke::new(1.6, color);
+    let dy = if up { -2.2 } else { 2.2 };
+    let pts = vec![
+        center + vec2(-4.0, -dy),
+        center + vec2(0.0, dy),
+        center + vec2(4.0, -dy),
+    ];
+    painter.line(pts, stroke);
 }
 
 fn draw_wave(painter: &Painter, center: Pos2, half_w: f32, amp: f32, stroke: Stroke) {

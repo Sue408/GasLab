@@ -1,11 +1,17 @@
 use crate::config::{PressureSolverKind, SimConfig, ToneMapKind};
 use crate::layout::WorkspaceLayout;
 use crate::tool::{SolidShapeKind, TRACER_SWATCHES, ToolKind, ToolState};
-use crate::ui::{UiAction, theme};
-use egui::{
-    Align, Align2, Area, Button, Color32, Context, CornerRadius, Frame, Id, Layout, Margin, Order,
-    RichText, Sense, Slider, Stroke, Ui, Vec2, pos2, vec2,
+use crate::ui::widgets::{
+    icon_button, label_row, section_title, seg_btn, segmented_pair, segmented_triple, slider_row,
+    status_pill,
 };
+use crate::ui::{UiAction, icons, theme};
+use egui::{
+    Align, Align2, Area, Color32, Context, CornerRadius, Frame, Id, Layout, Margin, Order,
+    RichText, Sense, Stroke, pos2, vec2,
+};
+
+const CONTEXT_CARD_INSET: f32 = 12.0;
 
 pub fn draw_context_card(
     ctx: &Context,
@@ -14,8 +20,11 @@ pub fn draw_context_card(
     actions: &mut Vec<UiAction>,
 ) {
     let sim = layout.sim_viewport.to_egui();
+    let pos = pos2(
+        sim.min.x + CONTEXT_CARD_INSET,
+        sim.max.y - CONTEXT_CARD_INSET,
+    );
     if tool.context_minimized {
-        let pos = pos2(sim.min.x + 16.0, sim.max.y - 14.0);
         Area::new(Id::unique("context_card_collapsed"))
             .fixed_pos(pos)
             .pivot(Align2::LEFT_BOTTOM)
@@ -35,10 +44,15 @@ pub fn draw_context_card(
                                     .strong()
                                     .color(theme::TEXT),
                             );
-                            let btn = Button::new(RichText::new("^").monospace().size(11.0))
-                                .min_size(vec2(22.0, 20.0))
-                                .corner_radius(CornerRadius::same(6));
-                            if ui.add(btn).on_hover_text("Expand tool panel (M)").clicked() {
+                            if icon_button(
+                                ui,
+                                vec2(22.0, 20.0),
+                                6,
+                                "Expand tool panel (M)",
+                                |p, c, fg| {
+                                    icons::draw_chevron_icon(p, c, true, fg);
+                                },
+                            ) {
                                 expand = true;
                             }
                         });
@@ -52,8 +66,7 @@ pub fn draw_context_card(
         return;
     }
 
-    let card_w = (sim.width() - 32.0).min(242.0);
-    let pos = pos2(sim.min.x + 16.0, sim.max.y - 52.0);
+    let card_w = (sim.width() - CONTEXT_CARD_INSET * 2.0).min(242.0);
 
     Area::new(Id::unique("context_card"))
         .fixed_pos(pos)
@@ -85,14 +98,13 @@ pub fn draw_context_card(
                             );
                         });
                         ui.with_layout(Layout::right_to_left(Align::TOP), |ui| {
-                            let min_btn = Button::new(RichText::new("v").monospace().size(11.0))
-                                .min_size(vec2(26.0, 26.0))
-                                .corner_radius(CornerRadius::same(8));
-                            if ui
-                                .add(min_btn)
-                                .on_hover_text("Minimize tool panel (M)")
-                                .clicked()
-                            {
+                            if icon_button(
+                                ui,
+                                vec2(26.0, 26.0),
+                                8,
+                                "Minimize tool panel (M)",
+                                |p, c, fg| icons::draw_chevron_icon(p, c, false, fg),
+                            ) {
                                 actions.push(UiAction::ToggleContextCard);
                             }
                         });
@@ -278,10 +290,9 @@ pub fn draw_tune_drawer(
                             ui.label(RichText::new("Tune").size(16.0).strong().color(theme::TEXT));
                         });
                         ui.with_layout(Layout::right_to_left(Align::TOP), |ui| {
-                            let close = Button::new(RichText::new("X").monospace().size(12.0))
-                                .min_size(vec2(30.0, 30.0))
-                                .corner_radius(CornerRadius::same(9));
-                            if ui.add(close).clicked() {
+                            if icon_button(ui, vec2(30.0, 30.0), 9, "Close (Esc)", |p, c, fg| {
+                                icons::draw_close_icon(p, c, fg);
+                            }) {
                                 actions.push(UiAction::CloseTuneDrawer);
                             }
                         });
@@ -376,105 +387,4 @@ pub fn draw_tune_drawer(
                     });
                 });
         });
-}
-
-fn section_title(ui: &mut Ui, title: &str) {
-    ui.add_space(4.0);
-    ui.label(
-        RichText::new(title)
-            .monospace()
-            .size(9.5)
-            .color(theme::FAINT),
-    );
-    ui.separator();
-}
-
-fn label_row(ui: &mut Ui, name: &str, value: &str) {
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(name).size(11.0).color(theme::MUTED));
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.label(
-                RichText::new(value)
-                    .monospace()
-                    .size(10.5)
-                    .color(theme::TEXT),
-            );
-        });
-    });
-}
-
-fn slider_row(
-    ui: &mut Ui,
-    name: &str,
-    value_label: String,
-    value: &mut f32,
-    range: std::ops::RangeInclusive<f32>,
-) {
-    label_row(ui, name, &value_label);
-    let width = ui.available_width();
-    ui.spacing_mut().slider_width = width;
-    ui.add(Slider::new(value, range).show_value(false));
-}
-
-fn segmented_pair<T: Copy + PartialEq>(
-    ui: &mut Ui,
-    left: (&str, T),
-    right: (&str, T),
-    current: &mut T,
-) {
-    ui.horizontal(|ui| {
-        let w = (ui.available_width() - 4.0) * 0.5;
-        if seg_btn(ui, left.0, *current == left.1, vec2(w, 26.0)) {
-            *current = left.1;
-        }
-        if seg_btn(ui, right.0, *current == right.1, vec2(w, 26.0)) {
-            *current = right.1;
-        }
-    });
-}
-
-fn segmented_triple(ui: &mut Ui, choices: &[u32; 3], current: &mut u32) {
-    ui.horizontal(|ui| {
-        let w = (ui.available_width() - 8.0) / 3.0;
-        for &val in choices {
-            if seg_btn(ui, &val.to_string(), *current == val, vec2(w, 26.0)) {
-                *current = val;
-            }
-        }
-    });
-}
-
-fn seg_btn(ui: &mut Ui, label: &str, active: bool, size: Vec2) -> bool {
-    let btn = Button::new(
-        RichText::new(label)
-            .monospace()
-            .size(10.5)
-            .color(if active { theme::TEXT } else { theme::MUTED }),
-    )
-    .fill(if active {
-        theme::BG_BUTTON_ACTIVE
-    } else {
-        theme::BG_SEGMENT
-    })
-    .stroke(Stroke::new(
-        1.0,
-        if active {
-            theme::LINE_STRONG
-        } else {
-            theme::LINE
-        },
-    ))
-    .corner_radius(CornerRadius::same(7))
-    .min_size(size);
-    ui.add(btn).clicked()
-}
-
-fn status_pill(ui: &mut Ui, label: &str, tint: Color32, size: Vec2) {
-    let pill = Button::new(RichText::new(label).monospace().size(10.0).color(tint))
-        .fill(theme::BG_SEGMENT)
-        .stroke(Stroke::new(1.0, theme::LINE))
-        .corner_radius(CornerRadius::same(7))
-        .min_size(size)
-        .sense(Sense::hover());
-    ui.add(pill);
 }

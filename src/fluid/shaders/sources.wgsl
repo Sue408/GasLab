@@ -5,7 +5,7 @@ struct SourceUniform {
     radius_uv: f32,
     strength: f32,
     color_oklab: vec3<f32>,
-    mode: u32, // 0=none, 1=tracer_add, 2=tracer_erase, 3=stir, 4=heat, 5=cool
+    mode: u32, // 0=none, 1=tracer_add, 2=tracer_erase, 3=stir, 4=heat, 5=cool, 6=vel_damp
     dt: f32,
     vel_n: u32,
     tracer_n: u32,
@@ -30,7 +30,7 @@ fn segment_dist(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> f32 {
 
 @compute @workgroup_size(16, 16)
 fn apply_vel_sources(@builtin(global_invocation_id) gid: vec3<u32>) {
-    if src.mode != 1u && src.mode != 3u {
+    if src.mode != 1u && src.mode != 3u && src.mode != 6u {
         return;
     }
     let n = src.vel_n;
@@ -38,9 +38,10 @@ fn apply_vel_sources(@builtin(global_invocation_id) gid: vec3<u32>) {
     let r = max(src.radius_uv, dx);
     let inv_r2 = 1.0 / (r * r * 0.55);
 
-    // Tracer adds a subtle breeze along drag; Stir adds strong momentum.
+    // Tracer adds a subtle breeze along drag; Stir LMB adds strong momentum; Stir RMB absorbs momentum.
     let vel_scale = select(4.5, 48.0, src.mode == 3u) * src.strength;
     let impulse = src.delta_uv * vel_scale;
+    let damp_rate = (4.0 + 22.0 * src.strength) * src.dt;
 
     let i = gid.x;
     let j = gid.y;
@@ -52,7 +53,11 @@ fn apply_vel_sources(@builtin(global_invocation_id) gid: vec3<u32>) {
         if d < r * 2.5 {
             let w = exp(-d * d * inv_r2);
             let idx = j * (n + 1u) + i;
-            u_field[idx] = clamp(u_field[idx] + impulse.x * w, -12.0, 12.0);
+            if src.mode == 6u {
+                u_field[idx] *= exp(-w * damp_rate);
+            } else {
+                u_field[idx] = clamp(u_field[idx] + impulse.x * w, -12.0, 12.0);
+            }
         }
     }
 
@@ -63,7 +68,11 @@ fn apply_vel_sources(@builtin(global_invocation_id) gid: vec3<u32>) {
         if d < r * 2.5 {
             let w = exp(-d * d * inv_r2);
             let idx = j * n + i;
-            v_field[idx] = clamp(v_field[idx] + impulse.y * w, -12.0, 12.0);
+            if src.mode == 6u {
+                v_field[idx] *= exp(-w * damp_rate);
+            } else {
+                v_field[idx] = clamp(v_field[idx] + impulse.y * w, -12.0, 12.0);
+            }
         }
     }
 }

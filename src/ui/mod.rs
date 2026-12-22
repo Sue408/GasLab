@@ -2,6 +2,7 @@ mod diag;
 mod icons;
 mod panels;
 pub mod theme;
+mod widgets;
 
 use crate::config::{SimConfig, ViewLayoutState};
 use crate::fluid::fields::SimStats;
@@ -17,8 +18,9 @@ pub enum UiAction {
     SwapDiagSlot(usize),
     RestoreTracer,
     ClearTracer,
+    ClearFlow,
+    ClearSolids,
     TogglePause,
-    SetSpeed(f32),
     ToggleTuneDrawer,
     CloseTuneDrawer,
     ToggleContextCard,
@@ -45,7 +47,7 @@ pub fn build_ui(
 
     draw_topbar(ctx, layout, sim, fps, &mut actions);
     draw_tool_rail(ctx, layout, tool.active, &mut actions);
-    draw_viewport_hud(ctx, layout, views, tool, &mut actions);
+    draw_viewport_hud(ctx, layout, views, &mut actions);
     panels::draw_context_card(ctx, layout, tool, &mut actions);
     diag::draw_diag_rail(ctx, layout, views, stats, &mut actions);
 
@@ -147,49 +149,13 @@ fn draw_topbar(
                                 actions.push(UiAction::TogglePause);
                             }
 
-                            Frame::NONE
-                                .fill(theme::BG_PILL)
-                                .stroke(Stroke::new(1.0, theme::LINE))
-                                .corner_radius(CornerRadius::same(10))
-                                .inner_margin(Margin::same(3))
-                                .show(ui, |ui| {
-                                    ui.horizontal(|ui| {
-                                        ui.spacing_mut().item_spacing.x = 2.0;
-                                        for &(spd, label) in
-                                            &[(4.0, "4x"), (2.0, "2x"), (1.0, "1x"), (0.5, "0.5x")]
-                                        {
-                                            let active = (sim.sim_speed - spd).abs() < 0.01;
-                                            let btn = Button::new(
-                                                RichText::new(label).monospace().size(10.5).color(
-                                                    if active { theme::TEXT } else { theme::MUTED },
-                                                ),
-                                            )
-                                            .fill(if active {
-                                                theme::BG_BUTTON_ACTIVE
-                                            } else {
-                                                Color32::TRANSPARENT
-                                            })
-                                            .stroke(Stroke::NONE)
-                                            .corner_radius(CornerRadius::same(7))
-                                            .min_size(vec2(34.0, 24.0));
-                                            if ui.add(btn).clicked() {
-                                                actions.push(UiAction::SetSpeed(spd));
-                                            }
-                                        }
-                                    });
-                                });
-
                             if !layout.compact_topbar {
-                                ui.add_space(4.0);
+                                ui.add_space(6.0);
                                 ui.label(
-                                    RichText::new(format!(
-                                        "{:.1} FPS  {} Hz",
-                                        fps,
-                                        sim.effective_sim_hz()
-                                    ))
-                                    .monospace()
-                                    .size(11.5)
-                                    .color(theme::TEXT),
+                                    RichText::new(format!("{:.0} FPS", fps))
+                                        .monospace()
+                                        .size(11.5)
+                                        .color(theme::TEXT),
                                 );
                                 let dot_color = if sim.paused {
                                     theme::MUTED
@@ -204,48 +170,6 @@ fn draw_topbar(
                     });
                 });
         });
-
-    if layout.diag_rail.is_some() {
-        let center_x = layout.topbar.w * 0.5;
-        Area::new(Id::unique("preset_pill"))
-            .fixed_pos(pos2(center_x, layout.topbar.h * 0.5))
-            .pivot(Align2::CENTER_CENTER)
-            .interactable(false)
-            .order(Order::Middle)
-            .show(ctx, |ui| {
-                Frame::NONE
-                    .fill(theme::BG_PILL)
-                    .stroke(Stroke::new(1.0, theme::LINE))
-                    .corner_radius(CornerRadius::same(16))
-                    .inner_margin(Margin::symmetric(12, 7))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 8.0;
-                            ui.label(RichText::new("Scene").size(11.0).color(theme::MUTED));
-                            ui.label(
-                                RichText::new("Free Gas")
-                                    .size(11.0)
-                                    .strong()
-                                    .color(theme::TEXT),
-                            );
-                            ui.label(RichText::new("|").size(11.0).color(theme::FAINT));
-                            ui.label(
-                                RichText::new(format!("VEL {}", sim.vel_grid))
-                                    .monospace()
-                                    .size(11.0)
-                                    .color(theme::MUTED),
-                            );
-                            ui.label(RichText::new("|").size(11.0).color(theme::FAINT));
-                            ui.label(
-                                RichText::new(format!("TRACER {}", sim.tracer_grid))
-                                    .monospace()
-                                    .size(11.0)
-                                    .color(theme::MUTED),
-                            );
-                        });
-                    });
-            });
-    }
 }
 
 fn draw_tool_rail(
@@ -314,29 +238,56 @@ fn draw_tool_rail(
                             }
                         }
 
-                        let remaining = (ui.available_height() - 62.0).max(8.0);
+                        let clear_size = vec2((rect.width() - 20.0).max(36.0), 40.0);
+                        let clear_block_h = clear_size.y * 3.0 + 30.0;
+                        let remaining = (ui.available_height() - clear_block_h).max(6.0);
                         ui.add_space(remaining);
                         ui.separator();
 
-                        let (cr, cresp) = ui.allocate_exact_size(btn_size, Sense::click());
-                        let painter = ui.painter();
-                        if cresp.hovered() {
-                            painter.rect_filled(cr, CornerRadius::same(12), theme::BG_BUTTON);
-                        }
-                        icons::draw_clear_icon(
-                            painter,
-                            pos2(cr.center().x, cr.min.y + 17.0),
-                            theme::MUTED,
-                        );
-                        painter.text(
-                            pos2(cr.center().x, cr.max.y - 10.0),
-                            Align2::CENTER_CENTER,
-                            "C",
-                            FontId::monospace(9.5),
-                            theme::MUTED,
-                        );
-                        if cresp.on_hover_text("Clear tracer (C)").clicked() {
-                            actions.push(UiAction::ClearTracer);
+                        type IconFn = fn(&egui::Painter, egui::Pos2, Color32);
+                        let clear_items: [(&str, &str, UiAction, IconFn); 3] = [
+                            (
+                                "C",
+                                "Clear tracer (C)",
+                                UiAction::ClearTracer,
+                                icons::draw_clear_tracer_icon,
+                            ),
+                            (
+                                "V",
+                                "Reset flow: velocity, pressure & vorticity (V)",
+                                UiAction::ClearFlow,
+                                icons::draw_clear_flow_icon,
+                            ),
+                            (
+                                "X",
+                                "Clear obstacles (X)",
+                                UiAction::ClearSolids,
+                                icons::draw_clear_solids_icon,
+                            ),
+                        ];
+                        ui.spacing_mut().item_spacing.y = 6.0;
+                        for (key, tip, action, draw_icon) in clear_items {
+                            let (cr, cresp) = ui.allocate_exact_size(clear_size, Sense::click());
+                            let painter = ui.painter();
+                            let fg = if cresp.hovered() {
+                                theme::TEXT
+                            } else {
+                                theme::MUTED
+                            };
+                            if cresp.hovered() {
+                                painter.rect_filled(cr, CornerRadius::same(11), theme::BG_BUTTON);
+                            }
+                            draw_icon(painter, pos2(cr.center().x, cr.min.y + 15.0), fg);
+                            painter.text(
+                                pos2(cr.center().x, cr.max.y - 9.0),
+                                Align2::CENTER_CENTER,
+                                key,
+                                FontId::monospace(9.5),
+                                fg,
+                            );
+                            if cresp.on_hover_text(tip).clicked() {
+                                actions.push(action);
+                            }
                         }
                     });
                 });
@@ -347,7 +298,6 @@ fn draw_viewport_hud(
     ctx: &Context,
     layout: &WorkspaceLayout,
     views: &ViewLayoutState,
-    tool: &ToolState,
     actions: &mut Vec<UiAction>,
 ) {
     let sim_rect = layout.sim_viewport.to_egui();
@@ -380,25 +330,5 @@ fn draw_viewport_hud(
                 actions.push(UiAction::RestoreTracer);
             }
             resp.on_hover_text("Double-click or press 0 to return to Tracer view");
-        });
-
-    Area::new(Id::unique("hint_pill"))
-        .fixed_pos(pos2(sim_rect.center().x, sim_rect.max.y - 14.0))
-        .pivot(Align2::CENTER_BOTTOM)
-        .interactable(false)
-        .order(Order::Middle)
-        .show(ctx, |ui| {
-            Frame::NONE
-                .fill(theme::BG_PILL)
-                .stroke(Stroke::new(1.0, theme::LINE))
-                .corner_radius(CornerRadius::same(16))
-                .inner_margin(Margin::symmetric(14, 6))
-                .show(ui, |ui| {
-                    ui.label(
-                        RichText::new(tool.active.bottom_hint())
-                            .size(10.5)
-                            .color(theme::MUTED),
-                    );
-                });
         });
 }

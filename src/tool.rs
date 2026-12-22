@@ -42,27 +42,10 @@ impl ToolKind {
 
     pub const fn card_hint(self) -> &'static str {
         match self {
-            Self::Tracer => {
-                "Click for a small puff, hold and drag for a stream. Right-click erases locally."
-            }
-            Self::Stir => {
-                "Drag to push the gas along the pointer. Adds momentum only, no tracer or heat."
-            }
-            Self::Temperature => {
-                "Heats or cools the gas. Temperature drives buoyancy: hot gas rises, cold gas sinks."
-            }
-            Self::Solid => {
-                "Drag to place, right-click to remove. The solid fraction eases in without pausing."
-            }
-        }
-    }
-
-    pub const fn bottom_hint(self) -> &'static str {
-        match self {
             Self::Tracer => "LMB release tracer · RMB erase · Wheel radius · Space pause",
-            Self::Stir => "LMB drag to stir · Wheel radius · Space pause",
-            Self::Temperature => "LMB heat · RMB cool · Wheel radius · Space pause",
-            Self::Solid => "LMB drag to place · RMB remove · Esc cancel",
+            Self::Stir => "LMB stir momentum · RMB absorb momentum · Wheel radius · Space pause",
+            Self::Temperature => "LMB heat gas · RMB cool gas · Wheel radius · Space pause",
+            Self::Solid => "LMB drag obstacle · RMB remove · Space pause",
         }
     }
 }
@@ -178,7 +161,13 @@ impl ToolState {
     pub fn accent_rgb_f32(&self, rmb_down: bool) -> [f32; 3] {
         match self.active {
             ToolKind::Tracer => self.current_swatch().rgb_f32(),
-            ToolKind::Stir => [98.0 / 255.0, 234.0 / 255.0, 211.0 / 255.0],
+            ToolKind::Stir => {
+                if rmb_down {
+                    [148.0 / 255.0, 163.0 / 255.0, 184.0 / 255.0]
+                } else {
+                    [98.0 / 255.0, 234.0 / 255.0, 211.0 / 255.0]
+                }
+            }
             ToolKind::Temperature => {
                 if rmb_down {
                     [125.0 / 255.0, 211.0 / 255.0, 252.0 / 255.0]
@@ -187,6 +176,52 @@ impl ToolState {
                 }
             }
             ToolKind::Solid => [246.0 / 255.0, 189.0 / 255.0, 79.0 / 255.0],
+        }
+    }
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct PendingClears {
+    pub tracer: bool,
+    pub flow: bool,
+    pub solids: bool,
+    pub reset_all: bool,
+}
+
+impl PendingClears {
+    pub fn apply(
+        &mut self,
+        fluid: &mut crate::fluid::GpuFluid,
+        shapes: &mut Vec<ShapeGpu>,
+        encoder: &mut wgpu::CommandEncoder,
+    ) {
+        if self.reset_all {
+            shapes.clear();
+            fluid.reset(encoder);
+            fluid.schedule_stats_copy(encoder);
+            *self = Self::default();
+            return;
+        }
+        let mut any = false;
+        if self.tracer {
+            fluid.clear_tracer(encoder);
+            self.tracer = false;
+            any = true;
+        }
+        if self.flow {
+            fluid.clear_flow(encoder);
+            self.flow = false;
+            any = true;
+        }
+        if self.solids {
+            shapes.clear();
+            fluid.clear_solids(encoder);
+            self.solids = false;
+            any = true;
+        }
+        if any {
+            fluid.encode_reduce(encoder);
+            fluid.schedule_stats_copy(encoder);
         }
     }
 }
@@ -295,6 +330,7 @@ impl CanvasInputState {
             ToolKind::Tracer if self.lmb_down => (1u32, tool.tracer_release),
             ToolKind::Tracer if self.rmb_down => (2u32, 1.0),
             ToolKind::Stir if self.lmb_down => (3u32, tool.stir_strength),
+            ToolKind::Stir if self.rmb_down => (6u32, tool.stir_strength),
             ToolKind::Temperature if self.lmb_down => (4u32, tool.temp_power),
             ToolKind::Temperature if self.rmb_down => (5u32, tool.temp_power),
             _ => (0u32, 0.0),

@@ -133,6 +133,14 @@ impl GpuFluid {
         self.buffers.clear_tracer(encoder);
     }
 
+    pub fn clear_flow(&self, encoder: &mut wgpu::CommandEncoder) {
+        self.buffers.clear_flow(encoder);
+    }
+
+    pub fn clear_solids(&self, encoder: &mut wgpu::CommandEncoder) {
+        self.buffers.clear_solids(encoder);
+    }
+
     pub fn reset(&mut self, encoder: &mut wgpu::CommandEncoder) {
         self.buffers.clear_all(encoder);
         self.cached_stats = SimStats::default();

@@ -19,7 +19,7 @@ use crate::gpu::GpuContext;
 use crate::layout::WorkspaceLayout;
 use crate::render::Renderer;
 use crate::render::panels::build_panel_uniforms;
-use crate::tool::{CanvasInputState, ToolKind, ToolState};
+use crate::tool::{CanvasInputState, PendingClears, ToolKind, ToolState};
 use crate::ui::{self, UiAction};
 
 struct RuntimeState {
@@ -44,8 +44,7 @@ pub struct App {
     shapes: Vec<ShapeGpu>,
     canvas_input: CanvasInputState,
     prev_sim_uv: Option<[f32; 2]>,
-    pending_clear_tracer: bool,
-    pending_reset_scene: bool,
+    pending: PendingClears,
     tune_open: bool,
     pointer_over_ui: bool,
 }
@@ -59,9 +58,10 @@ impl App {
         match action {
             UiAction::SwapDiagSlot(slot) => self.views.swap_with_main(slot),
             UiAction::RestoreTracer => self.views.restore_tracer(),
-            UiAction::ClearTracer => self.pending_clear_tracer = true,
+            UiAction::ClearTracer => self.pending.tracer = true,
+            UiAction::ClearFlow => self.pending.flow = true,
+            UiAction::ClearSolids => self.pending.solids = true,
             UiAction::TogglePause => self.sim.paused = !self.sim.paused,
-            UiAction::SetSpeed(speed) => self.sim.sim_speed = speed,
             UiAction::ToggleTuneDrawer => self.tune_open = !self.tune_open,
             UiAction::CloseTuneDrawer => self.tune_open = false,
             UiAction::ToggleContextCard => {
@@ -83,11 +83,13 @@ impl App {
             KeyCode::Digit3 => self.apply_action(UiAction::SelectTool(ToolKind::Temperature)),
             KeyCode::Digit4 => self.apply_action(UiAction::SelectTool(ToolKind::Solid)),
             KeyCode::Digit0 => self.views.restore_tracer(),
-            KeyCode::KeyC => self.pending_clear_tracer = true,
+            KeyCode::KeyC => self.pending.tracer = true,
+            KeyCode::KeyV => self.pending.flow = true,
+            KeyCode::KeyX => self.pending.solids = true,
             KeyCode::KeyM => self.tool.context_minimized = !self.tool.context_minimized,
             KeyCode::KeyT => self.tune_open = !self.tune_open,
             KeyCode::KeyR => {
-                self.pending_reset_scene = true;
+                self.pending.reset_all = true;
                 self.canvas_input.cancel_interaction();
                 self.prev_sim_uv = None;
             }
@@ -138,8 +140,7 @@ impl App {
 
         let mut substeps = 0u32;
         if !self.sim.paused {
-            rt.sim_accumulator =
-                (rt.sim_accumulator + dt * self.sim.sim_speed).min(FIXED_DT * MAX_SUBSTEPS as f32);
+            rt.sim_accumulator = (rt.sim_accumulator + dt).min(FIXED_DT * MAX_SUBSTEPS as f32);
             while rt.sim_accumulator >= FIXED_DT && substeps < MAX_SUBSTEPS {
                 rt.sim_accumulator -= FIXED_DT;
                 substeps += 1;
@@ -232,18 +233,8 @@ impl App {
                 label: Some("gaslab-frame-encoder"),
             });
 
-        if self.pending_reset_scene {
-            self.shapes.clear();
-            rt.fluid.reset(&mut encoder);
-            rt.fluid.schedule_stats_copy(&mut encoder);
-            self.pending_reset_scene = false;
-            self.pending_clear_tracer = false;
-        } else if self.pending_clear_tracer {
-            rt.fluid.clear_tracer(&mut encoder);
-            rt.fluid.encode_reduce(&mut encoder);
-            rt.fluid.schedule_stats_copy(&mut encoder);
-            self.pending_clear_tracer = false;
-        }
+        self.pending
+            .apply(&mut rt.fluid, &mut self.shapes, &mut encoder);
 
         let preview = self.canvas_input.active_solid_preview(&self.tool);
         rt.fluid.write_solid_uniform(

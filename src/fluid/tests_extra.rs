@@ -211,3 +211,137 @@ fn tracer_saturation_cap_and_local_erase_behave_cleanly() {
         "local erase failed: min_smoke={min_smoke}, center_smoke={center_smoke}"
     );
 }
+
+#[test]
+fn stir_rmb_absorbs_local_momentum_cleanly() {
+    let (device, queue) = create_headless_device();
+    let dims = GridDims::new(64, 64);
+    let mut fluid = GpuFluid::new(&device, dims);
+
+    let push = SourceUniform {
+        pos_uv: [0.54, 0.50],
+        prev_uv: [0.46, 0.50],
+        delta_uv: [0.08, 0.0],
+        radius_uv: 0.12,
+        strength: 1.0,
+        mode: 3,
+        dt: FIXED_DT,
+        vel_n: dims.vel_n,
+        tracer_n: dims.tracer_n,
+        ..Default::default()
+    };
+    fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.0, 0.0, push);
+    let mut enc = device.create_command_encoder(&Default::default());
+    fluid.encode_step(&mut enc, 0.0, 0.0, true);
+    queue.submit(std::iter::once(enc.finish()));
+
+    let before: Vec<SimStats> = readback_vec(&device, &queue, &fluid.buffers.stats, 1);
+    assert!(
+        before[0].max_speed > 0.2,
+        "initial stir should produce strong speed, got {}",
+        before[0].max_speed
+    );
+
+    // Hold Stir RMB (mode=6) over the stirred region for 24 substeps (0.2s)
+    let damp = SourceUniform {
+        pos_uv: [0.50, 0.50],
+        prev_uv: [0.50, 0.50],
+        delta_uv: [0.0, 0.0],
+        radius_uv: 0.18,
+        strength: 0.9,
+        mode: 6,
+        dt: FIXED_DT,
+        vel_n: dims.vel_n,
+        tracer_n: dims.tracer_n,
+        ..Default::default()
+    };
+    for _ in 0..24 {
+        fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.0, 0.0, damp);
+        let mut enc = device.create_command_encoder(&Default::default());
+        fluid.encode_step(&mut enc, 0.0, 0.0, true);
+        queue.submit(std::iter::once(enc.finish()));
+    }
+
+    let after: Vec<SimStats> = readback_vec(&device, &queue, &fluid.buffers.stats, 1);
+    assert!(
+        after[0].max_speed.is_finite() && after[0].max_speed < before[0].max_speed * 0.25,
+        "Stir RMB momentum absorption failed: before={}, after={}",
+        before[0].max_speed,
+        after[0].max_speed
+    );
+}
+
+#[test]
+fn separate_clear_flow_and_solids_preserve_other_fields() {
+    let (device, queue) = create_headless_device();
+    let dims = GridDims::new(64, 64);
+    let mut fluid = GpuFluid::new(&device, dims);
+    let shapes = [crate::fluid::solid::ShapeGpu::circle(0.75, 0.50, 0.08)];
+
+    let cyan = srgb_to_oklab([98.0 / 255.0, 234.0 / 255.0, 211.0 / 255.0]);
+    let puff = SourceUniform {
+        pos_uv: [0.35, 0.50],
+        prev_uv: [0.30, 0.50],
+        delta_uv: [0.05, 0.0],
+        radius_uv: 0.09,
+        strength: 1.0,
+        color_oklab: cyan,
+        mode: 1,
+        dt: FIXED_DT * 4.0,
+        vel_n: dims.vel_n,
+        tracer_n: dims.tracer_n,
+        ..Default::default()
+    };
+    fluid.write_solid_uniform(&queue, FIXED_DT, 0.02, &shapes, None);
+    fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.0, 0.0, puff);
+    let mut enc = device.create_command_encoder(&Default::default());
+    for _ in 0..3 {
+        fluid.encode_step(&mut enc, 0.0, 0.0, true);
+    }
+    queue.submit(std::iter::once(enc.finish()));
+
+    // Clear flow only: velocity/pressure/vorticity reset to 0, tracer & solid remain intact.
+    let mut enc = device.create_command_encoder(&Default::default());
+    fluid.clear_flow(&mut enc);
+    fluid.encode_reduce(&mut enc);
+    queue.submit(std::iter::once(enc.finish()));
+
+    let stats: Vec<SimStats> = readback_vec(&device, &queue, &fluid.buffers.stats, 1);
+    let s_buf: Vec<f32> = readback_vec(
+        &device,
+        &queue,
+        &fluid.buffers.solid_fraction,
+        dims.vel_cells(),
+    );
+    let max_solid = s_buf.iter().copied().fold(0.0_f32, f32::max);
+    assert!(
+        stats[0].max_speed == 0.0 && stats[0].max_pressure == 0.0 && stats[0].max_vort == 0.0,
+        "clear_flow must zero velocity/pressure/vorticity: {:?}",
+        stats[0]
+    );
+    assert!(
+        stats[0].max_smoke > 0.2 && max_solid >= 0.98,
+        "clear_flow must keep tracer & solids: max_smoke={}, max_solid={max_solid}",
+        stats[0].max_smoke
+    );
+
+    // Clear solids only: solid_fraction zeroes out, tracer remains intact.
+    let mut enc = device.create_command_encoder(&Default::default());
+    fluid.clear_solids(&mut enc);
+    fluid.encode_reduce(&mut enc);
+    queue.submit(std::iter::once(enc.finish()));
+
+    let stats2: Vec<SimStats> = readback_vec(&device, &queue, &fluid.buffers.stats, 1);
+    let s_buf2: Vec<f32> = readback_vec(
+        &device,
+        &queue,
+        &fluid.buffers.solid_fraction,
+        dims.vel_cells(),
+    );
+    let max_solid2 = s_buf2.iter().copied().fold(0.0_f32, f32::max);
+    assert!(
+        max_solid2 == 0.0 && stats2[0].max_smoke > 0.2,
+        "clear_solids must zero solid_fraction while keeping tracer: max_solid={max_solid2}, max_smoke={}",
+        stats2[0].max_smoke
+    );
+}

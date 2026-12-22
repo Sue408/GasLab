@@ -119,7 +119,6 @@ impl ToneMapKind {
 #[derive(Debug, Clone)]
 pub struct SimConfig {
     pub paused: bool,
-    pub sim_speed: f32,
     pub vel_grid: u32,
     pub tracer_grid: u32,
     pub pressure_solver: PressureSolverKind,
@@ -136,7 +135,6 @@ impl Default for SimConfig {
     fn default() -> Self {
         Self {
             paused: false,
-            sim_speed: 1.0,
             vel_grid: 512,
             tracer_grid: 1024,
             pressure_solver: PressureSolverKind::Multigrid,
@@ -147,16 +145,6 @@ impl Default for SimConfig {
             refraction_pct: 45.0,
             bloom: 0.20,
             tone_map: ToneMapKind::Agx,
-        }
-    }
-}
-
-impl SimConfig {
-    pub fn effective_sim_hz(&self) -> u32 {
-        if self.paused {
-            0
-        } else {
-            ((1.0 / FIXED_DT) * self.sim_speed).round() as u32
         }
     }
 }

@@ -62,7 +62,7 @@ pub struct SourceUniform {
     pub radius_uv: f32,
     pub strength: f32,
     pub color_oklab: [f32; 3],
-    pub mode: u32, // 0=none, 1=tracer_add, 2=tracer_erase, 3=stir, 4=heat, 5=cool
+    pub mode: u32, // 0=none, 1=tracer_add, 2=tracer_erase, 3=stir, 4=heat, 5=cool, 6=vel_damp
     pub dt: f32,
     pub vel_n: u32,
     pub tracer_n: u32,
@@ -211,6 +211,18 @@ impl FluidBuffers {
         self.tracer.clear(encoder);
         encoder.clear_buffer(&self.tracer_hat, 0, None);
         encoder.clear_buffer(&self.tracer_back, 0, None);
+    }
+
+    pub fn clear_flow(&self, encoder: &mut wgpu::CommandEncoder) {
+        self.u.clear(encoder);
+        self.v.clear(encoder);
+        encoder.clear_buffer(&self.p, 0, None);
+        encoder.clear_buffer(&self.div, 0, None);
+        encoder.clear_buffer(&self.omega, 0, None);
+    }
+
+    pub fn clear_solids(&self, encoder: &mut wgpu::CommandEncoder) {
+        encoder.clear_buffer(&self.solid_fraction, 0, None);
     }
 }
 
