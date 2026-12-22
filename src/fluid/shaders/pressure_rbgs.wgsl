@@ -9,8 +9,17 @@ struct SimParams {
     temp_max: f32,
     vel_blocks: u32,
     tracer_blocks: u32,
-    bc_packed: u32,
-    inflow_speed: f32,
+    _pad0: u32,
+    _pad1: u32,
+};
+
+struct BoundaryUniform {
+    flags: u32,
+    hover_meta: u32,
+    selected_meta: u32,
+    _pad: u32,
+    overlay_ranges: vec4<f32>,
+    bins: array<vec4<f32>, 64>,
 };
 
 const FULL_SOLID: f32 = 0.98;
@@ -19,6 +28,12 @@ const FULL_SOLID: f32 = 0.98;
 @group(0) @binding(1) var<storage, read_write> p_field: array<f32>;
 @group(0) @binding(2) var<storage, read> div_field: array<f32>;
 @group(0) @binding(3) var<storage, read> solid_fraction: array<f32>;
+@group(0) @binding(4) var<uniform> bc: BoundaryUniform;
+
+fn is_outflow(edge: u32, cell_idx: u32, n: u32) -> bool {
+    let k = min((cell_idx * 64u) / n, 63u);
+    return bc.bins[k][edge] < 0.0;
+}
 
 fn is_solid(i: u32, j: u32) -> bool {
     return solid_fraction[j * params.vel_n + i] >= FULL_SOLID;
@@ -59,17 +74,17 @@ fn rbgs_step(gid: vec3<u32>, color: u32) {
         sum_p += p_field[(j + 1u) * n + i];
         count += 1.0;
     }
-    // Open Outflow boundaries enforce face-centered Dirichlet p = 0 (ghost p = -p_cell -> diag += 2).
-    if i == 0u && (params.bc_packed & 3u) == 2u {
+    // Open Outflow segments enforce face-centered Dirichlet p = 0 (ghost p = -p_cell -> diag += 2).
+    if i == 0u && is_outflow(0u, j, n) {
         count += 2.0;
     }
-    if i + 1u == n && ((params.bc_packed >> 2u) & 3u) == 2u {
+    if i + 1u == n && is_outflow(1u, j, n) {
         count += 2.0;
     }
-    if j == 0u && ((params.bc_packed >> 4u) & 3u) == 2u {
+    if j == 0u && is_outflow(2u, i, n) {
         count += 2.0;
     }
-    if j + 1u == n && ((params.bc_packed >> 6u) & 3u) == 2u {
+    if j + 1u == n && is_outflow(3u, i, n) {
         count += 2.0;
     }
 

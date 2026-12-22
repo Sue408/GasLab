@@ -1,7 +1,88 @@
-use crate::fluid::fields::FluidBuffers;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+
+use crate::fluid::fields::{FluidBuffers, SimStats};
 use crate::fluid::pipelines::{
     buf_entry, make_bg, make_bgl, make_compute, make_pl, make_wgsl, storage_entry, uniform_entry,
 };
+
+enum ReadbackState {
+    Idle,
+    Copied,
+    Mapping(Arc<AtomicBool>),
+}
+
+pub struct StatsReadback {
+    staging: wgpu::Buffer,
+    state: ReadbackState,
+    pub cached: SimStats,
+}
+
+impl StatsReadback {
+    pub fn new(device: &wgpu::Device) -> Self {
+        let staging = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("stats-staging"),
+            size: std::mem::size_of::<SimStats>() as u64,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        Self {
+            staging,
+            state: ReadbackState::Idle,
+            cached: SimStats::default(),
+        }
+    }
+
+    pub fn schedule_copy(&mut self, encoder: &mut wgpu::CommandEncoder, stats_buf: &wgpu::Buffer) {
+        if matches!(self.state, ReadbackState::Idle) {
+            encoder.copy_buffer_to_buffer(
+                stats_buf,
+                0,
+                &self.staging,
+                0,
+                std::mem::size_of::<SimStats>() as u64,
+            );
+            self.state = ReadbackState::Copied;
+        }
+    }
+
+    pub fn begin_map(&mut self) {
+        if matches!(self.state, ReadbackState::Copied) {
+            let ready = Arc::new(AtomicBool::new(false));
+            let flag = ready.clone();
+            self.staging
+                .slice(..)
+                .map_async(wgpu::MapMode::Read, move |res| {
+                    if res.is_ok() {
+                        flag.store(true, Ordering::Release);
+                    }
+                });
+            self.state = ReadbackState::Mapping(ready);
+        }
+    }
+
+    pub fn poll(&mut self, device: &wgpu::Device) {
+        let _ = device.poll(wgpu::PollType::Poll);
+        let done = match &self.state {
+            ReadbackState::Mapping(flag) => flag.load(Ordering::Acquire),
+            _ => false,
+        };
+        if done {
+            {
+                let view = self
+                    .staging
+                    .slice(..)
+                    .get_mapped_range()
+                    .expect("failed to map stats staging range");
+                self.cached = *bytemuck::from_bytes::<SimStats>(&view);
+            }
+            self.staging.unmap();
+            self.state = ReadbackState::Idle;
+        }
+    }
+}
 
 pub struct DiagnosticsPipelines {
     pub reduce_vel: wgpu::ComputePipeline,

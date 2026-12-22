@@ -9,9 +9,18 @@ struct PanelUniform {
     accent_rgb: vec3<f32>,
     flags: u32,              // bit0=LMB, bit1=RMB, bit2=is_main, bits3..4=tone_map, bit5=boundary_tool
     bloom: f32,              // 0..1 HDR bloom intensity
-    bc_packed: u32,          // 2-bit per edge: L(0..1), R(2..3), T(4..5), B(6..7); 0=Wall,1=In,2=Out
     _pad0: u32,
     _pad1: u32,
+    _pad2: u32,
+};
+
+struct BoundaryUniform {
+    flags: u32,
+    hover_meta: u32,
+    selected_meta: u32,
+    _pad: u32,
+    overlay_ranges: vec4<f32>,
+    bins: array<vec4<f32>, 64>,
 };
 
 struct SimStats {
@@ -54,6 +63,7 @@ struct SolidUniform {
 @group(1) @binding(6) var<storage, read> stats: SimStats;
 @group(1) @binding(7) var<storage, read> solid_fraction: array<f32>;
 @group(1) @binding(8) var<uniform> solid_cfg: SolidUniform;
+@group(1) @binding(9) var<uniform> bc: BoundaryUniform;
 
 @group(2) @binding(0) var bloom_tex: texture_2d<f32>;
 @group(2) @binding(1) var bloom_sampler: sampler;
@@ -88,13 +98,7 @@ fn linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
 fn agx_default_contrast_approx(x: vec3<f32>) -> vec3<f32> {
     let x2 = x * x;
     let x4 = x2 * x2;
-    return 15.5 * x4 * x2
-        - 40.14 * x4 * x
-        + 31.96 * x4
-        - 6.868 * x2 * x
-        + 0.4298 * x2
-        + 0.1191 * x
-        - 0.00232;
+    return 15.5 * x4 * x2 - 40.14 * x4 * x + 31.96 * x4 - 6.868 * x2 * x + 0.4298 * x2 + 0.1191 * x - 0.00232;
 }
 
 // Returns sRGB-encoded AgX display color directly (no extra gamma pass).
@@ -109,25 +113,14 @@ fn tonemap_agx_srgb(col: vec3<f32>) -> vec3<f32> {
         vec3<f32>(-0.0980208811401368, 1.15190312990417, -0.0980434501171241),
         vec3<f32>(-0.0990297440797205, -0.0989611768448433, 1.15107367264116),
     );
-    let min_ev = -12.47393;
-    let max_ev = 4.026069;
-
     var v = agx_mat * max(col, vec3<f32>(1e-6));
-    v = clamp(log2(v), vec3<f32>(min_ev), vec3<f32>(max_ev));
-    v = (v - min_ev) / (max_ev - min_ev);
-    v = agx_default_contrast_approx(v);
-    v = agx_mat_inv * v;
-    return clamp(v, vec3<f32>(0.0), vec3<f32>(1.0));
+    v = (clamp(log2(v), vec3<f32>(-12.47393), vec3<f32>(4.026069)) + 12.47393) / 16.5;
+    return clamp(agx_mat_inv * agx_default_contrast_approx(v), vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
 fn tonemap_filmic_linear(x: vec3<f32>) -> vec3<f32> {
     let v = max(x, vec3<f32>(0.0));
-    let a = 2.51;
-    let b = 0.03;
-    let c = 2.43;
-    let d = 0.59;
-    let e = 0.14;
-    return clamp((v * (a * v + b)) / (v * (c * v + d) + e), vec3<f32>(0.0), vec3<f32>(1.0));
+    return clamp((v * (2.51 * v + 0.03)) / (v * (2.43 * v + 0.59) + 0.14), vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
 fn apply_tonemap_to_srgb(hdr: vec3<f32>, mode: u32) -> vec3<f32> {
@@ -388,38 +381,21 @@ fn eval_velocity(uv: vec2<f32>) -> vec3<f32> {
     return mix(low, vec3<f32>(0.98, 0.88, 0.30), smoothstep(0.48, 1.0, speed));
 }
 
+fn diverging_map(val: f32, norm: f32, mid: vec3<f32>, neg_c: vec3<f32>, pos_c: vec3<f32>) -> vec3<f32> {
+    let v = clamp(val / norm, -1.0, 1.0);
+    return select(mix(mid, pos_c, v), mix(mid, neg_c, -v), v < 0.0);
+}
+
 fn eval_pressure(uv: vec2<f32>) -> vec3<f32> {
-    // p_field is already shifted to zero-mean by subtract_mean_p on the GPU.
-    let p = sample_cell_p(uv);
-    let norm = max(stats.max_pressure, 0.05);
-    let v = clamp(p / norm, -1.0, 1.0);
-    let mid = vec3<f32>(0.04, 0.06, 0.09);
-    if v < 0.0 {
-        return mix(mid, vec3<f32>(0.24, 0.64, 0.96), -v);
-    }
-    return mix(mid, vec3<f32>(0.96, 0.32, 0.42), v);
+    return diverging_map(sample_cell_p(uv), max(stats.max_pressure, 0.05), vec3<f32>(0.04, 0.06, 0.09), vec3<f32>(0.24, 0.64, 0.96), vec3<f32>(0.96, 0.32, 0.42));
 }
 
 fn eval_vorticity(uv: vec2<f32>) -> vec3<f32> {
-    let w = sample_cell_omega(uv);
-    let norm = max(stats.max_vort, 1.0);
-    let v = clamp(w / norm, -1.0, 1.0);
-    let mid = vec3<f32>(0.04, 0.05, 0.08);
-    if v < 0.0 {
-        return mix(mid, vec3<f32>(0.64, 0.36, 0.94), -v);
-    }
-    return mix(mid, vec3<f32>(0.96, 0.78, 0.28), v);
+    return diverging_map(sample_cell_omega(uv), max(stats.max_vort, 1.0), vec3<f32>(0.04, 0.05, 0.08), vec3<f32>(0.64, 0.36, 0.94), vec3<f32>(0.96, 0.78, 0.28));
 }
 
 fn eval_temperature(uv: vec2<f32>) -> vec3<f32> {
-    let t = sample_cell_temp(uv);
-    let norm = max(max(abs(stats.min_temp), abs(stats.max_temp)), 0.5);
-    let v = clamp(t / norm, -1.0, 1.0);
-    let mid = vec3<f32>(0.04, 0.06, 0.09);
-    if v < 0.0 {
-        return mix(mid, vec3<f32>(0.34, 0.78, 0.98), -v);
-    }
-    return mix(mid, vec3<f32>(0.98, 0.42, 0.48), v);
+    return diverging_map(sample_cell_temp(uv), max(max(abs(stats.min_temp), abs(stats.max_temp)), 0.5), vec3<f32>(0.04, 0.06, 0.09), vec3<f32>(0.34, 0.78, 0.98), vec3<f32>(0.98, 0.42, 0.48));
 }
 
 @fragment
@@ -450,7 +426,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let px_uv = 1.25 / max(size_px.x, 1.0);
     color = overlay_solids(color, uv, px_uv, is_main);
 
-    let hide_brush = (panel.flags & 32u) != 0u;
+    let bc_tool = (panel.flags & 32u) != 0u;
+    let hide_brush = bc_tool || (panel.flags & 64u) != 0u;
     if is_main && !hide_brush && solid_cfg.preview.kind_flags.x == 0u && panel.pointer_uv.x >= 0.0 && panel.pointer_uv.y >= 0.0 {
         let dist = length(uv - panel.pointer_uv);
         let r = max(panel.brush_radius_uv, 0.012);
@@ -463,7 +440,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     if is_main {
         let v_dist = length((uv - vec2<f32>(0.5)) * vec2<f32>(1.2, 1.2));
         color *= 1.0 - smoothstep(0.52, 1.08, v_dist) * 0.22;
-        color = overlay_boundary_edges(color, uv, hide_brush);
+        color = overlay_boundary_edges(color, uv, bc_tool);
     }
 
     let border = 1.0 - smoothstep(0.0, 1.25, abs(sdf + 0.75));
@@ -472,18 +449,38 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     return vec4<f32>(color, alpha);
 }
 
-fn edge_tint(col: vec3<f32>, dist: f32, coord: f32, bc: u32, strip: f32, bc_tool: bool) -> vec3<f32> {
-    if bc == 0u { return col; }
+fn edge_strip_col(col: vec3<f32>, edge: u32, dist: f32, t: f32, strip: f32, bc_tool: bool) -> vec3<f32> {
+    var out = col;
+    let k = min(u32(floor(clamp(t, 0.0, 0.999999) * 64.0)), 63u);
+    let val = bc.bins[k][edge];
     let in_col = vec3<f32>(0.384, 0.918, 0.827);
     let out_col = vec3<f32>(0.965, 0.741, 0.310);
-    let mask = (1.0 - smoothstep(0.0, strip, dist)) * select(step(0.42, fract(coord * 22.0)), 1.0, bc == 1u);
-    return mix(col, select(out_col, in_col, bc == 1u), mask * select(0.65, 0.88, bc_tool));
+    if val != 0.0 {
+        let is_in = val > 0.0;
+        let dash = select(step(0.42, fract(t * 22.0)), 1.0, is_in);
+        let m = (1.0 - smoothstep(0.0, strip, dist)) * dash;
+        let dim = select(1.0, select(0.45, 1.0, (bc.flags & 1u) != 0u), is_in);
+        out = mix(out, select(out_col, in_col, is_in), m * dim * select(0.68, 0.90, bc_tool));
+    }
+    if bc_tool {
+        if (bc.selected_meta & 15u) == edge && t >= bc.overlay_ranges.z && t <= bc.overlay_ranges.w {
+            let sel_m = 1.0 - smoothstep(strip * 0.85, strip * 1.35, dist);
+            out = mix(out, vec3<f32>(0.96, 0.98, 1.0), sel_m * 0.45);
+        }
+        if (bc.hover_meta & 15u) == edge && t >= bc.overlay_ranges.x && t <= bc.overlay_ranges.y {
+            let h_kind = (bc.hover_meta >> 4u) & 3u;
+            let h_col = select(vec3<f32>(0.85, 0.90, 0.95), select(out_col, in_col, h_kind == 1u), h_kind != 0u);
+            let h_m = 1.0 - smoothstep(0.0, strip * 1.45, dist);
+            out = mix(out, h_col, h_m * 0.55);
+        }
+    }
+    return out;
 }
 
 fn overlay_boundary_edges(base: vec3<f32>, uv: vec2<f32>, bc_tool: bool) -> vec3<f32> {
     let s = select(0.012, 0.018, bc_tool);
-    var c = edge_tint(base, uv.x, uv.y, panel.bc_packed & 3u, s, bc_tool);
-    c = edge_tint(c, 1.0 - uv.x, uv.y, (panel.bc_packed >> 2u) & 3u, s, bc_tool);
-    c = edge_tint(c, uv.y, uv.x, (panel.bc_packed >> 4u) & 3u, s, bc_tool);
-    return edge_tint(c, 1.0 - uv.y, uv.x, (panel.bc_packed >> 6u) & 3u, s, bc_tool);
+    var c = edge_strip_col(base, 0u, uv.x, uv.y, s, bc_tool);
+    c = edge_strip_col(c, 1u, 1.0 - uv.x, uv.y, s, bc_tool);
+    c = edge_strip_col(c, 2u, uv.y, uv.x, s, bc_tool);
+    return edge_strip_col(c, 3u, 1.0 - uv.y, uv.x, s, bc_tool);
 }

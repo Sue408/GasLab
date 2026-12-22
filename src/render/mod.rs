@@ -22,6 +22,7 @@ impl Renderer {
         target_format: wgpu::TextureFormat,
         buffers: &FluidBuffers,
         solid_uniform_buf: &wgpu::Buffer,
+        boundary_uniform_buf: &wgpu::Buffer,
     ) -> Self {
         let bloom = BloomPipeline::new(device);
         let panels = PanelRenderer::new(
@@ -30,6 +31,7 @@ impl Renderer {
             &bloom.display_bgl,
             buffers,
             solid_uniform_buf,
+            boundary_uniform_buf,
         );
         let egui = EguiRenderer::new(device, target_format, RendererOptions::default());
         Self {
@@ -44,9 +46,10 @@ impl Renderer {
         device: &wgpu::Device,
         buffers: &FluidBuffers,
         solid_uniform_buf: &wgpu::Buffer,
+        boundary_uniform_buf: &wgpu::Buffer,
     ) {
         self.panels
-            .rebind_fields(device, buffers, solid_uniform_buf);
+            .rebind_fields(device, buffers, solid_uniform_buf, boundary_uniform_buf);
     }
 
     #[allow(clippy::too_many_arguments)]

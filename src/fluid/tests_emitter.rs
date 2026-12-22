@@ -1,0 +1,183 @@
+use super::emitter::{EmitterGpu, EmitterKind};
+use super::tests::{create_headless_device, readback_vec};
+use super::*;
+use crate::config::{FIXED_DT, PressureSolverKind};
+use crate::fluid::fields::{GridDims, SourceUniform, srgb_to_oklab};
+
+#[test]
+fn persistent_nozzle_emits_oklab_smoke_without_mouse_input() {
+    let (device, queue) = create_headless_device();
+    let dims = GridDims::new(64, 128);
+    let mut fluid = GpuFluid::new(&device, dims);
+    fluid.pressure_solver = PressureSolverKind::Multigrid;
+
+    let cyan = srgb_to_oklab([98.0 / 255.0, 234.0 / 255.0, 211.0 / 255.0]);
+    let nozzle = EmitterGpu::new(
+        EmitterKind::Nozzle,
+        [0.5, 0.5],
+        [0.0, 0.0],
+        0.04,
+        0.75,
+        cyan,
+    );
+    fluid.write_emitter_uniform(&queue, FIXED_DT, &[nozzle]);
+    fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.0, 0.0, SourceUniform::default());
+
+    let mut enc = device.create_command_encoder(&Default::default());
+    for _ in 0..20 {
+        fluid.encode_step(&mut enc, 0.0, 0.0, false);
+    }
+    queue.submit(std::iter::once(enc.finish()));
+
+    let tracer: Vec<[f32; 4]> = readback_vec(
+        &device,
+        &queue,
+        fluid.buffers.tracer.read(),
+        dims.tracer_cells(),
+    );
+    let u: Vec<f32> = readback_vec(&device, &queue, fluid.buffers.u.read(), dims.u_faces());
+    let v: Vec<f32> = readback_vec(&device, &queue, fluid.buffers.v.read(), dims.v_faces());
+
+    let tn = dims.tracer_n as usize;
+    let center = tracer[(tn / 2) * tn + (tn / 2)];
+    let max_smoke = tracer.iter().map(|c| c[3]).fold(0.0_f32, f32::max);
+    assert!(
+        center[3] > 0.4 && max_smoke <= 1.5001,
+        "passive nozzle should steadily emit bounded smoke: center={:?}, max={}",
+        center,
+        max_smoke
+    );
+    let l_est = center[0] / center[3];
+    assert!(
+        (l_est - cyan[0]).abs() < 0.05,
+        "emitted OKLab lightness mismatch: got {l_est}, expected {}",
+        cyan[0]
+    );
+
+    let max_vel = u
+        .iter()
+        .chain(v.iter())
+        .map(|x| x.abs())
+        .fold(0.0_f32, f32::max);
+    assert!(
+        max_vel < 1e-4,
+        "passive omnidirectional nozzle must not disturb still velocity: max_vel={max_vel}"
+    );
+}
+
+#[test]
+fn persistent_fan_drives_divergence_free_jet_in_closed_box() {
+    let (device, queue) = create_headless_device();
+    let dims = GridDims::new(64, 64);
+    let mut fluid = GpuFluid::new(&device, dims);
+    fluid.pressure_solver = PressureSolverKind::Multigrid;
+
+    let fan = EmitterGpu::new(
+        EmitterKind::Fan,
+        [0.35, 0.50],
+        [1.0, 0.0],
+        0.045,
+        0.85,
+        [0.0; 3],
+    );
+    fluid.write_emitter_uniform(&queue, FIXED_DT, &[fan]);
+    fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.0, 0.0, SourceUniform::default());
+
+    let mut enc = device.create_command_encoder(&Default::default());
+    for _ in 0..30 {
+        fluid.encode_step(&mut enc, 0.0, 0.0, false);
+    }
+    queue.submit(std::iter::once(enc.finish()));
+
+    let u: Vec<f32> = readback_vec(&device, &queue, fluid.buffers.u.read(), dims.u_faces());
+    let v: Vec<f32> = readback_vec(&device, &queue, fluid.buffers.v.read(), dims.v_faces());
+    let n = dims.vel_n as usize;
+    let dx = dims.dx();
+
+    let u_jet = u[(n / 2) * (n + 1) + (n * 45 / 100)];
+    assert!(
+        u_jet > 0.25,
+        "fan should drive a strong forward jet downstream: u_jet={u_jet}"
+    );
+
+    let mut max_div = 0.0_f32;
+    for j in 0..n {
+        for i in 0..n {
+            let d = ((u[j * (n + 1) + i + 1] - u[j * (n + 1) + i])
+                + (v[(j + 1) * n + i] - v[j * n + i]))
+                / dx;
+            assert!(d.is_finite(), "non-finite divergence at ({i}, {j})");
+            max_div = max_div.max(d.abs());
+        }
+    }
+    assert!(
+        max_div < 0.02,
+        "fan jet in closed box must remain divergence-free: max_div={max_div}"
+    );
+}
+
+#[test]
+fn persistent_thermal_emitters_drive_buoyant_plumes() {
+    let (device, queue) = create_headless_device();
+    let dims = GridDims::new(64, 64);
+    let mut fluid = GpuFluid::new(&device, dims);
+    fluid.pressure_solver = PressureSolverKind::Multigrid;
+
+    let heater = EmitterGpu::new(
+        EmitterKind::Heat,
+        [0.30, 0.65],
+        [0.0, 0.0],
+        0.045,
+        0.80,
+        [0.0; 3],
+    );
+    let cooler = EmitterGpu::new(
+        EmitterKind::Cool,
+        [0.70, 0.35],
+        [0.0, 0.0],
+        0.045,
+        0.80,
+        [0.0; 3],
+    );
+    fluid.write_emitter_uniform(&queue, FIXED_DT, &[heater, cooler]);
+    fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.85, 0.05, SourceUniform::default());
+
+    let mut enc = device.create_command_encoder(&Default::default());
+    for _ in 0..25 {
+        fluid.encode_step(&mut enc, 0.0, 0.85, false);
+    }
+    queue.submit(std::iter::once(enc.finish()));
+
+    let temp: Vec<f32> = readback_vec(
+        &device,
+        &queue,
+        fluid.buffers.temperature.read(),
+        dims.vel_cells(),
+    );
+    let v: Vec<f32> = readback_vec(&device, &queue, fluid.buffers.v.read(), dims.v_faces());
+    let n = dims.vel_n as usize;
+
+    let hot_i = (0.30 * n as f32) as usize;
+    let hot_j = (0.65 * n as f32) as usize;
+    let cold_i = (0.70 * n as f32) as usize;
+    let cold_j = (0.35 * n as f32) as usize;
+
+    let t_hot = temp[hot_j * n + hot_i];
+    let t_cold = temp[cold_j * n + cold_i];
+    let v_hot = v[hot_j * n + hot_i];
+    let v_cold = v[cold_j * n + cold_i];
+
+    assert!(t_hot > 0.5, "heater must raise temperature: t_hot={t_hot}");
+    assert!(
+        t_cold < -0.5,
+        "cooler must lower temperature: t_cold={t_cold}"
+    );
+    assert!(
+        v_hot < -0.05,
+        "heated gas must rise (negative v in UV y-down): v_hot={v_hot}"
+    );
+    assert!(
+        v_cold > 0.05,
+        "cooled gas must sink (positive v in UV y-down): v_cold={v_cold}"
+    );
+}

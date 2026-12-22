@@ -1,5 +1,6 @@
 pub mod boundary;
 mod diagnostics;
+pub mod emitter;
 pub mod fields;
 pub mod multigrid;
 mod pipelines;
@@ -9,6 +10,8 @@ mod tests;
 #[cfg(test)]
 mod tests_bc;
 #[cfg(test)]
+mod tests_emitter;
+#[cfg(test)]
 mod tests_extra;
 #[cfg(test)]
 mod tests_mg;
@@ -16,15 +19,11 @@ mod tests_mg;
 mod tests_solid;
 mod thermal;
 
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-};
-
 use crate::config::PressureSolverKind;
 use crate::gpu::profiler::StepTsWriter;
-use boundary::BoundaryConfig;
-use diagnostics::DiagnosticsPipelines;
+use boundary::{BoundaryConfig, BoundaryEdge, BoundaryKind, BoundaryUniform};
+use diagnostics::{DiagnosticsPipelines, StatsReadback};
+use emitter::{EmitterGpu, EmitterPipelines, EmitterUniform};
 use fields::{FluidBuffers, GridDims, SimParamsUniform, SimStats, SourceUniform, TEMP_MAX};
 use multigrid::MultigridSolver;
 use pipelines::FluidPipelines;
@@ -33,12 +32,6 @@ use thermal::ThermalPipelines;
 
 pub const DEFAULT_RBGS_ITERS: u32 = 64;
 
-enum ReadbackState {
-    Idle,
-    Copied,
-    Mapping(Arc<AtomicBool>),
-}
-
 pub struct GpuFluid {
     pub buffers: FluidBuffers,
     pipelines: FluidPipelines,
@@ -46,51 +39,50 @@ pub struct GpuFluid {
     diagnostics: DiagnosticsPipelines,
     thermal: ThermalPipelines,
     solid: SolidPipelines,
+    emitters: EmitterPipelines,
     params_buf: wgpu::Buffer,
     source_buf: wgpu::Buffer,
     pub solid_uniform_buf: wgpu::Buffer,
-    stats_staging: wgpu::Buffer,
-    readback_state: ReadbackState,
-    cached_stats: SimStats,
+    pub boundary_uniform_buf: wgpu::Buffer,
+    emitter_uniform_buf: wgpu::Buffer,
+    emitter_count: u32,
+    readback: StatsReadback,
     pub pressure_solver: PressureSolverKind,
     pub rbgs_iters: u32,
     pub boundary: BoundaryConfig,
 }
 
+fn make_uniform_buf<T>(device: &wgpu::Device, label: &str) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some(label),
+        size: std::mem::size_of::<T>() as u64,
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
+}
+
 impl GpuFluid {
     pub fn new(device: &wgpu::Device, dims: GridDims) -> Self {
         let buffers = FluidBuffers::new(device, dims);
+        let params_buf = make_uniform_buf::<SimParamsUniform>(device, "sim-params-uniform");
+        let source_buf = make_uniform_buf::<SourceUniform>(device, "source-uniform");
+        let solid_uniform_buf = make_uniform_buf::<SolidUniform>(device, "solid-uniform");
+        let boundary_uniform_buf = make_uniform_buf::<BoundaryUniform>(device, "boundary-uniform");
+        let emitter_uniform_buf = make_uniform_buf::<EmitterUniform>(device, "emitter-uniform");
+        let readback = StatsReadback::new(device);
 
-        let params_buf = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("sim-params-uniform"),
-            size: std::mem::size_of::<SimParamsUniform>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let source_buf = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("source-uniform"),
-            size: std::mem::size_of::<SourceUniform>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let solid_uniform_buf = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("solid-uniform"),
-            size: std::mem::size_of::<SolidUniform>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let stats_staging = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("stats-staging"),
-            size: std::mem::size_of::<SimStats>() as u64,
-            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-
-        let pipelines = FluidPipelines::new(device, &buffers, &params_buf, &source_buf);
-        let multigrid = MultigridSolver::new(device, &buffers, &params_buf);
+        let pipelines = FluidPipelines::new(
+            device,
+            &buffers,
+            &params_buf,
+            &source_buf,
+            &boundary_uniform_buf,
+        );
+        let multigrid = MultigridSolver::new(device, &buffers, &params_buf, &boundary_uniform_buf);
         let diagnostics = DiagnosticsPipelines::new(device, &buffers, &params_buf);
-        let thermal = ThermalPipelines::new(device, &buffers, &params_buf);
+        let thermal = ThermalPipelines::new(device, &buffers, &params_buf, &boundary_uniform_buf);
         let solid = SolidPipelines::new(device, &buffers, &solid_uniform_buf);
+        let emitters = EmitterPipelines::new(device, &buffers, &emitter_uniform_buf);
 
         Self {
             buffers,
@@ -99,12 +91,14 @@ impl GpuFluid {
             diagnostics,
             thermal,
             solid,
+            emitters,
             params_buf,
             source_buf,
             solid_uniform_buf,
-            stats_staging,
-            readback_state: ReadbackState::Idle,
-            cached_stats: SimStats::default(),
+            boundary_uniform_buf,
+            emitter_uniform_buf,
+            emitter_count: 0,
+            readback,
             pressure_solver: PressureSolverKind::Multigrid,
             rbgs_iters: DEFAULT_RBGS_ITERS,
             boundary: BoundaryConfig::closed(),
@@ -132,7 +126,7 @@ impl GpuFluid {
     }
 
     pub fn cached_stats(&self) -> SimStats {
-        self.cached_stats
+        self.readback.cached
     }
 
     pub fn clear_tracer(&self, encoder: &mut wgpu::CommandEncoder) {
@@ -149,7 +143,7 @@ impl GpuFluid {
 
     pub fn reset(&mut self, encoder: &mut wgpu::CommandEncoder) {
         self.buffers.clear_all(encoder);
-        self.cached_stats = SimStats::default();
+        self.readback.cached = SimStats::default();
     }
 
     pub fn write_solid_uniform(
@@ -166,6 +160,22 @@ impl GpuFluid {
         queue.write_buffer(&self.solid_uniform_buf, 0, bytemuck::bytes_of(&u));
     }
 
+    pub fn write_boundary_uniform(
+        &self,
+        queue: &wgpu::Queue,
+        hover: Option<(BoundaryEdge, u8, u8, BoundaryKind)>,
+    ) {
+        let u = self.boundary.to_uniform(hover);
+        queue.write_buffer(&self.boundary_uniform_buf, 0, bytemuck::bytes_of(&u));
+    }
+
+    pub fn write_emitter_uniform(&mut self, queue: &wgpu::Queue, dt: f32, emitters: &[EmitterGpu]) {
+        let dims = self.buffers.dims;
+        let u = EmitterUniform::from_emitters(dims.vel_n, dims.tracer_n, dt, emitters);
+        self.emitter_count = u.count;
+        queue.write_buffer(&self.emitter_uniform_buf, 0, bytemuck::bytes_of(&u));
+    }
+
     pub fn write_step_uniforms(
         &mut self,
         queue: &wgpu::Queue,
@@ -176,7 +186,6 @@ impl GpuFluid {
         source: SourceUniform,
     ) {
         let dims = self.buffers.dims;
-        let bc_packed = self.boundary.pack();
         let params = SimParamsUniform {
             vel_n: dims.vel_n,
             tracer_n: dims.tracer_n,
@@ -188,12 +197,12 @@ impl GpuFluid {
             temp_max: TEMP_MAX,
             vel_blocks: self.buffers.vel_blocks,
             tracer_blocks: self.buffers.tracer_blocks,
-            bc_packed,
-            inflow_speed: self.boundary.inflow_speed,
+            _pad0: 0,
+            _pad1: 0,
         };
         queue.write_buffer(&self.params_buf, 0, bytemuck::bytes_of(&params));
         queue.write_buffer(&self.source_buf, 0, bytemuck::bytes_of(&source));
-        self.multigrid.sync_bc(queue, bc_packed);
+        self.write_boundary_uniform(queue, None);
     }
 
     pub fn encode_step(
@@ -237,21 +246,33 @@ impl GpuFluid {
             pass.dispatch_workgroups(wg_vel, wg_vel, 1);
         }
 
-        // 1. Sources (in-place on current read buffers)
-        if has_source {
+        // 1. Sources + persistent emitters (in-place on current read buffers)
+        let has_emitters = self.emitter_count > 0;
+        if has_source || has_emitters {
             let vs = self.vel_swap_index();
             let ts_idx = self.tracer_swap_index();
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("sources-pass"),
                 timestamp_writes: ts_w(1),
             });
-            pass.set_bind_group(0, &self.pipelines.sources_bgs[vs][ts_idx], &[]);
-            pass.set_pipeline(&self.pipelines.apply_vel_sources);
-            pass.dispatch_workgroups(wg_vel_faces, wg_vel_faces, 1);
-            pass.set_pipeline(&self.pipelines.apply_tracer_sources);
-            pass.dispatch_workgroups(wg_tracer, wg_tracer, 1);
-            pass.set_pipeline(&self.pipelines.apply_temp_sources);
-            pass.dispatch_workgroups(wg_vel, wg_vel, 1);
+            if has_source {
+                pass.set_bind_group(0, &self.pipelines.sources_bgs[vs][ts_idx], &[]);
+                pass.set_pipeline(&self.pipelines.apply_vel_sources);
+                pass.dispatch_workgroups(wg_vel_faces, wg_vel_faces, 1);
+                pass.set_pipeline(&self.pipelines.apply_tracer_sources);
+                pass.dispatch_workgroups(wg_tracer, wg_tracer, 1);
+                pass.set_pipeline(&self.pipelines.apply_temp_sources);
+                pass.dispatch_workgroups(wg_vel, wg_vel, 1);
+            }
+            if has_emitters {
+                pass.set_bind_group(0, &self.emitters.bgs[vs][ts_idx], &[]);
+                pass.set_pipeline(&self.emitters.apply_vel);
+                pass.dispatch_workgroups(wg_vel_faces, wg_vel_faces, 1);
+                pass.set_pipeline(&self.emitters.apply_tracer);
+                pass.dispatch_workgroups(wg_tracer, wg_tracer, 1);
+                pass.set_pipeline(&self.emitters.apply_temp);
+                pass.dispatch_workgroups(wg_vel, wg_vel, 1);
+            }
         }
 
         // 2. MAC velocity semi-Lagrangian RK2 self-advection -> swap u, v
@@ -449,50 +470,14 @@ impl GpuFluid {
     }
 
     pub fn schedule_stats_copy(&mut self, encoder: &mut wgpu::CommandEncoder) {
-        if matches!(self.readback_state, ReadbackState::Idle) {
-            encoder.copy_buffer_to_buffer(
-                &self.buffers.stats,
-                0,
-                &self.stats_staging,
-                0,
-                std::mem::size_of::<SimStats>() as u64,
-            );
-            self.readback_state = ReadbackState::Copied;
-        }
+        self.readback.schedule_copy(encoder, &self.buffers.stats);
     }
 
     pub fn begin_stats_map(&mut self) {
-        if matches!(self.readback_state, ReadbackState::Copied) {
-            let ready = Arc::new(AtomicBool::new(false));
-            let flag = ready.clone();
-            self.stats_staging
-                .slice(..)
-                .map_async(wgpu::MapMode::Read, move |res| {
-                    if res.is_ok() {
-                        flag.store(true, Ordering::Release);
-                    }
-                });
-            self.readback_state = ReadbackState::Mapping(ready);
-        }
+        self.readback.begin_map();
     }
 
     pub fn poll_stats(&mut self, device: &wgpu::Device) {
-        let _ = device.poll(wgpu::PollType::Poll);
-        let done = match &self.readback_state {
-            ReadbackState::Mapping(flag) => flag.load(Ordering::Acquire),
-            _ => false,
-        };
-        if done {
-            {
-                let view = self
-                    .stats_staging
-                    .slice(..)
-                    .get_mapped_range()
-                    .expect("failed to map stats staging range");
-                self.cached_stats = *bytemuck::from_bytes::<SimStats>(&view);
-            }
-            self.stats_staging.unmap();
-            self.readback_state = ReadbackState::Idle;
-        }
+        self.readback.poll(device);
     }
 }

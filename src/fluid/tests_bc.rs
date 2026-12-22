@@ -189,3 +189,123 @@ fn outflow_boundary_flushes_tracer_cleanly_without_edge_sticking() {
         "tracer failed to exit outflow boundary cleanly: init={init_mass}, after={after_mass}"
     );
 }
+
+#[test]
+fn partial_wall_nozzle_and_vent_conserve_flux_and_stay_divergence_free() {
+    use super::boundary::{BoundaryEdge, BoundaryKind};
+
+    let (device, queue) = create_headless_device();
+    let dims = GridDims::new(64, 64);
+    let mut fluid = GpuFluid::new(&device, dims);
+
+    // Narrow 25% Inflow nozzle on Left middle + narrow 25% Outflow vent on Top right
+    fluid
+        .boundary
+        .paint_span(BoundaryEdge::Left, 24, 40, BoundaryKind::Inflow, 1.2);
+    fluid
+        .boundary
+        .paint_span(BoundaryEdge::Top, 40, 56, BoundaryKind::Outflow, 0.0);
+
+    let idle = SourceUniform {
+        vel_n: dims.vel_n,
+        tracer_n: dims.tracer_n,
+        ..Default::default()
+    };
+    fluid.write_solid_uniform(&queue, FIXED_DT, 0.02, &[], None);
+    fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.0, 0.0, idle);
+
+    let mut enc = device.create_command_encoder(&Default::default());
+    for _ in 0..16 {
+        fluid.encode_step(&mut enc, 0.0, 0.0, false);
+    }
+    queue.submit(std::iter::once(enc.finish()));
+
+    let u: Vec<f32> = readback_vec(&device, &queue, fluid.buffers.u.read(), dims.u_faces());
+    let v: Vec<f32> = readback_vec(&device, &queue, fluid.buffers.v.read(), dims.v_faces());
+    let n = dims.vel_n as usize;
+    let dx = dims.dx();
+
+    let mut max_div = 0.0_f32;
+    for j in 0..n {
+        for i in 0..n {
+            let d = ((u[j * (n + 1) + i + 1] - u[j * (n + 1) + i])
+                + (v[(j + 1) * n + i] - v[j * n + i]))
+                / dx;
+            assert!(d.is_finite(), "non-finite div at ({i}, {j})");
+            max_div = max_div.max(d.abs());
+        }
+    }
+    let flux_in: f64 = (0..n).map(|j| f64::from(u[j * (n + 1)])).sum();
+    // Top outflow exits upward (-y), so outgoing flux is -v(i, 0)
+    let flux_out: f64 = (0..n).map(|i| -f64::from(v[i])).sum();
+    assert!(
+        max_div < 0.06,
+        "partial nozzle + vent divergence too high: max_div={max_div}"
+    );
+    assert!(
+        (flux_in - flux_out).abs() < 0.5 && flux_in > 10.0,
+        "partial nozzle + vent flux mismatch: in={flux_in}, out={flux_out}"
+    );
+}
+
+#[test]
+fn covering_inflow_with_outflow_on_same_edge_stays_stable_without_oscillation() {
+    use super::boundary::{BoundaryEdge, BoundaryKind};
+
+    let (device, queue) = create_headless_device();
+    let dims = GridDims::new(512, 512);
+    let mut fluid = GpuFluid::new(&device, dims);
+    fluid.boundary = BoundaryConfig::wind_tunnel(0.85);
+
+    let idle = SourceUniform {
+        vel_n: dims.vel_n,
+        tracer_n: dims.tracer_n,
+        ..Default::default()
+    };
+    fluid.write_solid_uniform(&queue, FIXED_DT, 0.02, &[], None);
+    fluid.write_step_uniforms(&queue, FIXED_DT, 0.60, 0.0, 0.0, idle);
+
+    // Establish uniform wind tunnel flow first
+    let mut enc = device.create_command_encoder(&Default::default());
+    for _ in 0..10 {
+        fluid.encode_step(&mut enc, 0.60, 0.0, false);
+    }
+    queue.submit(std::iter::once(enc.finish()));
+
+    // Paint Outflow over bottom 80% of Left edge (directly touching top 20% Inflow on same edge!)
+    fluid
+        .boundary
+        .paint_span(BoundaryEdge::Left, 12, 64, BoundaryKind::Outflow, 0.0);
+    fluid.write_step_uniforms(&queue, FIXED_DT, 0.60, 0.0, 0.0, idle);
+
+    let mut pressures = Vec::new();
+    let mut speeds = Vec::new();
+    for _ in 0..80 {
+        let mut enc = device.create_command_encoder(&Default::default());
+        fluid.encode_step(&mut enc, 0.60, 0.0, false);
+        queue.submit(std::iter::once(enc.finish()));
+        let st: Vec<SimStats> = readback_vec(&device, &queue, &fluid.buffers.stats, 1);
+        assert!(st[0].max_pressure.is_finite() && st[0].max_speed.is_finite());
+        pressures.push(st[0].max_pressure);
+        speeds.push(st[0].max_speed);
+    }
+
+    // After initial transient settles (steps 64..80), pressure and speed must NOT flicker/ring
+    let tail_p = &pressures[64..];
+    let tail_s = &speeds[64..];
+    let max_p_jump = tail_p
+        .windows(2)
+        .map(|w| (w[1] - w[0]).abs())
+        .fold(0.0_f32, f32::max);
+    let max_s_jump = tail_s
+        .windows(2)
+        .map(|w| (w[1] - w[0]).abs())
+        .fold(0.0_f32, f32::max);
+    let last_p = *tail_p.last().unwrap();
+    let last_s = *tail_s.last().unwrap();
+
+    assert!(
+        max_p_jump < 0.01 && max_s_jump < 0.02,
+        "Inflow/Outflow junction flickered: last_p={last_p}, max_p_jump={max_p_jump}, last_s={last_s}, max_s_jump={max_s_jump}"
+    );
+}

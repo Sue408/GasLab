@@ -9,16 +9,20 @@ struct SimParams {
     temp_max: f32,
     vel_blocks: u32,
     tracer_blocks: u32,
-    bc_packed: u32,
-    inflow_speed: f32,
+    _pad0: u32,
+    _pad1: u32,
+};
+
+struct BoundaryUniform {
+    flags: u32,
+    hover_meta: u32,
+    selected_meta: u32,
+    _pad: u32,
+    overlay_ranges: vec4<f32>,
+    bins: array<vec4<f32>, 64>,
 };
 
 const FULL_SOLID: f32 = 0.98;
-
-fn bc_left() -> u32 { return params.bc_packed & 3u; }
-fn bc_right() -> u32 { return (params.bc_packed >> 2u) & 3u; }
-fn bc_top() -> u32 { return (params.bc_packed >> 4u) & 3u; }
-fn bc_bottom() -> u32 { return (params.bc_packed >> 6u) & 3u; }
 
 @group(0) @binding(0) var<uniform> params: SimParams;
 @group(0) @binding(1) var<storage, read> u_in: array<f32>;
@@ -26,6 +30,16 @@ fn bc_bottom() -> u32 { return (params.bc_packed >> 6u) & 3u; }
 @group(0) @binding(3) var<storage, read_write> u_out: array<f32>;
 @group(0) @binding(4) var<storage, read_write> v_out: array<f32>;
 @group(0) @binding(5) var<storage, read> solid_fraction: array<f32>;
+@group(0) @binding(6) var<uniform> bc: BoundaryUniform;
+
+fn edge_bin(edge: u32, t: f32) -> f32 {
+    let k = min(u32(floor(clamp(t, 0.0, 0.999999) * 64.0)), 63u);
+    let raw = bc.bins[k][edge];
+    if raw > 0.0 && (bc.flags & 1u) == 0u {
+        return 0.0;
+    }
+    return raw;
+}
 
 fn is_solid_cell(i: u32, j: u32) -> bool {
     return solid_fraction[j * params.vel_n + i] >= FULL_SOLID;
@@ -108,22 +122,25 @@ fn advect_u(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
     let idx = j * (n + 1u) + i;
+    let ty = (f32(j) + 0.5) * params.dx;
     if i == 0u {
-        if is_solid_cell(0u, j) || bc_left() == 0u {
+        let bv = edge_bin(0u, ty);
+        if is_solid_cell(0u, j) || bv == 0.0 {
             u_out[idx] = 0.0;
             return;
         }
-        if bc_left() == 1u {
-            u_out[idx] = params.inflow_speed;
+        if bv > 0.0 {
+            u_out[idx] = bv;
             return;
         }
     } else if i == n {
-        if is_solid_cell(n - 1u, j) || bc_right() == 0u {
+        let bv = edge_bin(1u, ty);
+        if is_solid_cell(n - 1u, j) || bv == 0.0 {
             u_out[idx] = 0.0;
             return;
         }
-        if bc_right() == 1u {
-            u_out[idx] = -params.inflow_speed;
+        if bv > 0.0 {
+            u_out[idx] = -bv;
             return;
         }
     } else if is_solid_cell(i - 1u, j) || is_solid_cell(i, j) {
@@ -131,16 +148,26 @@ fn advect_u(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
 
-    let pos = vec2<f32>(f32(i) * params.dx, (f32(j) + 0.5) * params.dx);
+    let pos = vec2<f32>(f32(i) * params.dx, ty);
     let raw = trace_fluid_raw(pos);
-    if raw.x < 0.0 && bc_left() == 1u {
-        u_out[idx] = params.inflow_speed;
-    } else if raw.x > 1.0 && bc_right() == 1u {
-        u_out[idx] = -params.inflow_speed;
-    } else if (raw.y < 0.0 && bc_top() == 1u) || (raw.y > 1.0 && bc_bottom() == 1u) {
+    let clamped = clamp(raw, vec2<f32>(0.0), vec2<f32>(1.0));
+    let bl = edge_bin(0u, raw.y);
+    let br = edge_bin(1u, raw.y);
+    let bt = edge_bin(2u, raw.x);
+    let bb = edge_bin(3u, raw.x);
+    if raw.x < 0.0 && bl > 0.0 {
+        u_out[idx] = bl;
+    } else if raw.x > 1.0 && br > 0.0 {
+        u_out[idx] = -br;
+    } else if (raw.y < 0.0 && bt > 0.0) || (raw.y > 1.0 && bb > 0.0) {
         u_out[idx] = 0.0;
     } else {
-        u_out[idx] = sample_u(clamp(raw, vec2<f32>(0.0), vec2<f32>(1.0)));
+        let sampled = sample_u(clamped);
+        let backflow = (raw.x < 0.0 && bl < 0.0)
+            || (raw.x > 1.0 && br < 0.0)
+            || (raw.y < 0.0 && bt < 0.0)
+            || (raw.y > 1.0 && bb < 0.0);
+        u_out[idx] = select(sampled, sampled * 0.85, backflow);
     }
 }
 
@@ -153,22 +180,25 @@ fn advect_v(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
     let idx = j * n + i;
+    let tx = (f32(i) + 0.5) * params.dx;
     if j == 0u {
-        if is_solid_cell(i, 0u) || bc_top() == 0u {
+        let bv = edge_bin(2u, tx);
+        if is_solid_cell(i, 0u) || bv == 0.0 {
             v_out[idx] = 0.0;
             return;
         }
-        if bc_top() == 1u {
-            v_out[idx] = params.inflow_speed;
+        if bv > 0.0 {
+            v_out[idx] = bv;
             return;
         }
     } else if j == n {
-        if is_solid_cell(i, n - 1u) || bc_bottom() == 0u {
+        let bv = edge_bin(3u, tx);
+        if is_solid_cell(i, n - 1u) || bv == 0.0 {
             v_out[idx] = 0.0;
             return;
         }
-        if bc_bottom() == 1u {
-            v_out[idx] = -params.inflow_speed;
+        if bv > 0.0 {
+            v_out[idx] = -bv;
             return;
         }
     } else if is_solid_cell(i, j - 1u) || is_solid_cell(i, j) {
@@ -176,15 +206,25 @@ fn advect_v(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
 
-    let pos = vec2<f32>((f32(i) + 0.5) * params.dx, f32(j) * params.dx);
+    let pos = vec2<f32>(tx, f32(j) * params.dx);
     let raw = trace_fluid_raw(pos);
-    if raw.y < 0.0 && bc_top() == 1u {
-        v_out[idx] = params.inflow_speed;
-    } else if raw.y > 1.0 && bc_bottom() == 1u {
-        v_out[idx] = -params.inflow_speed;
-    } else if (raw.x < 0.0 && bc_left() == 1u) || (raw.x > 1.0 && bc_right() == 1u) {
+    let clamped = clamp(raw, vec2<f32>(0.0), vec2<f32>(1.0));
+    let bl = edge_bin(0u, raw.y);
+    let br = edge_bin(1u, raw.y);
+    let bt = edge_bin(2u, raw.x);
+    let bb = edge_bin(3u, raw.x);
+    if raw.y < 0.0 && bt > 0.0 {
+        v_out[idx] = bt;
+    } else if raw.y > 1.0 && bb > 0.0 {
+        v_out[idx] = -bb;
+    } else if (raw.x < 0.0 && bl > 0.0) || (raw.x > 1.0 && br > 0.0) {
         v_out[idx] = 0.0;
     } else {
-        v_out[idx] = sample_v(clamp(raw, vec2<f32>(0.0), vec2<f32>(1.0)));
+        let sampled = sample_v(clamped);
+        let backflow = (raw.x < 0.0 && bl < 0.0)
+            || (raw.x > 1.0 && br < 0.0)
+            || (raw.y < 0.0 && bt < 0.0)
+            || (raw.y > 1.0 && bb < 0.0);
+        v_out[idx] = select(sampled, sampled * 0.85, backflow);
     }
 }

@@ -9,8 +9,17 @@ struct SimParams {
     temp_max: f32,
     vel_blocks: u32,
     tracer_blocks: u32,
-    bc_packed: u32,
-    inflow_speed: f32,
+    _pad0: u32,
+    _pad1: u32,
+};
+
+struct BoundaryUniform {
+    flags: u32,
+    hover_meta: u32,
+    selected_meta: u32,
+    _pad: u32,
+    overlay_ranges: vec4<f32>,
+    bins: array<vec4<f32>, 64>,
 };
 
 struct SimStats {
@@ -34,13 +43,19 @@ const FULL_SOLID: f32 = 0.98;
 @group(0) @binding(5) var<storage, read_write> omega_field: array<f32>;
 @group(0) @binding(6) var<storage, read> stats: SimStats;
 @group(0) @binding(7) var<storage, read> solid_fraction: array<f32>;
+@group(0) @binding(8) var<uniform> bc: BoundaryUniform;
 
-fn bc_left() -> u32 { return params.bc_packed & 3u; }
-fn bc_right() -> u32 { return (params.bc_packed >> 2u) & 3u; }
-fn bc_top() -> u32 { return (params.bc_packed >> 4u) & 3u; }
-fn bc_bottom() -> u32 { return (params.bc_packed >> 6u) & 3u; }
+fn edge_val(edge: u32, cell_idx: u32, n: u32) -> f32 {
+    let k = min((cell_idx * 64u) / n, 63u);
+    let raw = bc.bins[k][edge];
+    if raw > 0.0 && (bc.flags & 1u) == 0u {
+        return 0.0;
+    }
+    return raw;
+}
+
 fn has_outflow() -> bool {
-    return bc_left() == 2u || bc_right() == 2u || bc_top() == 2u || bc_bottom() == 2u;
+    return (bc.flags & 1u) != 0u;
 }
 
 fn is_solid(i: u32, j: u32) -> bool {
@@ -65,16 +80,18 @@ fn enforce_boundaries(@builtin(global_invocation_id) gid: vec3<u32>) {
     if i <= n && j < n {
         let u_idx = j * (n + 1u) + i;
         if i == 0u {
-            if is_solid(0u, j) || bc_left() == 0u {
+            let bv = edge_val(0u, j, n);
+            if is_solid(0u, j) || bv == 0.0 {
                 u_field[u_idx] = 0.0;
-            } else if bc_left() == 1u {
-                u_field[u_idx] = params.inflow_speed;
+            } else if bv > 0.0 {
+                u_field[u_idx] = bv;
             }
         } else if i == n {
-            if is_solid(n - 1u, j) || bc_right() == 0u {
+            let bv = edge_val(1u, j, n);
+            if is_solid(n - 1u, j) || bv == 0.0 {
                 u_field[u_idx] = 0.0;
-            } else if bc_right() == 1u {
-                u_field[u_idx] = -params.inflow_speed;
+            } else if bv > 0.0 {
+                u_field[u_idx] = -bv;
             }
         } else if is_solid(i - 1u, j) || is_solid(i, j) {
             u_field[u_idx] = 0.0;
@@ -83,16 +100,18 @@ fn enforce_boundaries(@builtin(global_invocation_id) gid: vec3<u32>) {
     if i < n && j <= n {
         let v_idx = j * n + i;
         if j == 0u {
-            if is_solid(i, 0u) || bc_top() == 0u {
+            let bv = edge_val(2u, i, n);
+            if is_solid(i, 0u) || bv == 0.0 {
                 v_field[v_idx] = 0.0;
-            } else if bc_top() == 1u {
-                v_field[v_idx] = params.inflow_speed;
+            } else if bv > 0.0 {
+                v_field[v_idx] = bv;
             }
         } else if j == n {
-            if is_solid(i, n - 1u) || bc_bottom() == 0u {
+            let bv = edge_val(3u, i, n);
+            if is_solid(i, n - 1u) || bv == 0.0 {
                 v_field[v_idx] = 0.0;
-            } else if bc_bottom() == 1u {
-                v_field[v_idx] = -params.inflow_speed;
+            } else if bv > 0.0 {
+                v_field[v_idx] = -bv;
             }
         } else if is_solid(i, j - 1u) || is_solid(i, j) {
             v_field[v_idx] = 0.0;
@@ -131,19 +150,20 @@ fn subtract_gradient(@builtin(global_invocation_id) gid: vec3<u32>) {
     if i <= n && j < n {
         let u_idx = j * (n + 1u) + i;
         if i == 0u {
-            if is_solid(0u, j) || bc_left() == 0u {
+            let bv = edge_val(0u, j, n);
+            if is_solid(0u, j) || bv == 0.0 {
                 u_field[u_idx] = 0.0;
-            } else if bc_left() == 1u {
-                u_field[u_idx] = params.inflow_speed;
+            } else if bv > 0.0 {
+                u_field[u_idx] = bv;
             } else {
-                // Outflow: face-centered Dirichlet p(x=0) = 0 -> gradient = (p_0 - 0) / (dx / 2)
                 u_field[u_idx] -= (2.0 * scale) * p_field[j * n];
             }
         } else if i == n {
-            if is_solid(n - 1u, j) || bc_right() == 0u {
+            let bv = edge_val(1u, j, n);
+            if is_solid(n - 1u, j) || bv == 0.0 {
                 u_field[u_idx] = 0.0;
-            } else if bc_right() == 1u {
-                u_field[u_idx] = -params.inflow_speed;
+            } else if bv > 0.0 {
+                u_field[u_idx] = -bv;
             } else {
                 u_field[u_idx] += (2.0 * scale) * p_field[j * n + (n - 1u)];
             }
@@ -159,18 +179,20 @@ fn subtract_gradient(@builtin(global_invocation_id) gid: vec3<u32>) {
     if i < n && j <= n {
         let v_idx = j * n + i;
         if j == 0u {
-            if is_solid(i, 0u) || bc_top() == 0u {
+            let bv = edge_val(2u, i, n);
+            if is_solid(i, 0u) || bv == 0.0 {
                 v_field[v_idx] = 0.0;
-            } else if bc_top() == 1u {
-                v_field[v_idx] = params.inflow_speed;
+            } else if bv > 0.0 {
+                v_field[v_idx] = bv;
             } else {
                 v_field[v_idx] -= (2.0 * scale) * p_field[i];
             }
         } else if j == n {
-            if is_solid(i, n - 1u) || bc_bottom() == 0u {
+            let bv = edge_val(3u, i, n);
+            if is_solid(i, n - 1u) || bv == 0.0 {
                 v_field[v_idx] = 0.0;
-            } else if bc_bottom() == 1u {
-                v_field[v_idx] = -params.inflow_speed;
+            } else if bv > 0.0 {
+                v_field[v_idx] = -bv;
             } else {
                 v_field[v_idx] += (2.0 * scale) * p_field[(n - 1u) * n + i];
             }
@@ -217,7 +239,8 @@ fn apply_vorticity_faces(@builtin(global_invocation_id) gid: vec3<u32>) {
     let i = gid.x;
     let j = gid.y;
 
-    if i > 0u && i < n && j > 0u && j < n - 1u && !is_solid(i - 1u, j) && !is_solid(i, j) {
+    // Skip the 1-cell border margin so artificial vorticity confinement never amplifies open-boundary shear.
+    if i > 1u && i + 1u < n && j > 1u && j + 2u < n && !is_solid(i - 1u, j) && !is_solid(i, j) {
         var fx = 0.0;
         for (var k = 0u; k < 2u; k += 1u) {
             let cx = i - 1u + k;
@@ -236,7 +259,7 @@ fn apply_vorticity_faces(@builtin(global_invocation_id) gid: vec3<u32>) {
         u_field[j * (n + 1u) + i] += params.vorticity_eps * params.dx * fx * params.dt;
     }
 
-    if i > 0u && i < n - 1u && j > 0u && j < n && !is_solid(i, j - 1u) && !is_solid(i, j) {
+    if i > 1u && i + 2u < n && j > 1u && j + 1u < n && !is_solid(i, j - 1u) && !is_solid(i, j) {
         var fy = 0.0;
         for (var k = 0u; k < 2u; k += 1u) {
             let cy = j - 1u + k;

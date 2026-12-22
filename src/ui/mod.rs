@@ -1,10 +1,13 @@
 mod diag;
 mod icons;
+mod overlays;
 mod panels;
 pub mod theme;
+mod tune;
 mod widgets;
 
 use crate::config::{SimConfig, ViewLayoutState};
+use crate::fluid::emitter::EmitterGpu;
 use crate::fluid::fields::SimStats;
 use crate::layout::WorkspaceLayout;
 use crate::tool::{ToolKind, ToolState};
@@ -20,6 +23,7 @@ pub enum UiAction {
     ClearTracer,
     ClearFlow,
     ClearSolids,
+    ClearEmitters,
     TogglePause,
     ToggleTuneDrawer,
     CloseTuneDrawer,
@@ -39,20 +43,38 @@ pub fn build_ui(
     sim: &mut SimConfig,
     views: &ViewLayoutState,
     tool: &mut ToolState,
+    emitters: &[EmitterGpu],
+    emitter_preview: Option<EmitterGpu>,
+    hovered_emitter: Option<usize>,
     stats: SimStats,
     tune_open: bool,
     fps: f32,
 ) -> UiOutput {
     let mut actions = Vec::new();
 
+    overlays::draw_emitter_overlays(
+        ctx,
+        layout,
+        emitters,
+        emitter_preview,
+        hovered_emitter,
+        tool.active == ToolKind::Emitter,
+    );
     draw_topbar(ctx, layout, sim, fps, &mut actions);
     draw_tool_rail(ctx, layout, tool.active, &mut actions);
     draw_viewport_hud(ctx, layout, views, &mut actions);
-    panels::draw_context_card(ctx, layout, tool, &mut sim.boundary, &mut actions);
+    panels::draw_context_card(
+        ctx,
+        layout,
+        tool,
+        &mut sim.boundary,
+        emitters.len(),
+        &mut actions,
+    );
     diag::draw_diag_rail(ctx, layout, views, stats, &mut actions);
 
     if tune_open {
-        panels::draw_tune_drawer(ctx, layout, sim, &mut actions);
+        tune::draw_tune_drawer(ctx, layout, sim, &mut actions);
     }
 
     let pointer_over_ui = ctx.is_pointer_over_egui() || ctx.egui_wants_pointer_input() || tune_open;
@@ -193,9 +215,10 @@ fn draw_tool_rail(
                     ui.set_max_size(vec2(rect.width() - 16.0, rect.height() - 20.0));
 
                     ui.vertical_centered(|ui| {
-                        let compact_h = rect.height() < 520.0;
-                        ui.spacing_mut().item_spacing.y = if compact_h { 4.0 } else { 6.0 };
-                        let btn_h = if compact_h { 38.0 } else { 42.0 };
+                        let compact_h = rect.height() < 560.0;
+                        let item_gap = if compact_h { 4.0 } else { 6.0 };
+                        ui.spacing_mut().item_spacing.y = item_gap;
+                        let btn_h = if compact_h { 36.0 } else { 42.0 };
                         let btn_size = vec2((rect.width() - 20.0).max(36.0), btn_h);
                         for tool in ToolKind::ALL {
                             let active = tool == active_tool;
@@ -220,12 +243,12 @@ fn draw_tool_rail(
                             }
                             icons::draw_tool_icon(
                                 painter,
-                                pos2(r.center().x, r.min.y + btn_h * 0.38),
+                                pos2(r.center().x, r.min.y + btn_h * 0.37),
                                 tool,
                                 fg,
                             );
                             painter.text(
-                                pos2(r.center().x, r.max.y - 9.0),
+                                pos2(r.center().x, r.max.y - 8.5),
                                 Align2::CENTER_CENTER,
                                 tool.key_label(),
                                 FontId::monospace(9.5),
@@ -240,15 +263,15 @@ fn draw_tool_rail(
                             }
                         }
 
-                        let clear_h = if compact_h { 36.0 } else { 38.0 };
+                        let clear_h = if compact_h { 34.0 } else { 38.0 };
                         let clear_size = vec2((rect.width() - 20.0).max(36.0), clear_h);
-                        let clear_block_h = clear_size.y * 3.0 + 26.0;
+                        let clear_block_h = clear_size.y * 4.0 + item_gap * 4.0 + 18.0;
                         let remaining = (ui.available_height() - clear_block_h).max(4.0);
                         ui.add_space(remaining);
                         ui.separator();
 
                         type IconFn = fn(&egui::Painter, egui::Pos2, Color32);
-                        let clear_items: [(&str, &str, UiAction, IconFn); 3] = [
+                        let clear_items: [(&str, &str, UiAction, IconFn); 4] = [
                             (
                                 "C",
                                 "Clear tracer (C)",
@@ -267,8 +290,14 @@ fn draw_tool_rail(
                                 UiAction::ClearSolids,
                                 icons::draw_clear_solids_icon,
                             ),
+                            (
+                                "E",
+                                "Clear emitters (E)",
+                                UiAction::ClearEmitters,
+                                icons::draw_clear_emitters_icon,
+                            ),
                         ];
-                        ui.spacing_mut().item_spacing.y = 6.0;
+                        ui.spacing_mut().item_spacing.y = item_gap;
                         for (key, tip, action, draw_icon) in clear_items {
                             let (cr, cresp) = ui.allocate_exact_size(clear_size, Sense::click());
                             let painter = ui.painter();
@@ -280,9 +309,9 @@ fn draw_tool_rail(
                             if cresp.hovered() {
                                 painter.rect_filled(cr, CornerRadius::same(11), theme::BG_BUTTON);
                             }
-                            draw_icon(painter, pos2(cr.center().x, cr.min.y + 15.0), fg);
+                            draw_icon(painter, pos2(cr.center().x, cr.min.y + clear_h * 0.38), fg);
                             painter.text(
-                                pos2(cr.center().x, cr.max.y - 9.0),
+                                pos2(cr.center().x, cr.max.y - 8.5),
                                 Align2::CENTER_CENTER,
                                 key,
                                 FontId::monospace(9.5),

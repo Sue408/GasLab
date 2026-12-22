@@ -12,7 +12,12 @@ pub struct ThermalPipelines {
 }
 
 impl ThermalPipelines {
-    pub fn new(device: &wgpu::Device, buffers: &FluidBuffers, params_buf: &wgpu::Buffer) -> Self {
+    pub fn new(
+        device: &wgpu::Device,
+        buffers: &FluidBuffers,
+        params_buf: &wgpu::Buffer,
+        bc_buf: &wgpu::Buffer,
+    ) -> Self {
         let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("thermal-bgl"),
             entries: &[
@@ -24,6 +29,7 @@ impl ThermalPipelines {
                 storage_entry(5, false),
                 storage_entry(6, false),
                 storage_entry(7, true),
+                uniform_entry(8),
             ],
         });
 
@@ -74,6 +80,7 @@ impl ThermalPipelines {
                     buf_entry(5, &buffers.temp_back),
                     buf_entry(6, temp_pair[vs]),
                     buf_entry(7, &buffers.solid_fraction),
+                    buf_entry(8, bc_buf),
                 ],
             })
         });

@@ -52,6 +52,16 @@ pub fn draw_tool_icon(painter: &Painter, center: Pos2, tool: ToolKind, color: Co
             painter.line_segment([center + vec2(1.5, 0.0), center + vec2(-1.5, -2.8)], stroke);
             painter.line_segment([center + vec2(1.5, 0.0), center + vec2(-1.5, 2.8)], stroke);
         }
+        ToolKind::Emitter => {
+            // Persistent emitter ring + directional jet streamlines
+            let hub = center + vec2(-3.0, 0.0);
+            painter.circle_stroke(hub, 3.6, stroke);
+            painter.circle_filled(hub, 1.3, color);
+            let jet = Stroke::new(1.4, color);
+            painter.line_segment([center + vec2(1.8, 0.0), center + vec2(7.5, 0.0)], jet);
+            painter.line_segment([center + vec2(1.5, -2.8), center + vec2(6.5, -5.0)], jet);
+            painter.line_segment([center + vec2(1.5, 2.8), center + vec2(6.5, 5.0)], jet);
+        }
     }
 }
 
@@ -87,6 +97,16 @@ pub fn draw_clear_solids_icon(painter: &Painter, center: Pos2, color: Color32) {
     let stroke = Stroke::new(1.4, color);
     let sq = Rect::from_center_size(center, vec2(10.0, 10.0));
     painter.rect_stroke(sq, 2.0, stroke, StrokeKind::Middle);
+    painter.line_segment(
+        [center + vec2(-6.0, 6.0), center + vec2(6.0, -6.0)],
+        Stroke::new(1.6, color),
+    );
+}
+
+pub fn draw_clear_emitters_icon(painter: &Painter, center: Pos2, color: Color32) {
+    let stroke = Stroke::new(1.4, color);
+    painter.circle_stroke(center, 4.6, stroke);
+    painter.circle_filled(center, 1.4, color);
     painter.line_segment(
         [center + vec2(-6.0, 6.0), center + vec2(6.0, -6.0)],
         Stroke::new(1.6, color),

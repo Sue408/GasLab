@@ -124,6 +124,7 @@ impl FluidPipelines {
         buffers: &FluidBuffers,
         params_buf: &wgpu::Buffer,
         source_buf: &wgpu::Buffer,
+        bc_buf: &wgpu::Buffer,
     ) -> Self {
         let u_pair = [&buffers.u.a, &buffers.u.b];
         let v_pair = [&buffers.v.a, &buffers.v.b];
@@ -198,6 +199,7 @@ impl FluidPipelines {
                 storage_entry(3, false),
                 storage_entry(4, false),
                 storage_entry(5, true),
+                uniform_entry(6),
             ],
         );
         let advect_mod = make_wgsl(
@@ -221,6 +223,7 @@ impl FluidPipelines {
                     buf_entry(3, u_pair[dst]),
                     buf_entry(4, v_pair[dst]),
                     buf_entry(5, solid),
+                    buf_entry(6, bc_buf),
                 ],
             )
         });
@@ -238,6 +241,7 @@ impl FluidPipelines {
                 storage_entry(5, false),
                 storage_entry(6, true),
                 storage_entry(7, true),
+                uniform_entry(8),
             ],
         );
         let project_mod = make_wgsl(
@@ -302,6 +306,7 @@ impl FluidPipelines {
                     buf_entry(5, &buffers.omega),
                     buf_entry(6, &buffers.stats),
                     buf_entry(7, solid),
+                    buf_entry(8, bc_buf),
                 ],
             )
         });
@@ -315,6 +320,7 @@ impl FluidPipelines {
                 storage_entry(1, false),
                 storage_entry(2, true),
                 storage_entry(3, true),
+                uniform_entry(4),
             ],
         );
         let rbgs_mod = make_wgsl(
@@ -334,6 +340,7 @@ impl FluidPipelines {
                 buf_entry(1, &buffers.p),
                 buf_entry(2, &buffers.div),
                 buf_entry(3, solid),
+                buf_entry(4, bc_buf),
             ],
         );
 
@@ -350,6 +357,7 @@ impl FluidPipelines {
                 storage_entry(5, false),
                 storage_entry(6, false),
                 storage_entry(7, true),
+                uniform_entry(8),
             ],
         );
         let dye_mod = make_wgsl(device, "dye-shader", include_str!("shaders/dye_bfecc.wgsl"));
@@ -379,6 +387,7 @@ impl FluidPipelines {
                         buf_entry(5, &buffers.tracer_back),
                         buf_entry(6, t_pair[dst]),
                         buf_entry(7, solid),
+                        buf_entry(8, bc_buf),
                     ],
                 )
             })

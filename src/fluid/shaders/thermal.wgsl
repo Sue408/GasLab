@@ -9,18 +9,20 @@ struct SimParams {
     temp_max: f32,
     vel_blocks: u32,
     tracer_blocks: u32,
-    bc_packed: u32,
-    inflow_speed: f32,
+    _pad0: u32,
+    _pad1: u32,
+};
+
+struct BoundaryUniform {
+    flags: u32,
+    hover_meta: u32,
+    selected_meta: u32,
+    _pad: u32,
+    overlay_ranges: vec4<f32>,
+    bins: array<vec4<f32>, 64>,
 };
 
 const FULL_SOLID: f32 = 0.98;
-
-fn crossed_open_edge(p: vec2<f32>) -> bool {
-    return (p.x < 0.0 && (params.bc_packed & 3u) != 0u)
-        || (p.x > 1.0 && ((params.bc_packed >> 2u) & 3u) != 0u)
-        || (p.y < 0.0 && ((params.bc_packed >> 4u) & 3u) != 0u)
-        || (p.y > 1.0 && ((params.bc_packed >> 6u) & 3u) != 0u);
-}
 
 @group(0) @binding(0) var<uniform> params: SimParams;
 @group(0) @binding(1) var<storage, read> u_field: array<f32>;
@@ -30,6 +32,20 @@ fn crossed_open_edge(p: vec2<f32>) -> bool {
 @group(0) @binding(5) var<storage, read_write> temp_back: array<f32>;
 @group(0) @binding(6) var<storage, read_write> temp_out: array<f32>;
 @group(0) @binding(7) var<storage, read> solid_fraction: array<f32>;
+@group(0) @binding(8) var<uniform> bc: BoundaryUniform;
+
+fn is_open_edge(edge: u32, t: f32) -> bool {
+    let k = min(u32(floor(clamp(t, 0.0, 0.999999) * 64.0)), 63u);
+    let raw = bc.bins[k][edge];
+    return raw < 0.0 || (raw > 0.0 && (bc.flags & 1u) != 0u);
+}
+
+fn crossed_open_edge(p: vec2<f32>) -> bool {
+    return (p.x < 0.0 && is_open_edge(0u, p.y))
+        || (p.x > 1.0 && is_open_edge(1u, p.y))
+        || (p.y < 0.0 && is_open_edge(2u, p.x))
+        || (p.y > 1.0 && is_open_edge(3u, p.x));
+}
 
 fn is_solid(i: u32, j: u32) -> bool {
     return solid_fraction[j * params.vel_n + i] >= FULL_SOLID;

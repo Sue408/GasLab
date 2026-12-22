@@ -20,8 +20,7 @@ pub struct PanelUniform {
     pub accent_rgb: [f32; 3],
     pub flags: u32,
     pub bloom: f32,
-    pub bc_packed: u32,
-    pub _pad: [u32; 2],
+    pub _pad: [u32; 3],
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -34,7 +33,6 @@ pub fn build_panel_uniforms(
     brush_radius_uv: f32,
     refraction: f32,
     bloom: f32,
-    bc_packed: u32,
     accent_rgb: [f32; 3],
     base_flags: u32,
 ) -> Vec<PanelUniform> {
@@ -51,8 +49,7 @@ pub fn build_panel_uniforms(
         accent_rgb,
         flags: base_flags | 4,
         bloom,
-        bc_packed,
-        _pad: [0; 2],
+        _pad: [0; 3],
     });
 
     for (i, card_opt) in layout.diag_cards.iter().enumerate() {
@@ -69,8 +66,7 @@ pub fn build_panel_uniforms(
             accent_rgb,
             flags: base_flags,
             bloom: 0.0,
-            bc_packed,
-            _pad: [0; 2],
+            _pad: [0; 3],
         });
     }
     out
@@ -104,6 +100,7 @@ fn build_field_bgs(
     layout: &wgpu::BindGroupLayout,
     buffers: &FluidBuffers,
     solid_uniform_buf: &wgpu::Buffer,
+    boundary_uniform_buf: &wgpu::Buffer,
 ) -> [[wgpu::BindGroup; 2]; 2] {
     let u_pair = [&buffers.u.a, &buffers.u.b];
     let v_pair = [&buffers.v.a, &buffers.v.b];
@@ -152,6 +149,10 @@ fn build_field_bgs(
                         binding: 8,
                         resource: solid_uniform_buf.as_entire_binding(),
                     },
+                    wgpu::BindGroupEntry {
+                        binding: 9,
+                        resource: boundary_uniform_buf.as_entire_binding(),
+                    },
                 ],
             })
         })
@@ -165,6 +166,7 @@ impl PanelRenderer {
         bloom_display_bgl: &wgpu::BindGroupLayout,
         buffers: &FluidBuffers,
         solid_uniform_buf: &wgpu::Buffer,
+        boundary_uniform_buf: &wgpu::Buffer,
     ) -> Self {
         let align = device.limits().min_uniform_buffer_offset_alignment.max(256);
         let raw_size = std::mem::size_of::<PanelUniform>() as u32;
@@ -212,6 +214,16 @@ impl PanelRenderer {
                     },
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 9,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
             ],
         });
 
@@ -228,7 +240,13 @@ impl PanelRenderer {
             }],
         });
 
-        let field_bgs = build_field_bgs(device, &fields_bgl, buffers, solid_uniform_buf);
+        let field_bgs = build_field_bgs(
+            device,
+            &fields_bgl,
+            buffers,
+            solid_uniform_buf,
+            boundary_uniform_buf,
+        );
 
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("display-shader"),
@@ -315,8 +333,15 @@ impl PanelRenderer {
         device: &wgpu::Device,
         buffers: &FluidBuffers,
         solid_uniform_buf: &wgpu::Buffer,
+        boundary_uniform_buf: &wgpu::Buffer,
     ) {
-        self.field_bgs = build_field_bgs(device, &self.fields_bgl, buffers, solid_uniform_buf);
+        self.field_bgs = build_field_bgs(
+            device,
+            &self.fields_bgl,
+            buffers,
+            solid_uniform_buf,
+            boundary_uniform_buf,
+        );
     }
 
     pub fn write_panels(&self, queue: &wgpu::Queue, panels: &[PanelUniform]) {
@@ -417,6 +442,12 @@ mod tests {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let bc_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("test-bc-uniform"),
+            size: std::mem::size_of::<crate::fluid::boundary::BoundaryUniform>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let bloom = crate::render::bloom::BloomPipeline::new(&device);
         let renderer = PanelRenderer::new(
             &device,
@@ -424,6 +455,7 @@ mod tests {
             &bloom.display_bgl,
             &buffers,
             &solid_buf,
+            &bc_buf,
         );
         let sample = PanelUniform {
             rect_px: [0.0, 0.0, 256.0, 256.0],
@@ -436,8 +468,7 @@ mod tests {
             accent_rgb: [0.38, 0.92, 0.83],
             flags: 4,
             bloom: 0.25,
-            bc_packed: 0,
-            _pad: [0; 2],
+            _pad: [0; 3],
         };
         renderer.write_panels(&queue, &[sample]);
     }

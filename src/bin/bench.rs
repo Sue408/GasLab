@@ -93,6 +93,7 @@ fn run_case(
         wgpu::TextureFormat::Bgra8Unorm,
         &fluid.buffers,
         &fluid.solid_uniform_buf,
+        &fluid.boundary_uniform_buf,
     );
     let profiler = GpuProfiler::new(device, queue, case.substeps.max(1));
 
@@ -143,7 +144,6 @@ fn run_case(
         0.045,
         sim.refraction_pct / 100.0,
         sim.bloom,
-        sim.boundary.pack(),
         [0.38, 0.92, 0.83],
         0,
     );
@@ -167,6 +167,9 @@ fn run_case(
                 &mut sim,
                 &views,
                 &mut tool,
+                &[],
+                None,
+                None,
                 fluid.cached_stats(),
                 false,
                 60.0,

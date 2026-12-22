@@ -17,7 +17,7 @@ struct MgLevelParams {
     n_fine: u32,
     n_coarse: u32,
     omega: f32,
-    bc_packed: u32,
+    _pad: u32,
 }
 
 fn create_init_uniform(device: &wgpu::Device, label: &str, data: &MgLevelParams) -> wgpu::Buffer {
@@ -25,7 +25,7 @@ fn create_init_uniform(device: &wgpu::Device, label: &str, data: &MgLevelParams)
     let buf = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some(label),
         size: bytes.len() as u64,
-        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        usage: wgpu::BufferUsages::UNIFORM,
         mapped_at_creation: true,
     });
     buf.slice(..)
@@ -38,9 +38,6 @@ fn create_init_uniform(device: &wgpu::Device, label: &str, data: &MgLevelParams)
 
 struct MgLevel {
     n: u32,
-    omega: f32,
-    smooth_params: wgpu::Buffer,
-    pair_params: Option<(u32, wgpu::Buffer)>,
     smooth_bg: wgpu::BindGroup,
     residual_bg: Option<wgpu::BindGroup>,
     coarsen_faces_bg: Option<wgpu::BindGroup>,
@@ -59,12 +56,16 @@ pub struct MultigridSolver {
     prolongate_add: wgpu::ComputePipeline,
     init_finest_bg: wgpu::BindGroup,
     levels: Vec<MgLevel>,
-    last_bc_packed: u32,
     pub vcycles: u32,
 }
 
 impl MultigridSolver {
-    pub fn new(device: &wgpu::Device, buffers: &FluidBuffers, params_buf: &wgpu::Buffer) -> Self {
+    pub fn new(
+        device: &wgpu::Device,
+        buffers: &FluidBuffers,
+        params_buf: &wgpu::Buffer,
+        bc_buf: &wgpu::Buffer,
+    ) -> Self {
         let vel_n = buffers.dims.vel_n;
         assert!(
             vel_n.is_power_of_two() && vel_n >= MIN_COARSE_N,
@@ -112,6 +113,7 @@ impl MultigridSolver {
                 storage_entry(1, false),
                 storage_entry(2, true),
                 storage_entry(3, true),
+                uniform_entry(4),
             ],
         );
         let smooth_pl = make_pl(device, "mg-smooth-pl", &[Some(&smooth_bgl)]);
@@ -146,6 +148,7 @@ impl MultigridSolver {
                 storage_entry(2, true),
                 storage_entry(3, true),
                 storage_entry(4, false),
+                uniform_entry(5),
             ],
         );
         let res_pl = make_pl(device, "mg-res-pl", &[Some(&res_bgl)]);
@@ -179,6 +182,7 @@ impl MultigridSolver {
                 storage_entry(2, true),
                 storage_entry(3, true),
                 storage_entry(4, true),
+                uniform_entry(5),
             ],
         );
         let prol_pl = make_pl(device, "mg-prol-pl", &[Some(&prol_bgl)]);
@@ -280,7 +284,7 @@ impl MultigridSolver {
                     n_fine: ln,
                     n_coarse: ln,
                     omega,
-                    bc_packed: 0,
+                    _pad: 0,
                 },
             );
             let smooth_bg = make_bg(
@@ -292,84 +296,82 @@ impl MultigridSolver {
                     buf_entry(1, level_x(lvl_idx, &buffers.p, &x_bufs)),
                     buf_entry(2, &rhs_bufs[lvl_idx]),
                     buf_entry(3, &faces_bufs[lvl_idx]),
+                    buf_entry(4, bc_buf),
                 ],
             );
 
-            let (pair_params, residual_bg, coarsen_faces_bg, restrict_bg, prolongate_bg) =
-                if !is_coarsest {
-                    let cn = sizes[lvl_idx + 1];
-                    let pp = create_init_uniform(
-                        device,
-                        "mg-pair-params",
-                        &MgLevelParams {
-                            n_fine: ln,
-                            n_coarse: cn,
-                            omega: 1.0,
-                            bc_packed: 0,
-                        },
-                    );
-                    let res_buf = res_bufs[lvl_idx].as_ref().expect("non-coarsest has res");
-                    let residual_bg = make_bg(
-                        device,
-                        "mg-res-bg",
-                        &res_bgl,
-                        &[
-                            buf_entry(0, &sp),
-                            buf_entry(1, level_x(lvl_idx, &buffers.p, &x_bufs)),
-                            buf_entry(2, &rhs_bufs[lvl_idx]),
-                            buf_entry(3, &faces_bufs[lvl_idx]),
-                            buf_entry(4, res_buf),
-                        ],
-                    );
-                    let coarsen_bg = make_bg(
-                        device,
-                        "mg-coarsen-bg",
-                        &coarsen_bgl,
-                        &[
-                            buf_entry(0, &pp),
-                            buf_entry(1, &faces_bufs[lvl_idx]),
-                            buf_entry(2, &faces_bufs[lvl_idx + 1]),
-                        ],
-                    );
-                    let restrict_bg = make_bg(
-                        device,
-                        "mg-restrict-bg",
-                        &restrict_bgl,
-                        &[
-                            buf_entry(0, &pp),
-                            buf_entry(1, res_buf),
-                            buf_entry(2, &rhs_bufs[lvl_idx + 1]),
-                            buf_entry(3, level_x(lvl_idx + 1, &buffers.p, &x_bufs)),
-                        ],
-                    );
-                    let prol_bg = make_bg(
-                        device,
-                        "mg-prol-bg",
-                        &prol_bgl,
-                        &[
-                            buf_entry(0, &pp),
-                            buf_entry(1, level_x(lvl_idx, &buffers.p, &x_bufs)),
-                            buf_entry(2, level_x(lvl_idx + 1, &buffers.p, &x_bufs)),
-                            buf_entry(3, &faces_bufs[lvl_idx]),
-                            buf_entry(4, &faces_bufs[lvl_idx + 1]),
-                        ],
-                    );
-                    (
-                        Some((cn, pp)),
-                        Some(residual_bg),
-                        Some(coarsen_bg),
-                        Some(restrict_bg),
-                        Some(prol_bg),
-                    )
-                } else {
-                    (None, None, None, None, None)
-                };
+            let (residual_bg, coarsen_faces_bg, restrict_bg, prolongate_bg) = if !is_coarsest {
+                let cn = sizes[lvl_idx + 1];
+                let pp = create_init_uniform(
+                    device,
+                    "mg-pair-params",
+                    &MgLevelParams {
+                        n_fine: ln,
+                        n_coarse: cn,
+                        omega: 1.0,
+                        _pad: 0,
+                    },
+                );
+                let res_buf = res_bufs[lvl_idx].as_ref().expect("non-coarsest has res");
+                let residual_bg = make_bg(
+                    device,
+                    "mg-res-bg",
+                    &res_bgl,
+                    &[
+                        buf_entry(0, &sp),
+                        buf_entry(1, level_x(lvl_idx, &buffers.p, &x_bufs)),
+                        buf_entry(2, &rhs_bufs[lvl_idx]),
+                        buf_entry(3, &faces_bufs[lvl_idx]),
+                        buf_entry(4, res_buf),
+                        buf_entry(5, bc_buf),
+                    ],
+                );
+                let coarsen_bg = make_bg(
+                    device,
+                    "mg-coarsen-bg",
+                    &coarsen_bgl,
+                    &[
+                        buf_entry(0, &pp),
+                        buf_entry(1, &faces_bufs[lvl_idx]),
+                        buf_entry(2, &faces_bufs[lvl_idx + 1]),
+                    ],
+                );
+                let restrict_bg = make_bg(
+                    device,
+                    "mg-restrict-bg",
+                    &restrict_bgl,
+                    &[
+                        buf_entry(0, &pp),
+                        buf_entry(1, res_buf),
+                        buf_entry(2, &rhs_bufs[lvl_idx + 1]),
+                        buf_entry(3, level_x(lvl_idx + 1, &buffers.p, &x_bufs)),
+                    ],
+                );
+                let prol_bg = make_bg(
+                    device,
+                    "mg-prol-bg",
+                    &prol_bgl,
+                    &[
+                        buf_entry(0, &pp),
+                        buf_entry(1, level_x(lvl_idx, &buffers.p, &x_bufs)),
+                        buf_entry(2, level_x(lvl_idx + 1, &buffers.p, &x_bufs)),
+                        buf_entry(3, &faces_bufs[lvl_idx]),
+                        buf_entry(4, &faces_bufs[lvl_idx + 1]),
+                        buf_entry(5, bc_buf),
+                    ],
+                );
+                (
+                    Some(residual_bg),
+                    Some(coarsen_bg),
+                    Some(restrict_bg),
+                    Some(prol_bg),
+                )
+            } else {
+                (None, None, None, None)
+            };
 
             levels.push(MgLevel {
                 n: ln,
-                omega,
-                smooth_params: sp,
-                pair_params,
                 smooth_bg,
                 residual_bg,
                 coarsen_faces_bg,
@@ -389,33 +391,7 @@ impl MultigridSolver {
             prolongate_add,
             init_finest_bg,
             levels,
-            last_bc_packed: 0,
             vcycles: DEFAULT_MG_VCYCLES,
-        }
-    }
-
-    pub fn sync_bc(&mut self, queue: &wgpu::Queue, bc_packed: u32) {
-        if self.last_bc_packed == bc_packed {
-            return;
-        }
-        self.last_bc_packed = bc_packed;
-        for level in &self.levels {
-            let data = MgLevelParams {
-                n_fine: level.n,
-                n_coarse: level.n,
-                omega: level.omega,
-                bc_packed,
-            };
-            queue.write_buffer(&level.smooth_params, 0, bytemuck::bytes_of(&data));
-            if let Some((cn, pp_buf)) = &level.pair_params {
-                let pdata = MgLevelParams {
-                    n_fine: level.n,
-                    n_coarse: *cn,
-                    omega: 1.0,
-                    bc_packed,
-                };
-                queue.write_buffer(pp_buf, 0, bytemuck::bytes_of(&pdata));
-            }
         }
     }
 

@@ -5,7 +5,7 @@ use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, MouseScrollDelta, WindowEvent};
 use winit::event_loop::ActiveEventLoop;
-use winit::keyboard::{KeyCode, PhysicalKey};
+use winit::keyboard::PhysicalKey;
 use winit::window::{Window, WindowId};
 
 use crate::config::{
@@ -13,9 +13,11 @@ use crate::config::{
     MIN_WINDOW_WIDTH, SimConfig, ToneMapKind, ViewLayoutState,
 };
 use crate::fluid::GpuFluid;
+use crate::fluid::emitter::EmitterGpu;
 use crate::fluid::fields::GridDims;
 use crate::fluid::solid::ShapeGpu;
 use crate::gpu::GpuContext;
+use crate::input::handle_key_code;
 use crate::layout::WorkspaceLayout;
 use crate::render::Renderer;
 use crate::render::panels::build_panel_uniforms;
@@ -42,6 +44,7 @@ pub struct App {
     views: ViewLayoutState,
     tool: ToolState,
     shapes: Vec<ShapeGpu>,
+    emitters: Vec<EmitterGpu>,
     canvas_input: CanvasInputState,
     prev_sim_uv: Option<[f32; 2]>,
     pending: PendingClears,
@@ -61,6 +64,7 @@ impl App {
             UiAction::ClearTracer => self.pending.tracer = true,
             UiAction::ClearFlow => self.pending.flow = true,
             UiAction::ClearSolids => self.pending.solids = true,
+            UiAction::ClearEmitters => self.pending.emitters = true,
             UiAction::TogglePause => self.sim.paused = !self.sim.paused,
             UiAction::ToggleTuneDrawer => self.tune_open = !self.tune_open,
             UiAction::CloseTuneDrawer => self.tune_open = false,
@@ -72,37 +76,6 @@ impl App {
                 self.canvas_input.cancel_interaction();
                 self.prev_sim_uv = None;
             }
-        }
-    }
-
-    fn handle_key(&mut self, code: KeyCode) {
-        match code {
-            KeyCode::Space => self.sim.paused = !self.sim.paused,
-            KeyCode::Digit1 => self.apply_action(UiAction::SelectTool(ToolKind::Tracer)),
-            KeyCode::Digit2 => self.apply_action(UiAction::SelectTool(ToolKind::Stir)),
-            KeyCode::Digit3 => self.apply_action(UiAction::SelectTool(ToolKind::Temperature)),
-            KeyCode::Digit4 => self.apply_action(UiAction::SelectTool(ToolKind::Solid)),
-            KeyCode::Digit5 => self.apply_action(UiAction::SelectTool(ToolKind::Boundary)),
-            KeyCode::Digit0 => self.views.restore_tracer(),
-            KeyCode::KeyC => self.pending.tracer = true,
-            KeyCode::KeyV => self.pending.flow = true,
-            KeyCode::KeyX => self.pending.solids = true,
-            KeyCode::KeyM => self.tool.context_minimized = !self.tool.context_minimized,
-            KeyCode::KeyT => self.tune_open = !self.tune_open,
-            KeyCode::KeyR => {
-                self.pending.reset_all = true;
-                self.canvas_input.cancel_interaction();
-                self.prev_sim_uv = None;
-            }
-            KeyCode::Escape => {
-                if self.tune_open {
-                    self.tune_open = false;
-                } else {
-                    self.canvas_input.cancel_interaction();
-                    self.prev_sim_uv = None;
-                }
-            }
-            _ => {}
         }
     }
 
@@ -122,15 +95,16 @@ impl App {
             );
             rt.fluid = GpuFluid::new(&rt.gpu.device, target_dims);
             rt.fluid.pressure_solver = self.sim.pressure_solver;
-            rt.fluid.boundary = self.sim.boundary;
+            rt.fluid.boundary = self.sim.boundary.clone();
             rt.renderer.rebind_fields(
                 &rt.gpu.device,
                 &rt.fluid.buffers,
                 &rt.fluid.solid_uniform_buf,
+                &rt.fluid.boundary_uniform_buf,
             );
         }
         rt.fluid.pressure_solver = self.sim.pressure_solver;
-        rt.fluid.boundary = self.sim.boundary;
+        rt.fluid.boundary = self.sim.boundary.clone();
 
         let now = Instant::now();
         let dt = now
@@ -166,6 +140,13 @@ impl App {
         }
 
         let stats = rt.fluid.cached_stats();
+        let sim_side_pt = rt.layout.sim_viewport.w;
+        let emitter_preview = self
+            .canvas_input
+            .active_emitter_preview(&self.tool, sim_side_pt);
+        let hovered_emitter = self
+            .canvas_input
+            .hovered_emitter(&self.tool, &self.emitters);
         let raw_input = rt.egui_state.take_egui_input(&rt.window);
         let mut ui_out = None;
         let full_output = rt.egui_ctx.run_ui(raw_input, |ui| {
@@ -175,6 +156,9 @@ impl App {
                 &mut self.sim,
                 &self.views,
                 &mut self.tool,
+                &self.emitters,
+                emitter_preview,
+                hovered_emitter,
                 stats,
                 self.tune_open,
                 rt.fps_ema,
@@ -195,7 +179,6 @@ impl App {
         }
 
         let dims = rt.fluid.dims();
-        let sim_side_pt = rt.layout.sim_viewport.w;
         let source_step = if substeps > 0 {
             Some(self.canvas_input.build_source_uniform(
                 &self.tool,
@@ -235,10 +218,11 @@ impl App {
         self.pending.apply(
             &mut rt.fluid,
             &mut self.shapes,
+            &mut self.emitters,
             &mut self.sim.boundary,
             &mut encoder,
         );
-        rt.fluid.boundary = self.sim.boundary;
+        rt.fluid.boundary = self.sim.boundary.clone();
 
         let preview = self.canvas_input.active_solid_preview(&self.tool);
         rt.fluid.write_solid_uniform(
@@ -248,6 +232,9 @@ impl App {
             &self.shapes,
             preview,
         );
+        rt.fluid
+            .write_emitter_uniform(&rt.gpu.queue, FIXED_DT, &self.emitters);
+        let bc_hover = self.canvas_input.active_boundary_hover(&self.tool);
 
         if let Some((src_uniform, has_source)) = source_step {
             rt.fluid.write_step_uniforms(
@@ -258,6 +245,7 @@ impl App {
                 self.sim.temp_relax,
                 src_uniform,
             );
+            rt.fluid.write_boundary_uniform(&rt.gpu.queue, bc_hover);
             for _ in 0..substeps {
                 rt.fluid.encode_step(
                     &mut encoder,
@@ -267,6 +255,8 @@ impl App {
                 );
             }
             rt.fluid.schedule_stats_copy(&mut encoder);
+        } else {
+            rt.fluid.write_boundary_uniform(&rt.gpu.queue, bc_hover);
         }
 
         let surface_w = rt.gpu.surface_config.width;
@@ -279,10 +269,13 @@ impl App {
             ToneMapKind::Filmic => 1u32,
             ToneMapKind::Linear => 2u32,
         };
+        let bc_tool = self.tool.active == ToolKind::Boundary;
+        let hide_brush = self.tool.active == ToolKind::Emitter && self.canvas_input.lmb_down;
         let base_flags = (u32::from(self.canvas_input.lmb_down))
             | (u32::from(self.canvas_input.rmb_down) << 1)
             | (tone_bits << 3)
-            | (u32::from(self.tool.active == ToolKind::Boundary) << 5);
+            | (u32::from(bc_tool) << 5)
+            | (u32::from(hide_brush) << 6);
         let panel_uniforms = build_panel_uniforms(
             &rt.layout,
             &self.views,
@@ -292,7 +285,6 @@ impl App {
             brush_radius_uv,
             (self.sim.refraction_pct / 100.0).clamp(0.0, 1.0),
             self.sim.bloom.clamp(0.0, 1.0),
-            self.sim.boundary.pack(),
             self.tool.accent_rgb_f32(self.canvas_input.rmb_down),
             base_flags,
         );
@@ -339,21 +331,18 @@ impl ApplicationHandler for App {
                 DEFAULT_WINDOW_HEIGHT,
             ))
             .with_min_inner_size(LogicalSize::new(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT));
-
-        let window = Arc::new(
-            event_loop
-                .create_window(attrs)
-                .expect("failed to create main window"),
-        );
-
+        let window = Arc::new(event_loop.create_window(attrs).expect("create main window"));
         let gpu = GpuContext::new(window.clone());
-        let dims = GridDims::new(self.sim.vel_grid, self.sim.tracer_grid);
-        let fluid = GpuFluid::new(&gpu.device, dims);
+        let fluid = GpuFluid::new(
+            &gpu.device,
+            GridDims::new(self.sim.vel_grid, self.sim.tracer_grid),
+        );
         let renderer = Renderer::new(
             &gpu.device,
             gpu.surface_config.format,
             &fluid.buffers,
             &fluid.solid_uniform_buf,
+            &fluid.boundary_uniform_buf,
         );
 
         let egui_ctx = egui::Context::default();
@@ -435,6 +424,8 @@ impl ApplicationHandler for App {
                 } else {
                     rt.layout.map_pointer_to_sim(pt)
                 };
+                self.canvas_input
+                    .apply_boundary_drag(&self.tool, &mut self.sim.boundary);
             }
             WindowEvent::CursorLeft { .. } => {
                 self.canvas_input.pointer_pt = None;
@@ -450,11 +441,14 @@ impl ApplicationHandler for App {
                 {
                     return;
                 }
+                let sim_side_pt = rt.layout.sim_viewport.w;
                 self.canvas_input.handle_mouse_button(
-                    &self.tool,
+                    &mut self.tool,
                     &mut self.shapes,
+                    &mut self.emitters,
                     &mut self.sim.boundary,
                     &mut self.prev_sim_uv,
+                    sim_side_pt,
                     button,
                     pressed,
                 );
@@ -478,7 +472,16 @@ impl ApplicationHandler for App {
                     && !rt.egui_ctx.egui_wants_keyboard_input()
                     && let PhysicalKey::Code(code) = event.physical_key
                 {
-                    self.handle_key(code);
+                    handle_key_code(
+                        code,
+                        &mut self.sim,
+                        &mut self.views,
+                        &mut self.tool,
+                        &mut self.canvas_input,
+                        &mut self.prev_sim_uv,
+                        &mut self.pending,
+                        &mut self.tune_open,
+                    );
                 }
             }
             WindowEvent::RedrawRequested => {

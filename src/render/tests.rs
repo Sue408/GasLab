@@ -51,6 +51,7 @@ fn headless_hdr_bloom_pipeline_executes_cleanly_on_gpu() {
         &bloom.display_bgl,
         &fluid.buffers,
         &fluid.solid_uniform_buf,
+        &fluid.boundary_uniform_buf,
     );
     let u = PanelUniform {
         rect_px: [0.0, 0.0, 128.0, 128.0],
@@ -63,8 +64,7 @@ fn headless_hdr_bloom_pipeline_executes_cleanly_on_gpu() {
         accent_rgb: [0.38, 0.92, 0.83],
         flags: 4,
         bloom: 0.5,
-        bc_packed: 0,
-        _pad: [0; 2],
+        _pad: [0; 3],
     };
     panels.write_panels(&queue, &[u]);
 

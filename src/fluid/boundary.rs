@@ -1,3 +1,8 @@
+use bytemuck::{Pod, Zeroable};
+
+pub const EDGE_BINS: usize = 64;
+const EDGE_BINS_U8: u8 = 64;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u32)]
 pub enum BoundaryKind {
@@ -10,21 +15,14 @@ impl BoundaryKind {
     pub const fn label(self) -> &'static str {
         match self {
             Self::Wall => "Wall",
-            Self::Inflow => "In",
-            Self::Outflow => "Out",
-        }
-    }
-
-    pub const fn cycle_next(self) -> Self {
-        match self {
-            Self::Wall => Self::Inflow,
-            Self::Inflow => Self::Outflow,
-            Self::Outflow => Self::Wall,
+            Self::Inflow => "Inflow",
+            Self::Outflow => "Outflow",
         }
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[repr(u32)]
 pub enum BoundaryEdge {
     Left = 0,
     Right = 1,
@@ -43,24 +41,69 @@ impl BoundaryEdge {
             Self::Bottom => "Bottom",
         }
     }
+}
 
-    pub const fn opposite(self) -> Self {
-        match self {
-            Self::Left => Self::Right,
-            Self::Right => Self::Left,
-            Self::Top => Self::Bottom,
-            Self::Bottom => Self::Top,
-        }
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BoundaryPort {
+    pub edge: BoundaryEdge,
+    pub b0: u8,
+    pub b1: u8,
+    pub kind: BoundaryKind,
+    pub speed: f32,
+}
+
+impl BoundaryPort {
+    pub fn t0(self) -> f32 {
+        f32::from(self.b0) / EDGE_BINS as f32
+    }
+
+    pub fn t1(self) -> f32 {
+        f32::from(self.b1) / EDGE_BINS as f32
+    }
+
+    pub fn width_pct(self) -> f32 {
+        f32::from(self.b1.saturating_sub(self.b0)) / EDGE_BINS as f32 * 100.0
+    }
+
+    pub fn contains_bin(self, bin: u8) -> bool {
+        bin >= self.b0 && bin < self.b1
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EdgeHit {
+    pub edge: BoundaryEdge,
+    pub t: f32,
+    pub bin: u8,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+pub struct BoundaryUniform {
+    /// bit0 = has_outflow, bit1 = has_inflow
+    pub flags: u32,
+    /// edge (0..3, 4=none) | (kind << 4)
+    pub hover_meta: u32,
+    /// edge (0..3, 4=none) | (kind << 4)
+    pub selected_meta: u32,
+    pub _pad: u32,
+    /// [hover_t0, hover_t1, sel_t0, sel_t1]
+    pub overlay_ranges: [f32; 4],
+    /// bins[k] = [left, right, top, bottom] for bin k in 0..64:
+    /// > 0.0 => Inflow speed, 0.0 => Wall, < 0.0 => Outflow
+    pub bins: [[f32; 4]; EDGE_BINS],
+}
+
+impl Default for BoundaryUniform {
+    fn default() -> Self {
+        Self::zeroed()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct BoundaryConfig {
-    pub left: BoundaryKind,
-    pub right: BoundaryKind,
-    pub top: BoundaryKind,
-    pub bottom: BoundaryKind,
-    pub inflow_speed: f32,
+    pub ports: Vec<BoundaryPort>,
+    pub selected: Option<usize>,
 }
 
 impl Default for BoundaryConfig {
@@ -70,106 +113,220 @@ impl Default for BoundaryConfig {
 }
 
 impl BoundaryConfig {
-    pub const fn closed() -> Self {
+    pub fn closed() -> Self {
         Self {
-            left: BoundaryKind::Wall,
-            right: BoundaryKind::Wall,
-            top: BoundaryKind::Wall,
-            bottom: BoundaryKind::Wall,
-            inflow_speed: 0.85,
+            ports: Vec::new(),
+            selected: None,
         }
     }
 
-    pub const fn wind_tunnel(inflow_speed: f32) -> Self {
+    pub fn wind_tunnel(inflow_speed: f32) -> Self {
         Self {
-            left: BoundaryKind::Inflow,
-            right: BoundaryKind::Outflow,
-            top: BoundaryKind::Wall,
-            bottom: BoundaryKind::Wall,
-            inflow_speed,
+            ports: vec![
+                BoundaryPort {
+                    edge: BoundaryEdge::Left,
+                    b0: 0,
+                    b1: EDGE_BINS_U8,
+                    kind: BoundaryKind::Inflow,
+                    speed: inflow_speed.clamp(0.10, 2.50),
+                },
+                BoundaryPort {
+                    edge: BoundaryEdge::Right,
+                    b0: 0,
+                    b1: EDGE_BINS_U8,
+                    kind: BoundaryKind::Outflow,
+                    speed: 0.0,
+                },
+            ],
+            selected: Some(0),
         }
     }
 
-    pub const fn open_top(inflow_speed: f32) -> Self {
+    pub fn open_top() -> Self {
         Self {
-            left: BoundaryKind::Wall,
-            right: BoundaryKind::Wall,
-            top: BoundaryKind::Outflow,
-            bottom: BoundaryKind::Wall,
-            inflow_speed,
+            ports: vec![BoundaryPort {
+                edge: BoundaryEdge::Top,
+                b0: 0,
+                b1: EDGE_BINS_U8,
+                kind: BoundaryKind::Outflow,
+                speed: 0.0,
+            }],
+            selected: Some(0),
         }
     }
 
-    pub const fn get(self, edge: BoundaryEdge) -> BoundaryKind {
-        match edge {
-            BoundaryEdge::Left => self.left,
-            BoundaryEdge::Right => self.right,
-            BoundaryEdge::Top => self.top,
-            BoundaryEdge::Bottom => self.bottom,
+    pub fn has_outflow(&self) -> bool {
+        self.ports.iter().any(|p| p.kind == BoundaryKind::Outflow)
+    }
+
+    pub fn has_inflow(&self) -> bool {
+        self.ports.iter().any(|p| p.kind == BoundaryKind::Inflow)
+    }
+
+    pub fn inflow_blocked_by_no_outflow(&self) -> bool {
+        self.has_inflow() && !self.has_outflow()
+    }
+
+    pub fn selected_port(&self) -> Option<BoundaryPort> {
+        self.selected.and_then(|idx| self.ports.get(idx).copied())
+    }
+
+    pub fn set_selected_speed(&mut self, speed: f32) {
+        if let Some(idx) = self.selected
+            && let Some(port) = self.ports.get_mut(idx)
+            && port.kind == BoundaryKind::Inflow
+        {
+            port.speed = speed.clamp(0.10, 2.50);
         }
     }
 
-    fn set_raw(&mut self, edge: BoundaryEdge, kind: BoundaryKind) {
-        match edge {
-            BoundaryEdge::Left => self.left = kind,
-            BoundaryEdge::Right => self.right = kind,
-            BoundaryEdge::Top => self.top = kind,
-            BoundaryEdge::Bottom => self.bottom = kind,
+    pub fn port_index_at(&self, edge: BoundaryEdge, bin: u8) -> Option<usize> {
+        self.ports
+            .iter()
+            .position(|p| p.edge == edge && p.contains_bin(bin))
+    }
+
+    pub fn span_for_brush(center_t: f32, width_pct: f32) -> (u8, u8) {
+        let count = ((width_pct / 100.0) * EDGE_BINS as f32)
+            .round()
+            .clamp(1.0, EDGE_BINS as f32) as u8;
+        if count >= EDGE_BINS_U8 {
+            return (0, EDGE_BINS_U8);
         }
+        let center_f = center_t.clamp(0.0, 1.0) * EDGE_BINS as f32;
+        let max_start = EDGE_BINS_U8 - count;
+        let b0 = (center_f - f32::from(count) * 0.5)
+            .round()
+            .clamp(0.0, f32::from(max_start)) as u8;
+        (b0, b0 + count)
     }
 
-    pub const fn has_outflow(self) -> bool {
-        matches!(self.left, BoundaryKind::Outflow)
-            || matches!(self.right, BoundaryKind::Outflow)
-            || matches!(self.top, BoundaryKind::Outflow)
-            || matches!(self.bottom, BoundaryKind::Outflow)
-    }
+    /// Paints [b0, b1) on `edge` with `kind`:
+    /// - Carves/splits any conflicting ports (or all ports if `kind == Wall`).
+    /// - Automatically merges touching or overlapping ports of the same `kind` into 1 object.
+    /// - Selects the resulting merged port when painting Inflow/Outflow.
+    pub fn paint_span(
+        &mut self,
+        edge: BoundaryEdge,
+        b0: u8,
+        b1: u8,
+        kind: BoundaryKind,
+        speed: f32,
+    ) {
+        let b0 = b0.min(EDGE_BINS_U8);
+        let b1 = b1.min(EDGE_BINS_U8);
+        if b0 >= b1 {
+            return;
+        }
 
-    pub const fn has_inflow(self) -> bool {
-        matches!(self.left, BoundaryKind::Inflow)
-            || matches!(self.right, BoundaryKind::Inflow)
-            || matches!(self.top, BoundaryKind::Inflow)
-            || matches!(self.bottom, BoundaryKind::Inflow)
-    }
+        let prev_sel = self.selected_port();
+        let mut next = Vec::with_capacity(self.ports.len() + 2);
+        let mut merge_b0 = b0;
+        let mut merge_b1 = b1;
 
-    /// Sets an edge while enforcing incompressible well-posedness:
-    /// - Setting an edge to Inflow with no Outflow automatically opens the opposite edge.
-    /// - Closing the last Outflow while Inflow edges remain resets those Inflow edges to Wall.
-    pub fn set_edge(&mut self, edge: BoundaryEdge, kind: BoundaryKind) {
-        self.set_raw(edge, kind);
-        match kind {
-            BoundaryKind::Inflow => {
-                if !self.has_outflow() {
-                    self.set_raw(edge.opposite(), BoundaryKind::Outflow);
+        for p in self.ports.drain(..) {
+            if p.edge != edge {
+                next.push(p);
+                continue;
+            }
+            if kind != BoundaryKind::Wall && p.kind == kind && p.b0 <= b1 && b0 <= p.b1 {
+                merge_b0 = merge_b0.min(p.b0);
+                merge_b1 = merge_b1.max(p.b1);
+                continue;
+            }
+            // Different kind or erasing to Wall: carve [b0, b1) out of `p`
+            if p.b1 <= b0 || p.b0 >= b1 {
+                next.push(p);
+            } else {
+                if p.b0 < b0 {
+                    next.push(BoundaryPort { b1: b0, ..p });
+                }
+                if p.b1 > b1 {
+                    next.push(BoundaryPort { b0: b1, ..p });
                 }
             }
-            BoundaryKind::Wall => {
-                if !self.has_outflow() && self.has_inflow() {
-                    for e in BoundaryEdge::ALL {
-                        if self.get(e) == BoundaryKind::Inflow {
-                            self.set_raw(e, BoundaryKind::Wall);
-                        }
-                    }
-                }
-            }
-            BoundaryKind::Outflow => {}
+        }
+
+        let mut newly_merged = None;
+        if kind != BoundaryKind::Wall {
+            let port = BoundaryPort {
+                edge,
+                b0: merge_b0,
+                b1: merge_b1,
+                kind,
+                speed: if kind == BoundaryKind::Inflow {
+                    speed.clamp(0.10, 2.50)
+                } else {
+                    0.0
+                },
+            };
+            newly_merged = Some(port);
+            next.push(port);
+        }
+
+        next.sort_by_key(|p| (p.edge, p.b0));
+        self.ports = next;
+
+        if let Some(target) = newly_merged {
+            self.selected = self
+                .ports
+                .iter()
+                .position(|p| p.edge == target.edge && p.b0 == target.b0 && p.b1 == target.b1);
+        } else if let Some(prev) = prev_sel {
+            self.selected = self
+                .ports
+                .iter()
+                .position(|p| p.edge == prev.edge && p.b0 < prev.b1 && prev.b0 < p.b1);
+        } else {
+            self.selected = None;
         }
     }
 
-    pub fn cycle_edge(&mut self, edge: BoundaryEdge) {
-        let next = self.get(edge).cycle_next();
-        self.set_edge(edge, next);
+    pub fn set_whole_edge(&mut self, edge: BoundaryEdge, kind: BoundaryKind, speed: f32) {
+        self.paint_span(edge, 0, EDGE_BINS_U8, kind, speed);
     }
 
-    pub const fn pack(self) -> u32 {
-        (self.left as u32)
-            | ((self.right as u32) << 2)
-            | ((self.top as u32) << 4)
-            | ((self.bottom as u32) << 6)
+    pub fn to_uniform(
+        &self,
+        hover: Option<(BoundaryEdge, u8, u8, BoundaryKind)>,
+    ) -> BoundaryUniform {
+        let mut u = BoundaryUniform::default();
+        let has_out = self.has_outflow();
+        let has_in = self.has_inflow();
+        u.flags = u32::from(has_out) | (u32::from(has_in) << 1);
+
+        for p in &self.ports {
+            let edge_idx = p.edge as usize;
+            let val = match p.kind {
+                BoundaryKind::Wall => 0.0,
+                BoundaryKind::Inflow => p.speed.max(0.05),
+                BoundaryKind::Outflow => -1.0,
+            };
+            for k in usize::from(p.b0)..usize::from(p.b1).min(EDGE_BINS) {
+                u.bins[k][edge_idx] = val;
+            }
+        }
+
+        if let Some((edge, b0, b1, kind)) = hover {
+            u.hover_meta = (edge as u32) | ((kind as u32) << 4);
+            u.overlay_ranges[0] = f32::from(b0) / EDGE_BINS as f32;
+            u.overlay_ranges[1] = f32::from(b1) / EDGE_BINS as f32;
+        } else {
+            u.hover_meta = 4;
+        }
+
+        if let Some(sel) = self.selected_port() {
+            u.selected_meta = (sel.edge as u32) | ((sel.kind as u32) << 4);
+            u.overlay_ranges[2] = sel.t0();
+            u.overlay_ranges[3] = sel.t1();
+        } else {
+            u.selected_meta = 4;
+        }
+        u
     }
 
     /// Detects whether a normalized sim UV coordinate lies near one of the 4 outer edges.
-    pub fn hit_test_edge(uv: [f32; 2]) -> Option<BoundaryEdge> {
+    pub fn hit_test_edge(uv: [f32; 2]) -> Option<EdgeHit> {
         const MARGIN: f32 = 0.14;
         let dl = uv[0];
         let dr = 1.0 - uv[0];
@@ -179,15 +336,17 @@ impl BoundaryConfig {
         if min_d > MARGIN {
             return None;
         }
-        if (min_d - dl).abs() < 1e-6 {
-            Some(BoundaryEdge::Left)
+        let (edge, t) = if (min_d - dl).abs() < 1e-6 {
+            (BoundaryEdge::Left, uv[1].clamp(0.0, 1.0))
         } else if (min_d - dr).abs() < 1e-6 {
-            Some(BoundaryEdge::Right)
+            (BoundaryEdge::Right, uv[1].clamp(0.0, 1.0))
         } else if (min_d - dt).abs() < 1e-6 {
-            Some(BoundaryEdge::Top)
+            (BoundaryEdge::Top, uv[0].clamp(0.0, 1.0))
         } else {
-            Some(BoundaryEdge::Bottom)
-        }
+            (BoundaryEdge::Bottom, uv[0].clamp(0.0, 1.0))
+        };
+        let bin = ((t * EDGE_BINS as f32).floor() as u32).min((EDGE_BINS - 1) as u32) as u8;
+        Some(EdgeHit { edge, t, bin })
     }
 }
 
@@ -196,54 +355,39 @@ mod tests {
     use super::*;
 
     #[test]
-    fn inflow_auto_opens_opposite_edge_and_closing_last_outflow_clears_inflow() {
+    fn boundary_uniform_size_matches_wgsl() {
+        assert_eq!(std::mem::size_of::<BoundaryUniform>(), 1056);
+    }
+
+    #[test]
+    fn adjacent_and_overlapping_ports_merge_into_single_object_and_carve_splits() {
         let mut bc = BoundaryConfig::closed();
-        bc.set_edge(BoundaryEdge::Left, BoundaryKind::Inflow);
-        assert_eq!(bc.left, BoundaryKind::Inflow);
-        assert_eq!(bc.right, BoundaryKind::Outflow);
-        assert!(bc.has_outflow());
+        bc.paint_span(BoundaryEdge::Left, 10, 20, BoundaryKind::Inflow, 0.8);
+        assert_eq!(bc.ports.len(), 1);
+        assert_eq!(bc.selected, Some(0));
 
-        // Closing the only Outflow edge resets active Inflow to Wall for mass conservation.
-        bc.set_edge(BoundaryEdge::Right, BoundaryKind::Wall);
-        assert_eq!(bc.left, BoundaryKind::Wall);
-        assert_eq!(bc.right, BoundaryKind::Wall);
-        assert!(!bc.has_inflow());
+        // Adjacent paint [20, 30) merges into single port [10, 30)
+        bc.paint_span(BoundaryEdge::Left, 20, 30, BoundaryKind::Inflow, 1.2);
+        assert_eq!(bc.ports.len(), 1);
+        assert_eq!(bc.ports[0].b0, 10);
+        assert_eq!(bc.ports[0].b1, 30);
+        assert!((bc.ports[0].speed - 1.2).abs() < 1e-5);
+
+        // Editing selected speed adjusts the entire merged object
+        bc.set_selected_speed(1.75);
+        assert!((bc.ports[0].speed - 1.75).abs() < 1e-5);
+
+        // Erasing middle [16, 22) splits cleanly into two independent ports
+        bc.paint_span(BoundaryEdge::Left, 16, 22, BoundaryKind::Wall, 0.0);
+        assert_eq!(bc.ports.len(), 2);
+        assert_eq!((bc.ports[0].b0, bc.ports[0].b1), (10, 16));
+        assert_eq!((bc.ports[1].b0, bc.ports[1].b1), (22, 30));
     }
 
     #[test]
-    fn pack_matches_wgsl_bit_layout() {
-        let bc = BoundaryConfig {
-            left: BoundaryKind::Inflow,
-            right: BoundaryKind::Outflow,
-            top: BoundaryKind::Wall,
-            bottom: BoundaryKind::Outflow,
-            inflow_speed: 1.0,
-        };
-        let p = bc.pack();
-        assert_eq!(p & 3, 1);
-        assert_eq!((p >> 2) & 3, 2);
-        assert_eq!((p >> 4) & 3, 0);
-        assert_eq!((p >> 6) & 3, 2);
-    }
-
-    #[test]
-    fn edge_hit_test_identifies_four_borders_and_ignores_center() {
-        assert_eq!(
-            BoundaryConfig::hit_test_edge([0.04, 0.5]),
-            Some(BoundaryEdge::Left)
-        );
-        assert_eq!(
-            BoundaryConfig::hit_test_edge([0.96, 0.5]),
-            Some(BoundaryEdge::Right)
-        );
-        assert_eq!(
-            BoundaryConfig::hit_test_edge([0.5, 0.05]),
-            Some(BoundaryEdge::Top)
-        );
-        assert_eq!(
-            BoundaryConfig::hit_test_edge([0.5, 0.95]),
-            Some(BoundaryEdge::Bottom)
-        );
-        assert_eq!(BoundaryConfig::hit_test_edge([0.5, 0.5]), None);
+    fn brush_span_reaches_full_edge_at_100_pct() {
+        assert_eq!(BoundaryConfig::span_for_brush(0.3, 100.0), (0, 64));
+        let (b0, b1) = BoundaryConfig::span_for_brush(0.5, 25.0);
+        assert_eq!(b1 - b0, 16);
     }
 }

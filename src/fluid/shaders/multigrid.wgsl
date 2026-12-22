@@ -9,29 +9,28 @@ struct SimParams {
     temp_max: f32,
     vel_blocks: u32,
     tracer_blocks: u32,
-    bc_packed: u32,
-    inflow_speed: f32,
+    _pad0: u32,
+    _pad1: u32,
 };
 
 struct MgLevelParams {
     n_fine: u32,
     n_coarse: u32,
     omega: f32,
-    bc_packed: u32,
+    _pad: u32,
+};
+
+struct BoundaryUniform {
+    flags: u32,
+    hover_meta: u32,
+    selected_meta: u32,
+    _pad: u32,
+    overlay_ranges: vec4<f32>,
+    bins: array<vec4<f32>, 64>,
 };
 
 const FULL_SOLID: f32 = 0.98;
 const DIAG_EPS: f32 = 1e-6;
-
-fn open_dirichlet_diag(i: u32, j: u32, n: u32, bc: u32) -> f32 {
-    // Face-centered Dirichlet p = 0 on outer boundary -> w_dir = 2.0 at every MG level.
-    var extra = 0.0;
-    if i == 0u && (bc & 3u) == 2u { extra += 2.0; }
-    if i + 1u == n && ((bc >> 2u) & 3u) == 2u { extra += 2.0; }
-    if j == 0u && ((bc >> 4u) & 3u) == 2u { extra += 2.0; }
-    if j + 1u == n && ((bc >> 6u) & 3u) == 2u { extra += 2.0; }
-    return extra;
-}
 
 // --- Group 0: Init finest level from div + solid_fraction ---
 @group(0) @binding(0) var<uniform> sim_params: SimParams;
@@ -106,6 +105,35 @@ fn mg_coarsen_faces(@builtin(global_invocation_id) gid: vec3<u32>) {
 @group(0) @binding(1) var<storage, read_write> x_lvl: array<f32>;
 @group(0) @binding(2) var<storage, read> rhs_lvl: array<f32>;
 @group(0) @binding(3) var<storage, read> faces_lvl: array<vec2<f32>>;
+@group(0) @binding(4) var<uniform> bc_smooth: BoundaryUniform;
+
+fn edge_open_frac_smooth(edge: u32, cell_idx: u32, n: u32) -> f32 {
+    if n >= 64u {
+        let k = min((cell_idx * 64u) / n, 63u);
+        return select(0.0, 1.0, bc_smooth.bins[k][edge] < 0.0);
+    }
+    let span = 64u / n;
+    let k0 = cell_idx * span;
+    var open = 0u;
+    for (var d = 0u; d < span; d += 1u) {
+        if bc_smooth.bins[k0 + d][edge] < 0.0 {
+            open += 1u;
+        }
+    }
+    return f32(open) / f32(span);
+}
+
+fn open_diag_smooth(i: u32, j: u32, n: u32) -> f32 {
+    if (bc_smooth.flags & 1u) == 0u {
+        return 0.0;
+    }
+    var extra = 0.0;
+    if i == 0u { extra += 2.0 * edge_open_frac_smooth(0u, j, n); }
+    if i + 1u == n { extra += 2.0 * edge_open_frac_smooth(1u, j, n); }
+    if j == 0u { extra += 2.0 * edge_open_frac_smooth(2u, i, n); }
+    if j + 1u == n { extra += 2.0 * edge_open_frac_smooth(3u, i, n); }
+    return extra;
+}
 
 fn smooth_color(gid: vec3<u32>, color: u32) {
     let n = lvl.n_fine;
@@ -126,7 +154,7 @@ fn smooth_color(gid: vec3<u32>, color: u32) {
         x_lvl[idx] = 0.0;
         return;
     }
-    let diag = interior_diag + open_dirichlet_diag(i, j, n, lvl.bc_packed);
+    let diag = interior_diag + open_diag_smooth(i, j, n);
 
     var sum_nb = 0.0;
     if wl > 0.0 {
@@ -177,7 +205,7 @@ fn mg_solve_coarsest(@builtin(local_invocation_id) lid: vec3<u32>) {
     let wl = select(0.0, sh_faces[idx - 1u].x, i > 0u);
     let wu = select(0.0, sh_faces[idx - 4u].y, j > 0u);
     let interior_diag = wl + wr + wu + wd;
-    let diag = select(0.0, interior_diag + open_dirichlet_diag(i, j, 4u, lvl.bc_packed), interior_diag >= DIAG_EPS);
+    let diag = select(0.0, interior_diag + open_diag_smooth(i, j, 4u), interior_diag >= DIAG_EPS);
     let my_color = (i + j) & 1u;
 
     for (var iter = 0u; iter < 24u; iter += 1u) {
@@ -207,6 +235,23 @@ fn mg_solve_coarsest(@builtin(local_invocation_id) lid: vec3<u32>) {
 @group(0) @binding(2) var<storage, read> rhs_res_in: array<f32>;
 @group(0) @binding(3) var<storage, read> faces_res_in: array<vec2<f32>>;
 @group(0) @binding(4) var<storage, read_write> res_out: array<f32>;
+@group(0) @binding(5) var<uniform> bc_res: BoundaryUniform;
+
+fn edge_open_frac_res(edge: u32, cell_idx: u32, n: u32) -> f32 {
+    if n >= 64u {
+        let k = min((cell_idx * 64u) / n, 63u);
+        return select(0.0, 1.0, bc_res.bins[k][edge] < 0.0);
+    }
+    let span = 64u / n;
+    let k0 = cell_idx * span;
+    var open = 0u;
+    for (var d = 0u; d < span; d += 1u) {
+        if bc_res.bins[k0 + d][edge] < 0.0 {
+            open += 1u;
+        }
+    }
+    return f32(open) / f32(span);
+}
 
 @compute @workgroup_size(8, 8)
 fn mg_compute_residual(@builtin(global_invocation_id) gid: vec3<u32>) {
@@ -227,7 +272,14 @@ fn mg_compute_residual(@builtin(global_invocation_id) gid: vec3<u32>) {
         res_out[idx] = 0.0;
         return;
     }
-    let diag = interior_diag + open_dirichlet_diag(i, j, n, lvl.bc_packed);
+    var extra = 0.0;
+    if (bc_res.flags & 1u) != 0u {
+        if i == 0u { extra += 2.0 * edge_open_frac_res(0u, j, n); }
+        if i + 1u == n { extra += 2.0 * edge_open_frac_res(1u, j, n); }
+        if j == 0u { extra += 2.0 * edge_open_frac_res(2u, i, n); }
+        if j + 1u == n { extra += 2.0 * edge_open_frac_res(3u, i, n); }
+    }
+    let diag = interior_diag + extra;
 
     var sum_nb = 0.0;
     if wl > 0.0 {
@@ -277,6 +329,26 @@ fn mg_restrict(@builtin(global_invocation_id) gid: vec3<u32>) {
 @group(0) @binding(2) var<storage, read> x_coarse_prol: array<f32>;
 @group(0) @binding(3) var<storage, read> faces_fine_prol: array<vec2<f32>>;
 @group(0) @binding(4) var<storage, read> faces_coarse_prol: array<vec2<f32>>;
+@group(0) @binding(5) var<uniform> bc_prol: BoundaryUniform;
+
+fn edge_open_frac_prol(edge: u32, cell_idx: u32, n: u32) -> f32 {
+    if (bc_prol.flags & 1u) == 0u {
+        return 0.0;
+    }
+    if n >= 64u {
+        let k = min((cell_idx * 64u) / n, 63u);
+        return select(0.0, 1.0, bc_prol.bins[k][edge] < 0.0);
+    }
+    let span = 64u / n;
+    let k0 = cell_idx * span;
+    var open = 0u;
+    for (var d = 0u; d < span; d += 1u) {
+        if bc_prol.bins[k0 + d][edge] < 0.0 {
+            open += 1u;
+        }
+    }
+    return f32(open) / f32(span);
+}
 
 @compute @workgroup_size(8, 8)
 fn mg_prolongate_add(@builtin(global_invocation_id) gid: vec3<u32>) {
@@ -322,13 +394,13 @@ fn mg_prolongate_add(@builtin(global_invocation_id) gid: vec3<u32>) {
     let nj = select(select(cj, cj - 1u, cj > 0u), min(cj + 1u, nc - 1u), go_down);
 
     let dir_x = select(
-        ci == 0u && (lvl.bc_packed & 3u) == 2u,
-        ci + 1u == nc && ((lvl.bc_packed >> 2u) & 3u) == 2u,
+        select(0.0, edge_open_frac_prol(0u, cj, nc), ci == 0u),
+        select(0.0, edge_open_frac_prol(1u, cj, nc), ci + 1u == nc),
         go_right,
     );
     let dir_y = select(
-        cj == 0u && ((lvl.bc_packed >> 4u) & 3u) == 2u,
-        cj + 1u == nc && ((lvl.bc_packed >> 6u) & 3u) == 2u,
+        select(0.0, edge_open_frac_prol(2u, ci, nc), cj == 0u),
+        select(0.0, edge_open_frac_prol(3u, ci, nc), cj + 1u == nc),
         go_down,
     );
 
@@ -338,16 +410,16 @@ fn mg_prolongate_add(@builtin(global_invocation_id) gid: vec3<u32>) {
     if open_x {
         val += 3.0 * x_coarse_prol[cj * nc + ni];
         w_sum += 3.0;
-    } else if dir_x {
-        val += 3.0 * (-x00);
-        w_sum += 3.0;
+    } else if dir_x > 0.0 {
+        val += (3.0 * dir_x) * (-x00);
+        w_sum += 3.0 * dir_x;
     }
     if open_y {
         val += 3.0 * x_coarse_prol[nj * nc + ci];
         w_sum += 3.0;
-    } else if dir_y {
-        val += 3.0 * (-x00);
-        w_sum += 3.0;
+    } else if dir_y > 0.0 {
+        val += (3.0 * dir_y) * (-x00);
+        w_sum += 3.0 * dir_y;
     }
     if open_x && open_y {
         // Also verify connectivity from the axial neighbors into the diagonal cell
