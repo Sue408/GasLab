@@ -1,6 +1,6 @@
 # GasLab 设计文档（草稿）
 
-> 状态：草稿（GUI 与交互以 [`ui-demo.html`](./ui-demo.html) 为准）  
+> 状态：M0 / M1 / M2 已完成（GUI 与交互以 [`ui-demo.html`](./ui-demo.html) 为准）  
 > 日期：2026-12-22  
 > 项目目录：`F:\Projects\GasLab`
 

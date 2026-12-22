@@ -72,12 +72,6 @@ pub enum SolidShapeKind {
     Rect,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TempMode {
-    Heat,
-    Cool,
-}
-
 #[derive(Debug, Clone, Copy)]
 pub struct TracerSwatch {
     pub name: &'static str,
@@ -126,7 +120,6 @@ pub struct ToolState {
     pub tracer_radius_px: f32,
     pub stir_strength: f32,
     pub stir_radius_px: f32,
-    pub temp_mode: TempMode,
     pub temp_power: f32,
     pub temp_radius_px: f32,
     pub solid_shape: SolidShapeKind,
@@ -143,7 +136,6 @@ impl Default for ToolState {
             tracer_radius_px: 18.0,
             stir_strength: 0.70,
             stir_radius_px: 26.0,
-            temp_mode: TempMode::Heat,
             temp_power: 0.45,
             temp_radius_px: 22.0,
             solid_shape: SolidShapeKind::Circle,
@@ -182,14 +174,17 @@ impl ToolState {
         }
     }
 
-    pub fn accent_rgb_f32(&self) -> [f32; 3] {
+    pub fn accent_rgb_f32(&self, rmb_down: bool) -> [f32; 3] {
         match self.active {
             ToolKind::Tracer => self.current_swatch().rgb_f32(),
             ToolKind::Stir => [98.0 / 255.0, 234.0 / 255.0, 211.0 / 255.0],
-            ToolKind::Temperature => match self.temp_mode {
-                TempMode::Heat => [251.0 / 255.0, 113.0 / 255.0, 133.0 / 255.0],
-                TempMode::Cool => [125.0 / 255.0, 211.0 / 255.0, 252.0 / 255.0],
-            },
+            ToolKind::Temperature => {
+                if rmb_down {
+                    [125.0 / 255.0, 211.0 / 255.0, 252.0 / 255.0]
+                } else {
+                    [251.0 / 255.0, 113.0 / 255.0, 133.0 / 255.0]
+                }
+            }
             ToolKind::Solid => [246.0 / 255.0, 189.0 / 255.0, 79.0 / 255.0],
         }
     }
@@ -248,20 +243,8 @@ impl CanvasInputState {
             ToolKind::Tracer if self.lmb_down => (1u32, tool.tracer_release),
             ToolKind::Tracer if self.rmb_down => (2u32, 1.0),
             ToolKind::Stir if self.lmb_down => (3u32, tool.stir_strength),
-            ToolKind::Temperature if self.lmb_down => {
-                let m = match tool.temp_mode {
-                    TempMode::Heat => 4u32,
-                    TempMode::Cool => 5u32,
-                };
-                (m, tool.temp_power)
-            }
-            ToolKind::Temperature if self.rmb_down => {
-                let m = match tool.temp_mode {
-                    TempMode::Heat => 5u32,
-                    TempMode::Cool => 4u32,
-                };
-                (m, tool.temp_power)
-            }
+            ToolKind::Temperature if self.lmb_down => (4u32, tool.temp_power),
+            ToolKind::Temperature if self.rmb_down => (5u32, tool.temp_power),
             _ => (0u32, 0.0),
         };
 

@@ -1,6 +1,6 @@
 use crate::config::{PressureSolverKind, SimConfig, ToneMapKind};
 use crate::layout::WorkspaceLayout;
-use crate::tool::{SolidShapeKind, TRACER_SWATCHES, TempMode, ToolKind, ToolState};
+use crate::tool::{SolidShapeKind, TRACER_SWATCHES, ToolKind, ToolState};
 use crate::ui::{UiAction, theme};
 use egui::{
     Align, Align2, Area, Button, Color32, Context, CornerRadius, Frame, Id, Layout, Margin, Order,
@@ -21,7 +21,8 @@ pub fn draw_context_card(
             .pivot(Align2::LEFT_BOTTOM)
             .order(Order::Middle)
             .show(ctx, |ui| {
-                Frame::NONE
+                let mut expand = false;
+                let resp = Frame::NONE
                     .fill(theme::BG_CARD)
                     .stroke(Stroke::new(1.0, theme::LINE_STRONG))
                     .corner_radius(CornerRadius::same(10))
@@ -38,10 +39,15 @@ pub fn draw_context_card(
                                 .min_size(vec2(22.0, 20.0))
                                 .corner_radius(CornerRadius::same(6));
                             if ui.add(btn).on_hover_text("Expand tool panel (M)").clicked() {
-                                actions.push(UiAction::ToggleContextCard);
+                                expand = true;
                             }
                         });
-                    });
+                    })
+                    .response
+                    .interact(Sense::click());
+                if expand || resp.clicked() {
+                    actions.push(UiAction::ToggleContextCard);
+                }
             });
         return;
     }
@@ -148,13 +154,22 @@ pub fn draw_context_card(
                             );
                         }
                         ToolKind::Temperature => {
-                            label_row(ui, "Mode", "Left / Right");
-                            segmented_pair(
-                                ui,
-                                ("Heat · LMB", TempMode::Heat),
-                                ("Cool · RMB", TempMode::Cool),
-                                &mut tool.temp_mode,
-                            );
+                            label_row(ui, "Controls", "LMB / RMB");
+                            ui.horizontal(|ui| {
+                                let w = (ui.available_width() - 6.0) * 0.5;
+                                status_pill(
+                                    ui,
+                                    "Heat · LMB",
+                                    Color32::from_rgb(251, 113, 133),
+                                    vec2(w, 24.0),
+                                );
+                                status_pill(
+                                    ui,
+                                    "Cool · RMB",
+                                    Color32::from_rgb(125, 211, 252),
+                                    vec2(w, 24.0),
+                                );
+                            });
                             ui.add_space(4.0);
                             slider_row(
                                 ui,
@@ -324,12 +339,20 @@ pub fn draw_tune_drawer(
 
                         ui.add_space(4.0);
                         label_row(ui, "Pressure solve", sim.pressure_solver.label());
-                        segmented_pair(
-                            ui,
-                            ("RBGS", PressureSolverKind::Rbgs),
-                            ("MG", PressureSolverKind::Multigrid),
-                            &mut sim.pressure_solver,
-                        );
+                        ui.horizontal(|ui| {
+                            let w = (ui.available_width() - 4.0) * 0.5;
+                            if seg_btn(
+                                ui,
+                                "RBGS",
+                                sim.pressure_solver == PressureSolverKind::Rbgs,
+                                vec2(w, 26.0),
+                            ) {
+                                sim.pressure_solver = PressureSolverKind::Rbgs;
+                            }
+                            ui.add_enabled_ui(false, |ui| {
+                                let _ = seg_btn(ui, "MG [M4]", false, vec2(w, 26.0));
+                            });
+                        });
 
                         ui.add_space(10.0);
                         section_title(ui, "APPEARANCE");
@@ -340,13 +363,15 @@ pub fn draw_tune_drawer(
                             &mut sim.refraction_pct,
                             0.0..=100.0,
                         );
-                        slider_row(
-                            ui,
-                            "Bloom",
-                            format!("{:.2}", sim.bloom),
-                            &mut sim.bloom,
-                            0.0..=1.0,
-                        );
+                        ui.add_enabled_ui(false, |ui| {
+                            slider_row(
+                                ui,
+                                "Bloom [M4]",
+                                format!("{:.2}", sim.bloom),
+                                &mut sim.bloom,
+                                0.0..=1.0,
+                            );
+                        });
                         label_row(ui, "Tone mapping", sim.tone_map.label());
                         ui.horizontal(|ui| {
                             let w = (ui.available_width() - 8.0) / 3.0;
@@ -452,4 +477,14 @@ fn seg_btn(ui: &mut Ui, label: &str, active: bool, size: Vec2) -> bool {
     .corner_radius(CornerRadius::same(7))
     .min_size(size);
     ui.add(btn).clicked()
+}
+
+fn status_pill(ui: &mut Ui, label: &str, tint: Color32, size: Vec2) {
+    let pill = Button::new(RichText::new(label).monospace().size(10.0).color(tint))
+        .fill(theme::BG_SEGMENT)
+        .stroke(Stroke::new(1.0, theme::LINE))
+        .corner_radius(CornerRadius::same(7))
+        .min_size(size)
+        .sense(Sense::hover());
+    ui.add(pill);
 }

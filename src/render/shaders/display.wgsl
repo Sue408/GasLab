@@ -68,7 +68,8 @@ fn agx_default_contrast_approx(x: vec3<f32>) -> vec3<f32> {
         - 0.00232;
 }
 
-fn tonemap_agx(col: vec3<f32>) -> vec3<f32> {
+// Returns sRGB-encoded AgX display color directly (no extra gamma pass).
+fn tonemap_agx_srgb(col: vec3<f32>) -> vec3<f32> {
     let agx_mat = mat3x3<f32>(
         vec3<f32>(0.842479062253094, 0.0423282422610123, 0.0423756549057051),
         vec3<f32>(0.0784335999999992, 0.878468636469772, 0.0784336),
@@ -87,10 +88,10 @@ fn tonemap_agx(col: vec3<f32>) -> vec3<f32> {
     v = (v - min_ev) / (max_ev - min_ev);
     v = agx_default_contrast_approx(v);
     v = agx_mat_inv * v;
-    return clamp(pow(max(v, vec3<f32>(0.0)), vec3<f32>(2.2)), vec3<f32>(0.0), vec3<f32>(1.0));
+    return clamp(v, vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
-fn tonemap_filmic(x: vec3<f32>) -> vec3<f32> {
+fn tonemap_filmic_linear(x: vec3<f32>) -> vec3<f32> {
     let v = max(x, vec3<f32>(0.0));
     let a = 2.51;
     let b = 0.03;
@@ -100,11 +101,11 @@ fn tonemap_filmic(x: vec3<f32>) -> vec3<f32> {
     return clamp((v * (a * v + b)) / (v * (c * v + d) + e), vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
-fn apply_tonemap(hdr: vec3<f32>, mode: u32) -> vec3<f32> {
+fn apply_tonemap_to_srgb(hdr: vec3<f32>, mode: u32) -> vec3<f32> {
     switch mode {
-        case 0u: { return tonemap_agx(hdr); }
-        case 1u: { return tonemap_filmic(hdr); }
-        default: { return clamp(hdr, vec3<f32>(0.0), vec3<f32>(1.0)); }
+        case 0u: { return tonemap_agx_srgb(hdr); }
+        case 1u: { return linear_to_srgb(tonemap_filmic_linear(hdr)); }
+        default: { return linear_to_srgb(clamp(hdr, vec3<f32>(0.0), vec3<f32>(1.0))); }
     }
 }
 
@@ -303,8 +304,7 @@ fn eval_tracer(uv: vec2<f32>, is_main: bool, tone_mode: u32) -> vec3<f32> {
         hdr = mix(bg_lin, smoke_lit, opacity);
     }
 
-    let mapped = apply_tonemap(hdr, tone_mode);
-    return linear_to_srgb(mapped);
+    return apply_tonemap_to_srgb(hdr, tone_mode);
 }
 
 fn eval_velocity(uv: vec2<f32>) -> vec3<f32> {
@@ -316,7 +316,8 @@ fn eval_velocity(uv: vec2<f32>) -> vec3<f32> {
 }
 
 fn eval_pressure(uv: vec2<f32>) -> vec3<f32> {
-    let p = sample_cell_p(uv) - stats.mean_p;
+    // p_field is already shifted to zero-mean by subtract_mean_p on the GPU.
+    let p = sample_cell_p(uv);
     let norm = max(stats.max_pressure, 0.05);
     let v = clamp(p / norm, -1.0, 1.0);
     let mid = vec3<f32>(0.04, 0.06, 0.09);
@@ -373,7 +374,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         default: { color = eval_temperature(uv); }
     }
 
-    if panel.pointer_uv.x >= 0.0 && panel.pointer_uv.y >= 0.0 {
+    if is_main && panel.pointer_uv.x >= 0.0 && panel.pointer_uv.y >= 0.0 {
         let dist = length(uv - panel.pointer_uv);
         let r = max(panel.brush_radius_uv, 0.012);
         let px_uv = 1.25 / max(size_px.x, 1.0);

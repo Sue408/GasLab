@@ -2,7 +2,7 @@ use super::*;
 use crate::config::FIXED_DT;
 use crate::fluid::fields::{GridDims, SimStats, SourceUniform, srgb_to_oklab};
 
-fn create_headless_device() -> (wgpu::Device, wgpu::Queue) {
+pub(super) fn create_headless_device() -> (wgpu::Device, wgpu::Queue) {
     let instance =
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
@@ -24,7 +24,7 @@ fn create_headless_device() -> (wgpu::Device, wgpu::Queue) {
     .expect("headless GPU device creation failed")
 }
 
-fn readback_vec<T: bytemuck::Pod>(
+pub(super) fn readback_vec<T: bytemuck::Pod>(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     buffer: &wgpu::Buffer,

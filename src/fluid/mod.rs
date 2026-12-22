@@ -2,6 +2,8 @@ pub mod fields;
 mod pipelines;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_extra;
 mod thermal;
 
 use std::sync::{

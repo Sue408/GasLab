@@ -289,7 +289,7 @@ impl App {
             pointer_uv,
             brush_radius_uv,
             (self.sim.refraction_pct / 100.0).clamp(0.0, 1.0),
-            self.tool.accent_rgb_f32(),
+            self.tool.accent_rgb_f32(self.canvas_input.rmb_down),
             base_flags,
         );
 

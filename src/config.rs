@@ -87,6 +87,7 @@ impl ViewLayoutState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PressureSolverKind {
     Rbgs,
+    #[expect(dead_code)]
     Multigrid,
 }
 
