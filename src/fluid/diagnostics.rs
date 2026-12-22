@@ -36,7 +36,7 @@ impl StatsReadback {
     }
 
     pub fn schedule_copy(&mut self, encoder: &mut wgpu::CommandEncoder, stats_buf: &wgpu::Buffer) {
-        if matches!(self.state, ReadbackState::Idle) {
+        if matches!(self.state, ReadbackState::Idle | ReadbackState::Copied) {
             encoder.copy_buffer_to_buffer(
                 stats_buf,
                 0,

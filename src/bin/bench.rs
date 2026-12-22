@@ -172,6 +172,8 @@ fn run_case(
                 None,
                 fluid.cached_stats(),
                 false,
+                false,
+                None,
                 60.0,
             );
         });

@@ -1,11 +1,67 @@
-use crate::config::{FIXED_DT, SimConfig, ViewLayoutState};
+use crate::config::{FIXED_DT, SimConfig, ToneMapKind, ViewLayoutState};
 use crate::fluid::GpuFluid;
 use crate::fluid::boundary::{BoundaryConfig, BoundaryEdge, BoundaryKind};
 use crate::fluid::emitter::{EmitterGpu, MAX_EMITTERS};
 use crate::fluid::fields::{GridDims, SourceUniform, srgb_to_oklab};
 use crate::fluid::solid::{MAX_SOLID_SHAPES, ShapeGpu};
+use crate::presets::PresetId;
 use crate::tool::{ToolKind, ToolState};
+use crate::ui::UiAction;
 use winit::keyboard::KeyCode;
+
+#[allow(clippy::too_many_arguments)]
+pub fn apply_ui_action(
+    action: UiAction,
+    sim: &mut SimConfig,
+    views: &mut ViewLayoutState,
+    tool: &mut ToolState,
+    canvas_input: &mut CanvasInputState,
+    prev_sim_uv: &mut Option<[f32; 2]>,
+    pending: &mut PendingClears,
+    pending_preset: &mut Option<PresetId>,
+    active_preset: &mut Option<PresetId>,
+    tune_open: &mut bool,
+    presets_open: &mut bool,
+) {
+    match action {
+        UiAction::SwapDiagSlot(slot) => views.swap_with_main(slot),
+        UiAction::RestoreTracer => views.restore_tracer(),
+        UiAction::ClearTracer => pending.tracer = true,
+        UiAction::ClearFlow => pending.flow = true,
+        UiAction::ClearTemperature => pending.temperature = true,
+        UiAction::ClearSolids => pending.solids = true,
+        UiAction::ResetBoundaries => pending.boundaries = true,
+        UiAction::ClearEmitters => pending.emitters = true,
+        UiAction::TogglePause => sim.paused = !sim.paused,
+        UiAction::TogglePresetsDrawer => {
+            *presets_open = !*presets_open;
+            if *presets_open {
+                *tune_open = false;
+            }
+        }
+        UiAction::ClosePresetsDrawer => *presets_open = false,
+        UiAction::LoadPreset(id) => {
+            *pending_preset = Some(id);
+            *active_preset = Some(id);
+            *presets_open = false;
+            canvas_input.cancel_interaction();
+            *prev_sim_uv = None;
+        }
+        UiAction::ToggleTuneDrawer => {
+            *tune_open = !*tune_open;
+            if *tune_open {
+                *presets_open = false;
+            }
+        }
+        UiAction::CloseTuneDrawer => *tune_open = false,
+        UiAction::ToggleContextCard => tool.context_minimized = !tool.context_minimized,
+        UiAction::SelectTool(kind) => {
+            tool.active = kind;
+            canvas_input.cancel_interaction();
+            *prev_sim_uv = None;
+        }
+    }
+}
 
 #[allow(clippy::too_many_arguments)]
 pub fn handle_key_code(
@@ -17,6 +73,7 @@ pub fn handle_key_code(
     prev_sim_uv: &mut Option<[f32; 2]>,
     pending: &mut PendingClears,
     tune_open: &mut bool,
+    presets_open: &mut bool,
 ) {
     let mut select_tool = |kind: ToolKind| {
         tool.active = kind;
@@ -39,15 +96,27 @@ pub fn handle_key_code(
         KeyCode::KeyB => pending.boundaries = true,
         KeyCode::KeyE => pending.emitters = true,
         KeyCode::KeyM => tool.context_minimized = !tool.context_minimized,
-        KeyCode::KeyT => *tune_open = !*tune_open,
+        KeyCode::KeyT => {
+            *tune_open = !*tune_open;
+            if *tune_open {
+                *presets_open = false;
+            }
+        }
+        KeyCode::KeyP => {
+            *presets_open = !*presets_open;
+            if *presets_open {
+                *tune_open = false;
+            }
+        }
         KeyCode::KeyR => {
             pending.reset_all = true;
             canvas_input.cancel_interaction();
             *prev_sim_uv = None;
         }
         KeyCode::Escape => {
-            if *tune_open {
+            if *tune_open || *presets_open {
                 *tune_open = false;
+                *presets_open = false;
             } else {
                 canvas_input.cancel_interaction();
                 *prev_sim_uv = None;
@@ -136,6 +205,21 @@ pub struct CanvasInputState {
 }
 
 impl CanvasInputState {
+    pub fn panel_flags(&self, tool: &ToolState, tone_map: ToneMapKind) -> u32 {
+        let tone_bits = match tone_map {
+            ToneMapKind::Agx => 0u32,
+            ToneMapKind::Filmic => 1u32,
+            ToneMapKind::Linear => 2u32,
+        };
+        let bc_tool = tool.active == ToolKind::Boundary;
+        let hide_brush = tool.active == ToolKind::Emitter && self.lmb_down;
+        u32::from(self.lmb_down)
+            | (u32::from(self.rmb_down) << 1)
+            | (tone_bits << 3)
+            | (u32::from(bc_tool) << 5)
+            | (u32::from(hide_brush) << 6)
+    }
+
     pub fn cancel_interaction(&mut self) {
         self.lmb_down = false;
         self.rmb_down = false;

@@ -4,6 +4,7 @@ pub mod fluid;
 pub mod gpu;
 pub mod input;
 pub mod layout;
+pub mod presets;
 pub mod render;
 pub mod tool;
 pub mod ui;

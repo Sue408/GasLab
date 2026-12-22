@@ -2,6 +2,7 @@ mod diag;
 mod icons;
 mod overlays;
 mod panels;
+mod presets_ui;
 pub mod theme;
 mod tune;
 mod widgets;
@@ -10,6 +11,7 @@ use crate::config::{SimConfig, ViewLayoutState};
 use crate::fluid::emitter::EmitterGpu;
 use crate::fluid::fields::SimStats;
 use crate::layout::WorkspaceLayout;
+use crate::presets::PresetId;
 use crate::tool::{ToolKind, ToolState};
 use egui::{
     Align, Align2, Area, Button, Color32, Context, CornerRadius, FontId, Frame, Id, Layout, Margin,
@@ -27,6 +29,9 @@ pub enum UiAction {
     ResetBoundaries,
     ClearEmitters,
     TogglePause,
+    TogglePresetsDrawer,
+    ClosePresetsDrawer,
+    LoadPreset(PresetId),
     ToggleTuneDrawer,
     CloseTuneDrawer,
     ToggleContextCard,
@@ -50,6 +55,8 @@ pub fn build_ui(
     hovered_emitter: Option<usize>,
     stats: SimStats,
     tune_open: bool,
+    presets_open: bool,
+    active_preset: Option<PresetId>,
     fps: f32,
 ) -> UiOutput {
     let mut actions = Vec::new();
@@ -62,7 +69,7 @@ pub fn build_ui(
         hovered_emitter,
         tool.active == ToolKind::Emitter,
     );
-    draw_topbar(ctx, layout, sim, fps, &mut actions);
+    draw_topbar(ctx, layout, sim, presets_open, fps, &mut actions);
     draw_tool_rail(ctx, layout, tool.active, &mut actions);
     draw_viewport_hud(ctx, layout, views, &mut actions);
     panels::draw_context_card(
@@ -77,9 +84,12 @@ pub fn build_ui(
 
     if tune_open {
         tune::draw_tune_drawer(ctx, layout, sim, &mut actions);
+    } else if presets_open {
+        presets_ui::draw_presets_drawer(ctx, layout, active_preset, &mut actions);
     }
 
-    let pointer_over_ui = ctx.is_pointer_over_egui() || ctx.egui_wants_pointer_input() || tune_open;
+    let pointer_over_ui =
+        ctx.is_pointer_over_egui() || ctx.egui_wants_pointer_input() || tune_open || presets_open;
     UiOutput {
         actions,
         pointer_over_ui,
@@ -90,6 +100,7 @@ fn draw_topbar(
     ctx: &Context,
     layout: &WorkspaceLayout,
     sim: &SimConfig,
+    presets_open: bool,
     fps: f32,
     actions: &mut Vec<UiAction>,
 ) {
@@ -154,8 +165,42 @@ fn draw_topbar(
                                     .stroke(Stroke::new(1.0, theme::LINE))
                                     .corner_radius(CornerRadius::same(10))
                                     .min_size(vec2(62.0, 32.0));
-                            if ui.add(tune_btn).clicked() {
+                            if ui
+                                .add(tune_btn)
+                                .on_hover_text("Tune parameters (T)")
+                                .clicked()
+                            {
                                 actions.push(UiAction::ToggleTuneDrawer);
+                            }
+
+                            let preset_btn = Button::new(
+                                RichText::new("Presets").size(11.5).color(if presets_open {
+                                    theme::ACCENT
+                                } else {
+                                    theme::TEXT
+                                }),
+                            )
+                            .fill(if presets_open {
+                                theme::ACCENT_DIM
+                            } else {
+                                theme::BG_BUTTON
+                            })
+                            .stroke(Stroke::new(
+                                1.0,
+                                if presets_open {
+                                    theme::ACCENT_STROKE
+                                } else {
+                                    theme::LINE
+                                },
+                            ))
+                            .corner_radius(CornerRadius::same(10))
+                            .min_size(vec2(72.0, 32.0));
+                            if ui
+                                .add(preset_btn)
+                                .on_hover_text("Load preset scenes (P)")
+                                .clicked()
+                            {
+                                actions.push(UiAction::TogglePresetsDrawer);
                             }
 
                             let pause_label = if sim.paused { "Resume" } else { "Pause" };

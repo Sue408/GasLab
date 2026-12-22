@@ -10,19 +10,20 @@ use winit::window::{Window, WindowId};
 
 use crate::config::{
     DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH, FIXED_DT, MAX_SUBSTEPS, MIN_WINDOW_HEIGHT,
-    MIN_WINDOW_WIDTH, SimConfig, ToneMapKind, ViewLayoutState,
+    MIN_WINDOW_WIDTH, SimConfig, ViewLayoutState,
 };
 use crate::fluid::GpuFluid;
 use crate::fluid::emitter::EmitterGpu;
 use crate::fluid::fields::GridDims;
 use crate::fluid::solid::ShapeGpu;
 use crate::gpu::GpuContext;
-use crate::input::handle_key_code;
+use crate::input::{apply_ui_action, handle_key_code};
 use crate::layout::WorkspaceLayout;
+use crate::presets::PresetId;
 use crate::render::Renderer;
 use crate::render::panels::build_panel_uniforms;
-use crate::tool::{CanvasInputState, PendingClears, ToolKind, ToolState};
-use crate::ui::{self, UiAction};
+use crate::tool::{CanvasInputState, PendingClears, ToolState};
+use crate::ui;
 
 struct RuntimeState {
     window: Arc<Window>,
@@ -48,37 +49,16 @@ pub struct App {
     canvas_input: CanvasInputState,
     prev_sim_uv: Option<[f32; 2]>,
     pending: PendingClears,
+    pending_preset: Option<PresetId>,
+    active_preset: Option<PresetId>,
     tune_open: bool,
+    presets_open: bool,
     pointer_over_ui: bool,
 }
 
 impl App {
     pub fn new() -> Self {
         Self::default()
-    }
-
-    fn apply_action(&mut self, action: UiAction) {
-        match action {
-            UiAction::SwapDiagSlot(slot) => self.views.swap_with_main(slot),
-            UiAction::RestoreTracer => self.views.restore_tracer(),
-            UiAction::ClearTracer => self.pending.tracer = true,
-            UiAction::ClearFlow => self.pending.flow = true,
-            UiAction::ClearTemperature => self.pending.temperature = true,
-            UiAction::ClearSolids => self.pending.solids = true,
-            UiAction::ResetBoundaries => self.pending.boundaries = true,
-            UiAction::ClearEmitters => self.pending.emitters = true,
-            UiAction::TogglePause => self.sim.paused = !self.sim.paused,
-            UiAction::ToggleTuneDrawer => self.tune_open = !self.tune_open,
-            UiAction::CloseTuneDrawer => self.tune_open = false,
-            UiAction::ToggleContextCard => {
-                self.tool.context_minimized = !self.tool.context_minimized;
-            }
-            UiAction::SelectTool(kind) => {
-                self.tool.active = kind;
-                self.canvas_input.cancel_interaction();
-                self.prev_sim_uv = None;
-            }
-        }
     }
 
     fn render(&mut self) {
@@ -163,6 +143,8 @@ impl App {
                 hovered_emitter,
                 stats,
                 self.tune_open,
+                self.presets_open,
+                self.active_preset,
                 rt.fps_ema,
             ));
         });
@@ -217,13 +199,27 @@ impl App {
                 label: Some("gaslab-frame-encoder"),
             });
 
-        self.pending.apply(
-            &mut rt.fluid,
-            &mut self.shapes,
-            &mut self.emitters,
-            &mut self.sim.boundary,
-            &mut encoder,
-        );
+        if let Some(preset) = self.pending_preset.take() {
+            preset.build().apply(
+                &mut self.sim,
+                &mut rt.fluid,
+                &mut self.shapes,
+                &mut self.emitters,
+                &mut encoder,
+            );
+            self.pending = PendingClears::default();
+        } else {
+            if self.pending.reset_all {
+                self.active_preset = None;
+            }
+            self.pending.apply(
+                &mut rt.fluid,
+                &mut self.shapes,
+                &mut self.emitters,
+                &mut self.sim.boundary,
+                &mut encoder,
+            );
+        }
         rt.fluid.boundary = self.sim.boundary.clone();
 
         let preview = self.canvas_input.active_solid_preview(&self.tool);
@@ -266,18 +262,7 @@ impl App {
         let pointer_uv = self.canvas_input.pointer_uv.unwrap_or([-1.0, -1.0]);
         let brush_radius_uv =
             (self.tool.active_brush_radius_px() / sim_side_pt.max(1.0)).clamp(0.01, 0.25);
-        let tone_bits = match self.sim.tone_map {
-            ToneMapKind::Agx => 0u32,
-            ToneMapKind::Filmic => 1u32,
-            ToneMapKind::Linear => 2u32,
-        };
-        let bc_tool = self.tool.active == ToolKind::Boundary;
-        let hide_brush = self.tool.active == ToolKind::Emitter && self.canvas_input.lmb_down;
-        let base_flags = (u32::from(self.canvas_input.lmb_down))
-            | (u32::from(self.canvas_input.rmb_down) << 1)
-            | (tone_bits << 3)
-            | (u32::from(bc_tool) << 5)
-            | (u32::from(hide_brush) << 6);
+        let base_flags = self.canvas_input.panel_flags(&self.tool, self.sim.tone_map);
         let panel_uniforms = build_panel_uniforms(
             &rt.layout,
             &self.views,
@@ -314,9 +299,21 @@ impl App {
         rt.fluid.begin_stats_map();
         rt.renderer.free_textures(&freed_textures);
         rt.gpu.queue.present(frame);
-        pending_actions
-            .into_iter()
-            .for_each(|a| self.apply_action(a));
+        for action in pending_actions {
+            apply_ui_action(
+                action,
+                &mut self.sim,
+                &mut self.views,
+                &mut self.tool,
+                &mut self.canvas_input,
+                &mut self.prev_sim_uv,
+                &mut self.pending,
+                &mut self.pending_preset,
+                &mut self.active_preset,
+                &mut self.tune_open,
+                &mut self.presets_open,
+            );
+        }
     }
 }
 
@@ -483,6 +480,7 @@ impl ApplicationHandler for App {
                         &mut self.prev_sim_uv,
                         &mut self.pending,
                         &mut self.tune_open,
+                        &mut self.presets_open,
                     );
                 }
             }
