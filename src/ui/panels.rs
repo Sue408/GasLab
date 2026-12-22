@@ -339,20 +339,12 @@ pub fn draw_tune_drawer(
 
                         ui.add_space(4.0);
                         label_row(ui, "Pressure solve", sim.pressure_solver.label());
-                        ui.horizontal(|ui| {
-                            let w = (ui.available_width() - 4.0) * 0.5;
-                            if seg_btn(
-                                ui,
-                                "RBGS",
-                                sim.pressure_solver == PressureSolverKind::Rbgs,
-                                vec2(w, 26.0),
-                            ) {
-                                sim.pressure_solver = PressureSolverKind::Rbgs;
-                            }
-                            ui.add_enabled_ui(false, |ui| {
-                                let _ = seg_btn(ui, "MG [M4]", false, vec2(w, 26.0));
-                            });
-                        });
+                        segmented_pair(
+                            ui,
+                            ("RBGS", PressureSolverKind::Rbgs),
+                            ("MG", PressureSolverKind::Multigrid),
+                            &mut sim.pressure_solver,
+                        );
 
                         ui.add_space(10.0);
                         section_title(ui, "APPEARANCE");
@@ -363,15 +355,13 @@ pub fn draw_tune_drawer(
                             &mut sim.refraction_pct,
                             0.0..=100.0,
                         );
-                        ui.add_enabled_ui(false, |ui| {
-                            slider_row(
-                                ui,
-                                "Bloom [M4]",
-                                format!("{:.2}", sim.bloom),
-                                &mut sim.bloom,
-                                0.0..=1.0,
-                            );
-                        });
+                        slider_row(
+                            ui,
+                            "Bloom",
+                            format!("{:.2}", sim.bloom),
+                            &mut sim.bloom,
+                            0.0..=1.0,
+                        );
                         label_row(ui, "Tone mapping", sim.tone_map.label());
                         ui.horizontal(|ui| {
                             let w = (ui.available_width() - 8.0) / 3.0;

@@ -1,0 +1,186 @@
+pub const STEP_PASS_SLOTS: u32 = 13;
+pub const STEP_QUERIES: u32 = STEP_PASS_SLOTS * 2;
+pub const RENDER_PASS_SLOTS: u32 = 12; // 1 hdr + 5 down + 4 up + 1 panels + 1 egui
+pub const RENDER_QUERIES: u32 = RENDER_PASS_SLOTS * 2;
+
+#[derive(Clone, Copy)]
+pub struct StepTsWriter<'a> {
+    query_set: &'a wgpu::QuerySet,
+    base: u32,
+}
+
+impl<'a> StepTsWriter<'a> {
+    pub fn compute_writes(self, pass_slot: u32) -> wgpu::ComputePassTimestampWrites<'a> {
+        let idx = self.base + pass_slot * 2;
+        wgpu::ComputePassTimestampWrites {
+            query_set: self.query_set,
+            beginning_of_pass_write_index: Some(idx),
+            end_of_pass_write_index: Some(idx + 1),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct RenderTsWriter<'a> {
+    query_set: &'a wgpu::QuerySet,
+    base: u32,
+}
+
+impl<'a> RenderTsWriter<'a> {
+    pub fn render_writes(self, pass_slot: u32) -> wgpu::RenderPassTimestampWrites<'a> {
+        let idx = self.base + pass_slot * 2;
+        wgpu::RenderPassTimestampWrites {
+            query_set: self.query_set,
+            beginning_of_pass_write_index: Some(idx),
+            end_of_pass_write_index: Some(idx + 1),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct FrameTimingsMs {
+    pub advect_vel: f64,
+    pub forces_solid: f64,
+    pub pressure: f64,
+    pub advect_scalars: f64,
+    pub cleanup_stats: f64,
+    pub sim_total: f64,
+    pub render_panels_bloom: f64,
+    pub ui_composite: f64,
+    pub frame_total: f64,
+}
+
+pub struct GpuProfiler {
+    query_set: wgpu::QuerySet,
+    resolve_buf: wgpu::Buffer,
+    staging_buf: wgpu::Buffer,
+    max_substeps: u32,
+    total_queries: u32,
+    timestamp_period_ns: f64,
+}
+
+impl GpuProfiler {
+    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, max_substeps: u32) -> Self {
+        let total_queries = max_substeps * STEP_QUERIES + RENDER_QUERIES;
+        let query_set = device.create_query_set(&wgpu::QuerySetDescriptor {
+            label: Some("gaslab-timestamp-queries"),
+            ty: wgpu::QueryType::Timestamp,
+            count: total_queries,
+        });
+        let byte_size = u64::from(total_queries) * std::mem::size_of::<u64>() as u64;
+        let resolve_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("gaslab-timestamp-resolve"),
+            size: byte_size,
+            usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let staging_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("gaslab-timestamp-staging"),
+            size: byte_size,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
+        Self {
+            query_set,
+            resolve_buf,
+            staging_buf,
+            max_substeps,
+            total_queries,
+            timestamp_period_ns: f64::from(queue.get_timestamp_period()),
+        }
+    }
+
+    pub fn step_writer(&self, substep_idx: u32) -> StepTsWriter<'_> {
+        assert!(substep_idx < self.max_substeps);
+        StepTsWriter {
+            query_set: &self.query_set,
+            base: substep_idx * STEP_QUERIES,
+        }
+    }
+
+    pub fn render_writer(&self) -> RenderTsWriter<'_> {
+        RenderTsWriter {
+            query_set: &self.query_set,
+            base: self.max_substeps * STEP_QUERIES,
+        }
+    }
+
+    pub fn resolve(&self, encoder: &mut wgpu::CommandEncoder) {
+        let byte_size = u64::from(self.total_queries) * std::mem::size_of::<u64>() as u64;
+        encoder.resolve_query_set(&self.query_set, 0..self.total_queries, &self.resolve_buf, 0);
+        encoder.copy_buffer_to_buffer(&self.resolve_buf, 0, &self.staging_buf, 0, byte_size);
+    }
+
+    pub fn read_frame_sync(
+        &self,
+        device: &wgpu::Device,
+        substeps: u32,
+        has_source: bool,
+        has_buoyancy: bool,
+        bloom_active: bool,
+    ) -> FrameTimingsMs {
+        let slice = self.staging_buf.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |res| {
+            tx.send(res).expect("profiler channel send failed");
+        });
+        let _ = device.poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: None,
+        });
+        rx.recv()
+            .expect("profiler channel closed")
+            .expect("profiler map_async failed");
+
+        let data = slice.get_mapped_range().expect("profiler mapped range");
+        let raw: &[u64] = bytemuck::cast_slice(&data);
+        let to_ms = |slot_base: u32, pass_slot: u32| -> f64 {
+            let idx = (slot_base + pass_slot * 2) as usize;
+            raw[idx + 1].saturating_sub(raw[idx]) as f64 * self.timestamp_period_ns * 1e-6
+        };
+
+        let mut out = FrameTimingsMs::default();
+        for s in 0..substeps {
+            let b = s * STEP_QUERIES;
+            let advance_solid = to_ms(b, 0);
+            let sources = if has_source { to_ms(b, 1) } else { 0.0 };
+            let advect_vel = to_ms(b, 2);
+            let buoyancy = if has_buoyancy { to_ms(b, 3) } else { 0.0 };
+            let solid_drag = to_ms(b, 4);
+            let pre_project = to_ms(b, 5);
+            let pressure_solve = to_ms(b, 6);
+            let post_project = to_ms(b, 7);
+            let advect_temp = to_ms(b, 8);
+            let dye_bfecc = to_ms(b, 9);
+            let cleanup_solid = to_ms(b, 10);
+            let reduce_stats = to_ms(b, 11);
+            let subtract_mean = to_ms(b, 12);
+
+            out.advect_vel += advect_vel;
+            out.forces_solid += advance_solid + sources + buoyancy + solid_drag + pre_project;
+            out.pressure += pressure_solve + post_project + subtract_mean;
+            out.advect_scalars += advect_temp + dye_bfecc;
+            out.cleanup_stats += cleanup_solid + reduce_stats;
+        }
+        out.sim_total = out.advect_vel
+            + out.forces_solid
+            + out.pressure
+            + out.advect_scalars
+            + out.cleanup_stats;
+
+        let rb = self.max_substeps * STEP_QUERIES;
+        if bloom_active {
+            for slot in 0..10 {
+                out.render_panels_bloom += to_ms(rb, slot);
+            }
+        }
+        out.render_panels_bloom += to_ms(rb, 10);
+        out.ui_composite = to_ms(rb, 11);
+        out.frame_total = out.sim_total + out.render_panels_bloom + out.ui_composite;
+
+        drop(data);
+        self.staging_buf.unmap();
+        out
+    }
+}

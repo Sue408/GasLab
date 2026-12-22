@@ -20,7 +20,6 @@ impl PingPongBuffer {
         }
     }
 
-    #[cfg(test)]
     pub fn read(&self) -> &wgpu::Buffer {
         if self.swapped { &self.b } else { &self.a }
     }

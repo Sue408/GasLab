@@ -1,4 +1,5 @@
 mod diag;
+mod icons;
 mod panels;
 pub mod theme;
 
@@ -272,38 +273,43 @@ fn draw_tool_rail(
                         let btn_size = vec2((rect.width() - 20.0).max(36.0), 46.0);
                         for tool in ToolKind::ALL {
                             let active = tool == active_tool;
-                            let glyph = match tool {
-                                ToolKind::Tracer => "~",
-                                ToolKind::Stir => "@",
-                                ToolKind::Temperature => "T",
-                                ToolKind::Solid => "#",
-                            };
-                            let label = format!("{glyph}\n{}", tool.key_label());
-                            let btn = Button::new(
-                                RichText::new(label)
-                                    .monospace()
-                                    .size(11.0)
-                                    .color(if active { theme::ACCENT } else { theme::MUTED }),
-                            )
-                            .fill(if active {
+                            let fg = if active { theme::ACCENT } else { theme::MUTED };
+                            let (r, resp) = ui.allocate_exact_size(btn_size, Sense::click());
+                            let painter = ui.painter();
+                            let fill = if active {
                                 theme::ACCENT_DIM
+                            } else if resp.hovered() {
+                                theme::BG_BUTTON
                             } else {
                                 Color32::TRANSPARENT
-                            })
-                            .stroke(if active {
-                                Stroke::new(1.0, theme::ACCENT_STROKE)
-                            } else {
-                                Stroke::NONE
-                            })
-                            .corner_radius(CornerRadius::same(12))
-                            .min_size(btn_size);
+                            };
+                            painter.rect_filled(r, CornerRadius::same(12), fill);
+                            if active {
+                                painter.rect_stroke(
+                                    r,
+                                    CornerRadius::same(12),
+                                    Stroke::new(1.0, theme::ACCENT_STROKE),
+                                    StrokeKind::Middle,
+                                );
+                            }
+                            icons::draw_tool_icon(
+                                painter,
+                                pos2(r.center().x, r.min.y + 17.0),
+                                tool,
+                                fg,
+                            );
+                            painter.text(
+                                pos2(r.center().x, r.max.y - 10.0),
+                                Align2::CENTER_CENTER,
+                                tool.key_label(),
+                                FontId::monospace(9.5),
+                                fg,
+                            );
 
-                            let resp = ui.add(btn).on_hover_text(format!(
-                                "{} ({})",
-                                tool.title(),
-                                tool.key_label()
-                            ));
-                            if resp.clicked() {
+                            if resp
+                                .on_hover_text(format!("{} ({})", tool.title(), tool.key_label()))
+                                .clicked()
+                            {
                                 actions.push(UiAction::SelectTool(tool));
                             }
                         }
@@ -312,21 +318,24 @@ fn draw_tool_rail(
                         ui.add_space(remaining);
                         ui.separator();
 
-                        let clear_btn = Button::new(
-                            RichText::new("X\nC")
-                                .monospace()
-                                .size(11.0)
-                                .color(theme::MUTED),
-                        )
-                        .fill(Color32::TRANSPARENT)
-                        .stroke(Stroke::NONE)
-                        .corner_radius(CornerRadius::same(12))
-                        .min_size(btn_size);
-                        if ui
-                            .add(clear_btn)
-                            .on_hover_text("Clear tracer (C)")
-                            .clicked()
-                        {
+                        let (cr, cresp) = ui.allocate_exact_size(btn_size, Sense::click());
+                        let painter = ui.painter();
+                        if cresp.hovered() {
+                            painter.rect_filled(cr, CornerRadius::same(12), theme::BG_BUTTON);
+                        }
+                        icons::draw_clear_icon(
+                            painter,
+                            pos2(cr.center().x, cr.min.y + 17.0),
+                            theme::MUTED,
+                        );
+                        painter.text(
+                            pos2(cr.center().x, cr.max.y - 10.0),
+                            Align2::CENTER_CENTER,
+                            "C",
+                            FontId::monospace(9.5),
+                            theme::MUTED,
+                        );
+                        if cresp.on_hover_text("Clear tracer (C)").clicked() {
                             actions.push(UiAction::ClearTracer);
                         }
                     });

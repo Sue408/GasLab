@@ -1,11 +1,14 @@
 mod diagnostics;
 pub mod fields;
+pub mod multigrid;
 mod pipelines;
 pub mod solid;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod tests_extra;
+#[cfg(test)]
+mod tests_mg;
 #[cfg(test)]
 mod tests_solid;
 mod thermal;
@@ -15,8 +18,11 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
+use crate::config::PressureSolverKind;
+use crate::gpu::profiler::StepTsWriter;
 use diagnostics::DiagnosticsPipelines;
 use fields::{FluidBuffers, GridDims, SimParamsUniform, SimStats, SourceUniform, TEMP_MAX};
+use multigrid::MultigridSolver;
 use pipelines::FluidPipelines;
 use solid::{ShapeGpu, SolidPipelines, SolidUniform};
 use thermal::ThermalPipelines;
@@ -32,6 +38,7 @@ enum ReadbackState {
 pub struct GpuFluid {
     pub buffers: FluidBuffers,
     pipelines: FluidPipelines,
+    multigrid: MultigridSolver,
     diagnostics: DiagnosticsPipelines,
     thermal: ThermalPipelines,
     solid: SolidPipelines,
@@ -41,6 +48,7 @@ pub struct GpuFluid {
     stats_staging: wgpu::Buffer,
     readback_state: ReadbackState,
     cached_stats: SimStats,
+    pub pressure_solver: PressureSolverKind,
     pub rbgs_iters: u32,
 }
 
@@ -74,6 +82,7 @@ impl GpuFluid {
         });
 
         let pipelines = FluidPipelines::new(device, &buffers, &params_buf, &source_buf);
+        let multigrid = MultigridSolver::new(device, &buffers, &params_buf);
         let diagnostics = DiagnosticsPipelines::new(device, &buffers, &params_buf);
         let thermal = ThermalPipelines::new(device, &buffers, &params_buf);
         let solid = SolidPipelines::new(device, &buffers, &solid_uniform_buf);
@@ -81,6 +90,7 @@ impl GpuFluid {
         Self {
             buffers,
             pipelines,
+            multigrid,
             diagnostics,
             thermal,
             solid,
@@ -90,8 +100,17 @@ impl GpuFluid {
             stats_staging,
             readback_state: ReadbackState::Idle,
             cached_stats: SimStats::default(),
+            pressure_solver: PressureSolverKind::Multigrid,
             rbgs_iters: DEFAULT_RBGS_ITERS,
         }
+    }
+
+    pub fn mg_level_count(&self) -> usize {
+        self.multigrid.level_count()
+    }
+
+    pub fn mg_vcycles(&self) -> u32 {
+        self.multigrid.vcycles
     }
 
     pub fn dims(&self) -> GridDims {
@@ -168,6 +187,17 @@ impl GpuFluid {
         buoyancy: f32,
         has_source: bool,
     ) {
+        self.encode_step_profiled(encoder, vorticity_eps, buoyancy, has_source, None);
+    }
+
+    pub fn encode_step_profiled(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        vorticity_eps: f32,
+        buoyancy: f32,
+        has_source: bool,
+        ts: Option<StepTsWriter<'_>>,
+    ) {
         debug_assert_eq!(
             self.buffers.u.is_swapped(),
             self.buffers.temperature.is_swapped()
@@ -176,16 +206,17 @@ impl GpuFluid {
         let wg_vel = dims.vel_n.div_ceil(16);
         let wg_vel_faces = (dims.vel_n + 1).div_ceil(16);
         let wg_tracer = dims.tracer_n.div_ceil(16);
+        let ts_w = |slot: u32| ts.map(|t| t.compute_writes(slot));
 
         // 0. Soft solid fraction linear progression toward shape target SDF
         {
             let vs = self.vel_swap_index();
-            let ts = self.tracer_swap_index();
+            let ts_idx = self.tracer_swap_index();
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("advance-solid-pass"),
-                timestamp_writes: None,
+                timestamp_writes: ts_w(0),
             });
-            pass.set_bind_group(0, &self.solid.bgs[vs][ts], &[]);
+            pass.set_bind_group(0, &self.solid.bgs[vs][ts_idx], &[]);
             pass.set_pipeline(&self.solid.advance_solid);
             pass.dispatch_workgroups(wg_vel, wg_vel, 1);
         }
@@ -193,12 +224,12 @@ impl GpuFluid {
         // 1. Sources (in-place on current read buffers)
         if has_source {
             let vs = self.vel_swap_index();
-            let ts = self.tracer_swap_index();
+            let ts_idx = self.tracer_swap_index();
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("sources-pass"),
-                timestamp_writes: None,
+                timestamp_writes: ts_w(1),
             });
-            pass.set_bind_group(0, &self.pipelines.sources_bgs[vs][ts], &[]);
+            pass.set_bind_group(0, &self.pipelines.sources_bgs[vs][ts_idx], &[]);
             pass.set_pipeline(&self.pipelines.apply_vel_sources);
             pass.dispatch_workgroups(wg_vel_faces, wg_vel_faces, 1);
             pass.set_pipeline(&self.pipelines.apply_tracer_sources);
@@ -212,7 +243,7 @@ impl GpuFluid {
             let vs = self.vel_swap_index();
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("advect-vel-pass"),
-                timestamp_writes: None,
+                timestamp_writes: ts_w(2),
             });
             pass.set_bind_group(0, &self.pipelines.advect_vel_bgs[vs], &[]);
             pass.set_pipeline(&self.pipelines.advect_u);
@@ -228,7 +259,7 @@ impl GpuFluid {
             let vs = self.vel_swap_index();
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("buoyancy-pass"),
-                timestamp_writes: None,
+                timestamp_writes: ts_w(3),
             });
             pass.set_bind_group(0, &self.thermal.bgs[vs], &[]);
             pass.set_pipeline(&self.thermal.apply_buoyancy);
@@ -236,12 +267,12 @@ impl GpuFluid {
         }
         {
             let vs = self.vel_swap_index();
-            let ts = self.tracer_swap_index();
+            let ts_idx = self.tracer_swap_index();
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("solid-drag-pass"),
-                timestamp_writes: None,
+                timestamp_writes: ts_w(4),
             });
-            pass.set_bind_group(0, &self.solid.bgs[vs][ts], &[]);
+            pass.set_bind_group(0, &self.solid.bgs[vs][ts_idx], &[]);
             pass.set_pipeline(&self.solid.apply_drag);
             pass.dispatch_workgroups(wg_vel_faces, wg_vel_faces, 1);
         }
@@ -251,7 +282,7 @@ impl GpuFluid {
             let vs = self.vel_swap_index();
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("pre-project-pass"),
-                timestamp_writes: None,
+                timestamp_writes: ts_w(5),
             });
             pass.set_bind_group(0, &self.pipelines.project_bgs[vs], &[]);
             if vorticity_eps > 0.0 {
@@ -266,18 +297,25 @@ impl GpuFluid {
             pass.dispatch_workgroups(wg_vel, wg_vel, 1);
         }
 
-        // 5. Pressure solve (Red-Black SOR, warm-started)
+        // 5. Pressure solve (Multigrid V-cycles or Red-Black SOR, warm-started)
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("pressure-rbgs-pass"),
-                timestamp_writes: None,
+                label: Some("pressure-solve-pass"),
+                timestamp_writes: ts_w(6),
             });
-            pass.set_bind_group(0, &self.pipelines.rbgs_bg, &[]);
-            for _ in 0..self.rbgs_iters {
-                pass.set_pipeline(&self.pipelines.rbgs_red);
-                pass.dispatch_workgroups(wg_vel, wg_vel, 1);
-                pass.set_pipeline(&self.pipelines.rbgs_black);
-                pass.dispatch_workgroups(wg_vel, wg_vel, 1);
+            match self.pressure_solver {
+                PressureSolverKind::Multigrid => {
+                    self.multigrid.encode_solve(&mut pass);
+                }
+                PressureSolverKind::Rbgs => {
+                    pass.set_bind_group(0, &self.pipelines.rbgs_bg, &[]);
+                    for _ in 0..self.rbgs_iters {
+                        pass.set_pipeline(&self.pipelines.rbgs_red);
+                        pass.dispatch_workgroups(wg_vel, wg_vel, 1);
+                        pass.set_pipeline(&self.pipelines.rbgs_black);
+                        pass.dispatch_workgroups(wg_vel, wg_vel, 1);
+                    }
+                }
             }
         }
 
@@ -286,7 +324,7 @@ impl GpuFluid {
             let vs = self.vel_swap_index();
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("post-project-pass"),
-                timestamp_writes: None,
+                timestamp_writes: ts_w(7),
             });
             pass.set_bind_group(0, &self.pipelines.project_bgs[vs], &[]);
             pass.set_pipeline(&self.pipelines.subtract_gradient);
@@ -300,7 +338,7 @@ impl GpuFluid {
             let vs = self.vel_swap_index();
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("advect-temp-pass"),
-                timestamp_writes: None,
+                timestamp_writes: ts_w(8),
             });
             pass.set_bind_group(0, &self.thermal.bgs[vs], &[]);
             pass.set_pipeline(&self.thermal.temp_forward);
@@ -315,12 +353,12 @@ impl GpuFluid {
         // 8. Tracer MacCormack / BFECC advection -> swap tracer
         {
             let vs = self.vel_swap_index();
-            let ts = self.tracer_swap_index();
+            let ts_idx = self.tracer_swap_index();
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("dye-bfecc-pass"),
-                timestamp_writes: None,
+                timestamp_writes: ts_w(9),
             });
-            pass.set_bind_group(0, &self.pipelines.dye_bgs[vs][ts], &[]);
+            pass.set_bind_group(0, &self.pipelines.dye_bgs[vs][ts_idx], &[]);
             pass.set_pipeline(&self.pipelines.dye_forward);
             pass.dispatch_workgroups(wg_tracer, wg_tracer, 1);
             pass.set_pipeline(&self.pipelines.dye_backward);
@@ -333,12 +371,12 @@ impl GpuFluid {
         // 9. Clean residual fields inside full solids (s >= 0.98)
         {
             let vs = self.vel_swap_index();
-            let ts = self.tracer_swap_index();
+            let ts_idx = self.tracer_swap_index();
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("cleanup-solid-pass"),
-                timestamp_writes: None,
+                timestamp_writes: ts_w(10),
             });
-            pass.set_bind_group(0, &self.solid.bgs[vs][ts], &[]);
+            pass.set_bind_group(0, &self.solid.bgs[vs][ts_idx], &[]);
             pass.set_pipeline(&self.solid.cleanup_vel_fields);
             pass.dispatch_workgroups(wg_vel, wg_vel, 1);
             pass.set_pipeline(&self.solid.cleanup_tracer);
@@ -346,12 +384,12 @@ impl GpuFluid {
         }
 
         // 10. GPU parallel reduction -> SimStats + subtract mean pressure
-        self.encode_reduce(encoder);
+        self.encode_reduce_with_ts(encoder, ts_w(11));
         {
             let vs = self.vel_swap_index();
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("subtract-mean-p-pass"),
-                timestamp_writes: None,
+                timestamp_writes: ts_w(12),
             });
             pass.set_bind_group(0, &self.pipelines.project_bgs[vs], &[]);
             pass.set_pipeline(&self.pipelines.subtract_mean_p);
@@ -365,11 +403,19 @@ impl GpuFluid {
     }
 
     pub fn encode_reduce(&self, encoder: &mut wgpu::CommandEncoder) {
+        self.encode_reduce_with_ts(encoder, None);
+    }
+
+    fn encode_reduce_with_ts(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        timestamp_writes: Option<wgpu::ComputePassTimestampWrites<'_>>,
+    ) {
         let vs = self.vel_swap_index();
         let ts = self.tracer_swap_index();
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("reduce-stats-pass"),
-            timestamp_writes: None,
+            timestamp_writes,
         });
         pass.set_pipeline(&self.diagnostics.reduce_vel);
         pass.set_bind_group(0, &self.diagnostics.reduce_vel_bgs[vs], &[]);

@@ -8,6 +8,7 @@ fn default_64_iter_rbsor_reduces_divergence_cleanly() {
     let (device, queue) = create_headless_device();
     let dims = GridDims::new(64, 64);
     let mut fluid = GpuFluid::new(&device, dims);
+    fluid.pressure_solver = PressureSolverKind::Rbgs;
     assert_eq!(fluid.rbgs_iters, DEFAULT_RBGS_ITERS);
 
     let src = SourceUniform {

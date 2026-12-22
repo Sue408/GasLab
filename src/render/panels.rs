@@ -3,6 +3,7 @@ use bytemuck::{Pod, Zeroable};
 use crate::config::ViewLayoutState;
 use crate::fluid::fields::FluidBuffers;
 use crate::layout::WorkspaceLayout;
+use crate::render::bloom::HDR_FORMAT;
 
 pub const MAX_PANELS: usize = 5;
 
@@ -18,6 +19,8 @@ pub struct PanelUniform {
     pub refraction: f32,
     pub accent_rgb: [f32; 3],
     pub flags: u32,
+    pub bloom: f32,
+    pub _pad: [f32; 3],
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -29,6 +32,7 @@ pub fn build_panel_uniforms(
     pointer_uv: [f32; 2],
     brush_radius_uv: f32,
     refraction: f32,
+    bloom: f32,
     accent_rgb: [f32; 3],
     base_flags: u32,
 ) -> Vec<PanelUniform> {
@@ -44,6 +48,8 @@ pub fn build_panel_uniforms(
         refraction,
         accent_rgb,
         flags: base_flags | 4,
+        bloom,
+        _pad: [0.0; 3],
     });
 
     for (i, card_opt) in layout.diag_cards.iter().enumerate() {
@@ -59,6 +65,8 @@ pub fn build_panel_uniforms(
             refraction,
             accent_rgb,
             flags: base_flags,
+            bloom: 0.0,
+            _pad: [0.0; 3],
         });
     }
     out
@@ -66,6 +74,7 @@ pub fn build_panel_uniforms(
 
 pub struct PanelRenderer {
     pipeline: wgpu::RenderPipeline,
+    hdr_pipeline: wgpu::RenderPipeline,
     uniform_buffer: wgpu::Buffer,
     panel_bind_group: wgpu::BindGroup,
     fields_bgl: wgpu::BindGroupLayout,
@@ -149,6 +158,7 @@ impl PanelRenderer {
     pub fn new(
         device: &wgpu::Device,
         target_format: wgpu::TextureFormat,
+        bloom_display_bgl: &wgpu::BindGroupLayout,
         buffers: &FluidBuffers,
         solid_uniform_buf: &wgpu::Buffer,
     ) -> Self {
@@ -223,6 +233,12 @@ impl PanelRenderer {
 
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("panel-pipeline-layout"),
+            bind_group_layouts: &[Some(&panel_bgl), Some(&fields_bgl), Some(bloom_display_bgl)],
+            immediate_size: 0,
+        });
+
+        let hdr_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("panel-hdr-pipeline-layout"),
             bind_group_layouts: &[Some(&panel_bgl), Some(&fields_bgl)],
             immediate_size: 0,
         });
@@ -253,8 +269,35 @@ impl PanelRenderer {
             cache: None,
         });
 
+        let hdr_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("panel-hdr-pipeline"),
+            layout: Some(&hdr_pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_main"),
+                buffers: &[],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_tracer_hdr"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: HDR_FORMAT,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
         Self {
             pipeline,
+            hdr_pipeline,
             uniform_buffer,
             panel_bind_group,
             fields_bgl,
@@ -285,10 +328,24 @@ impl PanelRenderer {
         }
     }
 
+    pub fn render_tracer_hdr<'a>(
+        &'a self,
+        pass: &mut wgpu::RenderPass<'a>,
+        vel_swap: usize,
+        tracer_swap: usize,
+    ) {
+        pass.set_pipeline(&self.hdr_pipeline);
+        pass.set_bind_group(0, &self.panel_bind_group, &[0]);
+        pass.set_bind_group(1, &self.field_bgs[vel_swap][tracer_swap], &[]);
+        pass.draw(0..3, 0..1);
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub fn render<'a>(
         &'a self,
         pass: &mut wgpu::RenderPass<'a>,
         panels: &[PanelUniform],
+        bloom_bg: &'a wgpu::BindGroup,
         vel_swap: usize,
         tracer_swap: usize,
         surface_w: u32,
@@ -296,6 +353,7 @@ impl PanelRenderer {
     ) {
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(1, &self.field_bgs[vel_swap][tracer_swap], &[]);
+        pass.set_bind_group(2, bloom_bg, &[]);
         for (i, panel) in panels.iter().enumerate() {
             let x = (panel.rect_px[0].floor().max(0.0) as u32).min(surface_w);
             let y = (panel.rect_px[1].floor().max(0.0) as u32).min(surface_h);
@@ -322,7 +380,7 @@ mod tests {
 
     #[test]
     fn panel_uniform_matches_wgsl_layout() {
-        assert_eq!(std::mem::size_of::<PanelUniform>(), 64);
+        assert_eq!(std::mem::size_of::<PanelUniform>(), 80);
         assert_eq!(std::mem::align_of::<PanelUniform>(), 4);
     }
 
@@ -355,9 +413,11 @@ mod tests {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let bloom = crate::render::bloom::BloomPipeline::new(&device);
         let renderer = PanelRenderer::new(
             &device,
             wgpu::TextureFormat::Bgra8Unorm,
+            &bloom.display_bgl,
             &buffers,
             &solid_buf,
         );
@@ -371,6 +431,8 @@ mod tests {
             refraction: 0.45,
             accent_rgb: [0.38, 0.92, 0.83],
             flags: 4,
+            bloom: 0.25,
+            _pad: [0.0; 3],
         };
         renderer.write_panels(&queue, &[sample]);
     }

@@ -1,4 +1,5 @@
 pub mod buffers;
+pub mod profiler;
 
 use std::sync::Arc;
 use winit::window::Window;
@@ -35,9 +36,14 @@ impl GpuContext {
             limits.max_storage_buffers_per_shader_stage
         );
 
+        let mut required_features = wgpu::Features::empty();
+        if adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
+            required_features |= wgpu::Features::TIMESTAMP_QUERY;
+        }
+
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("gaslab-device"),
-            required_features: wgpu::Features::empty(),
+            required_features,
             required_limits: wgpu::Limits::default(),
             experimental_features: wgpu::ExperimentalFeatures::disabled(),
             memory_hints: wgpu::MemoryHints::Performance,

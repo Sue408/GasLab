@@ -118,12 +118,14 @@ impl App {
                 target_dims.vel_n, target_dims.tracer_n
             );
             rt.fluid = GpuFluid::new(&rt.gpu.device, target_dims);
+            rt.fluid.pressure_solver = self.sim.pressure_solver;
             rt.renderer.rebind_fields(
                 &rt.gpu.device,
                 &rt.fluid.buffers,
                 &rt.fluid.solid_uniform_buf,
             );
         }
+        rt.fluid.pressure_solver = self.sim.pressure_solver;
 
         let now = Instant::now();
         let dt = now
@@ -293,6 +295,7 @@ impl App {
             pointer_uv,
             brush_radius_uv,
             (self.sim.refraction_pct / 100.0).clamp(0.0, 1.0),
+            self.sim.bloom.clamp(0.0, 1.0),
             self.tool.accent_rgb_f32(self.canvas_input.rmb_down),
             base_flags,
         );
@@ -372,12 +375,14 @@ impl ApplicationHandler for App {
         let layout = WorkspaceLayout::compute(size.width as f32 / ppp, size.height as f32 / ppp);
 
         println!(
-            "[GasLab] Startup: {} ({:?}) | VEL {} | TRACER {} | Solver: {:?} ({} iters) | FIXED_DT: {:.5}s | MAX_SUBSTEPS: {}",
+            "[GasLab] Startup: {} ({:?}) | VEL {} | TRACER {} | Solver: {:?} (MG {} lvls x {} V-cycles, RBGS {} iters) | FIXED_DT: {:.5}s | MAX_SUBSTEPS: {}",
             gpu.adapter_info.name,
             gpu.adapter_info.backend,
             self.sim.vel_grid,
             self.sim.tracer_grid,
             self.sim.pressure_solver,
+            fluid.mg_level_count(),
+            fluid.mg_vcycles(),
             fluid.rbgs_iters,
             FIXED_DT,
             MAX_SUBSTEPS,

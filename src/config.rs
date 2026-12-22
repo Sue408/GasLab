@@ -87,7 +87,6 @@ impl ViewLayoutState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PressureSolverKind {
     Rbgs,
-    #[expect(dead_code)]
     Multigrid,
 }
 
@@ -138,9 +137,9 @@ impl Default for SimConfig {
         Self {
             paused: false,
             sim_speed: 1.0,
-            vel_grid: 256,
-            tracer_grid: 512,
-            pressure_solver: PressureSolverKind::Rbgs,
+            vel_grid: 512,
+            tracer_grid: 1024,
+            pressure_solver: PressureSolverKind::Multigrid,
             buoyancy: 1.0,
             temp_relax: 0.15,
             vorticity: 0.60,

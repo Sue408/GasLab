@@ -8,6 +8,10 @@ struct PanelUniform {
     refraction: f32,         // 0..1 2.5D pseudo-refraction strength
     accent_rgb: vec3<f32>,
     flags: u32,              // bit0=LMB, bit1=RMB, bit2=is_main, bits3..4=tone_map(0=AgX,1=Filmic,2=Linear)
+    bloom: f32,              // 0..1 HDR bloom intensity
+    _pad0: f32,
+    _pad1: f32,
+    _pad2: f32,
 };
 
 struct SimStats {
@@ -51,8 +55,12 @@ struct SolidUniform {
 @group(1) @binding(7) var<storage, read> solid_fraction: array<f32>;
 @group(1) @binding(8) var<uniform> solid_cfg: SolidUniform;
 
+@group(2) @binding(0) var bloom_tex: texture_2d<f32>;
+@group(2) @binding(1) var bloom_sampler: sampler;
+
 struct VsOut {
     @builtin(position) pos: vec4<f32>,
+    @location(0) full_uv: vec2<f32>,
 };
 
 @vertex
@@ -61,6 +69,7 @@ fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
     let y = f32(vid & 2u) * 2.0 - 1.0;
     var out: VsOut;
     out.pos = vec4<f32>(x, y, 0.0, 1.0);
+    out.full_uv = vec2<f32>(x * 0.5 + 0.5, 0.5 - y * 0.5);
     return out;
 }
 
@@ -181,89 +190,55 @@ fn sample_vel(uv: vec2<f32>) -> vec2<f32> {
     return vec2<f32>(u_val, v_val);
 }
 
-fn sample_cell_p(uv: vec2<f32>) -> f32 {
-    let n = panel.grid_dims.x;
+struct BilinearCell {
+    idx00: u32,
+    idx10: u32,
+    idx01: u32,
+    idx11: u32,
+    tx: f32,
+    ty: f32,
+};
+
+fn bilinear_cell(uv: vec2<f32>, n: u32) -> BilinearCell {
     let fx = clamp(uv.x * f32(n) - 0.5, 0.0, f32(n - 1u));
     let fy = clamp(uv.y * f32(n) - 0.5, 0.0, f32(n - 1u));
     let i0 = u32(floor(fx));
     let j0 = u32(floor(fy));
     let i1 = min(i0 + 1u, n - 1u);
     let j1 = min(j0 + 1u, n - 1u);
-    let tx = fx - f32(i0);
-    let ty = fy - f32(j0);
-    return mix(
-        mix(p_field[j0 * n + i0], p_field[j0 * n + i1], tx),
-        mix(p_field[j1 * n + i0], p_field[j1 * n + i1], tx),
-        ty,
+    return BilinearCell(
+        j0 * n + i0,
+        j0 * n + i1,
+        j1 * n + i0,
+        j1 * n + i1,
+        fx - f32(i0),
+        fy - f32(j0),
     );
+}
+
+fn sample_cell_p(uv: vec2<f32>) -> f32 {
+    let b = bilinear_cell(uv, panel.grid_dims.x);
+    return mix(mix(p_field[b.idx00], p_field[b.idx10], b.tx), mix(p_field[b.idx01], p_field[b.idx11], b.tx), b.ty);
 }
 
 fn sample_cell_omega(uv: vec2<f32>) -> f32 {
-    let n = panel.grid_dims.x;
-    let fx = clamp(uv.x * f32(n) - 0.5, 0.0, f32(n - 1u));
-    let fy = clamp(uv.y * f32(n) - 0.5, 0.0, f32(n - 1u));
-    let i0 = u32(floor(fx));
-    let j0 = u32(floor(fy));
-    let i1 = min(i0 + 1u, n - 1u);
-    let j1 = min(j0 + 1u, n - 1u);
-    let tx = fx - f32(i0);
-    let ty = fy - f32(j0);
-    return mix(
-        mix(omega_field[j0 * n + i0], omega_field[j0 * n + i1], tx),
-        mix(omega_field[j1 * n + i0], omega_field[j1 * n + i1], tx),
-        ty,
-    );
+    let b = bilinear_cell(uv, panel.grid_dims.x);
+    return mix(mix(omega_field[b.idx00], omega_field[b.idx10], b.tx), mix(omega_field[b.idx01], omega_field[b.idx11], b.tx), b.ty);
 }
 
 fn sample_cell_temp(uv: vec2<f32>) -> f32 {
-    let n = panel.grid_dims.x;
-    let fx = clamp(uv.x * f32(n) - 0.5, 0.0, f32(n - 1u));
-    let fy = clamp(uv.y * f32(n) - 0.5, 0.0, f32(n - 1u));
-    let i0 = u32(floor(fx));
-    let j0 = u32(floor(fy));
-    let i1 = min(i0 + 1u, n - 1u);
-    let j1 = min(j0 + 1u, n - 1u);
-    let tx = fx - f32(i0);
-    let ty = fy - f32(j0);
-    return mix(
-        mix(temp_field[j0 * n + i0], temp_field[j0 * n + i1], tx),
-        mix(temp_field[j1 * n + i0], temp_field[j1 * n + i1], tx),
-        ty,
-    );
+    let b = bilinear_cell(uv, panel.grid_dims.x);
+    return mix(mix(temp_field[b.idx00], temp_field[b.idx10], b.tx), mix(temp_field[b.idx01], temp_field[b.idx11], b.tx), b.ty);
 }
 
 fn sample_tracer(uv: vec2<f32>) -> vec4<f32> {
-    let tn = panel.grid_dims.y;
-    let fx = clamp(uv.x * f32(tn) - 0.5, 0.0, f32(tn - 1u));
-    let fy = clamp(uv.y * f32(tn) - 0.5, 0.0, f32(tn - 1u));
-    let i0 = u32(floor(fx));
-    let j0 = u32(floor(fy));
-    let i1 = min(i0 + 1u, tn - 1u);
-    let j1 = min(j0 + 1u, tn - 1u);
-    let tx = fx - f32(i0);
-    let ty = fy - f32(j0);
-    return mix(
-        mix(tracer_field[j0 * tn + i0], tracer_field[j0 * tn + i1], tx),
-        mix(tracer_field[j1 * tn + i0], tracer_field[j1 * tn + i1], tx),
-        ty,
-    );
+    let b = bilinear_cell(uv, panel.grid_dims.y);
+    return mix(mix(tracer_field[b.idx00], tracer_field[b.idx10], b.tx), mix(tracer_field[b.idx01], tracer_field[b.idx11], b.tx), b.ty);
 }
 
 fn sample_solid(uv: vec2<f32>) -> f32 {
-    let n = panel.grid_dims.x;
-    let fx = clamp(uv.x * f32(n) - 0.5, 0.0, f32(n - 1u));
-    let fy = clamp(uv.y * f32(n) - 0.5, 0.0, f32(n - 1u));
-    let i0 = u32(floor(fx));
-    let j0 = u32(floor(fy));
-    let i1 = min(i0 + 1u, n - 1u);
-    let j1 = min(j0 + 1u, n - 1u);
-    let tx = fx - f32(i0);
-    let ty = fy - f32(j0);
-    return mix(
-        mix(solid_fraction[j0 * n + i0], solid_fraction[j0 * n + i1], tx),
-        mix(solid_fraction[j1 * n + i0], solid_fraction[j1 * n + i1], tx),
-        ty,
-    );
+    let b = bilinear_cell(uv, panel.grid_dims.x);
+    return mix(mix(solid_fraction[b.idx00], solid_fraction[b.idx10], b.tx), mix(solid_fraction[b.idx01], solid_fraction[b.idx11], b.tx), b.ty);
 }
 
 fn shape_sdf(p: vec2<f32>, s: ShapeGpu) -> f32 {
@@ -324,7 +299,7 @@ fn eval_chamber_bg_linear(uv: vec2<f32>) -> vec3<f32> {
     return bg;
 }
 
-fn eval_tracer(uv: vec2<f32>, is_main: bool, tone_mode: u32) -> vec3<f32> {
+fn eval_tracer_hdr(uv: vec2<f32>, is_main: bool) -> vec3<f32> {
     let refract_amt = select(0.0, clamp(panel.refraction, 0.0, 1.0), is_main);
 
     // Construct 2.5D pseudo-normal from smoke optical thickness + thermal heat-wave gradients.
@@ -387,7 +362,22 @@ fn eval_tracer(uv: vec2<f32>, is_main: bool, tone_mode: u32) -> vec3<f32> {
         hdr = mix(bg_lin, smoke_lit, opacity);
     }
 
+    return hdr;
+}
+
+fn eval_tracer(uv: vec2<f32>, is_main: bool, tone_mode: u32) -> vec3<f32> {
+    var hdr = eval_tracer_hdr(uv, is_main);
+    if is_main && panel.bloom > 0.001 {
+        let bloom_rgb = textureSampleLevel(bloom_tex, bloom_sampler, uv, 0.0).rgb;
+        hdr += bloom_rgb * (panel.bloom * 0.85);
+    }
     return apply_tonemap_to_srgb(hdr, tone_mode);
+}
+
+@fragment
+fn fs_tracer_hdr(in: VsOut) -> @location(0) vec4<f32> {
+    let uv = clamp(in.full_uv, vec2<f32>(0.0), vec2<f32>(1.0));
+    return vec4<f32>(eval_tracer_hdr(uv, true), 1.0);
 }
 
 fn eval_velocity(uv: vec2<f32>) -> vec3<f32> {

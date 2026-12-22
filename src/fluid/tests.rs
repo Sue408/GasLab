@@ -106,6 +106,7 @@ fn pressure_projection_reduces_divergence_below_threshold() {
     let (device, queue) = create_headless_device();
     let dims = GridDims::new(64, 64);
     let mut fluid = GpuFluid::new(&device, dims);
+    fluid.pressure_solver = PressureSolverKind::Rbgs;
     fluid.rbgs_iters = 260;
 
     // Deterministic localized horizontal impulse in the center of the domain
