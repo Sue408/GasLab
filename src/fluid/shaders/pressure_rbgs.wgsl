@@ -4,9 +4,13 @@ struct SimParams {
     dt: f32,
     dx: f32,
     vorticity_eps: f32,
-    rbgs_color: u32,
+    buoyancy: f32,
+    temp_relax: f32,
+    temp_max: f32,
     vel_blocks: u32,
     tracer_blocks: u32,
+    _pad0: u32,
+    _pad1: u32,
 };
 
 @group(0) @binding(0) var<uniform> params: SimParams;

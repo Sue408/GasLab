@@ -2,14 +2,16 @@ pub mod fields;
 mod pipelines;
 #[cfg(test)]
 mod tests;
+mod thermal;
 
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
 
-use fields::{FluidBuffers, GridDims, SimParamsUniform, SimStats, SourceUniform};
+use fields::{FluidBuffers, GridDims, SimParamsUniform, SimStats, SourceUniform, TEMP_MAX};
 use pipelines::FluidPipelines;
+use thermal::ThermalPipelines;
 
 pub const DEFAULT_RBGS_ITERS: u32 = 64;
 
@@ -22,6 +24,7 @@ enum ReadbackState {
 pub struct GpuFluid {
     pub buffers: FluidBuffers,
     pipelines: FluidPipelines,
+    thermal: ThermalPipelines,
     params_buf: wgpu::Buffer,
     source_buf: wgpu::Buffer,
     stats_staging: wgpu::Buffer,
@@ -54,10 +57,12 @@ impl GpuFluid {
         });
 
         let pipelines = FluidPipelines::new(device, &buffers, &params_buf, &source_buf);
+        let thermal = ThermalPipelines::new(device, &buffers, &params_buf);
 
         Self {
             buffers,
             pipelines,
+            thermal,
             params_buf,
             source_buf,
             stats_staging,
@@ -97,6 +102,8 @@ impl GpuFluid {
         queue: &wgpu::Queue,
         dt: f32,
         vorticity_eps: f32,
+        buoyancy: f32,
+        temp_relax: f32,
         source: SourceUniform,
     ) {
         let dims = self.buffers.dims;
@@ -106,9 +113,13 @@ impl GpuFluid {
             dt,
             dx: dims.dx(),
             vorticity_eps,
-            rbgs_color: 0,
+            buoyancy,
+            temp_relax,
+            temp_max: TEMP_MAX,
             vel_blocks: self.buffers.vel_blocks,
             tracer_blocks: self.buffers.tracer_blocks,
+            _pad0: 0,
+            _pad1: 0,
         };
         queue.write_buffer(&self.params_buf, 0, bytemuck::bytes_of(&params));
         queue.write_buffer(&self.source_buf, 0, bytemuck::bytes_of(&source));
@@ -118,8 +129,13 @@ impl GpuFluid {
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
         vorticity_eps: f32,
+        buoyancy: f32,
         has_source: bool,
     ) {
+        debug_assert_eq!(
+            self.buffers.u.is_swapped(),
+            self.buffers.temperature.is_swapped()
+        );
         let dims = self.buffers.dims;
         let wg_vel = dims.vel_n.div_ceil(16);
         let wg_vel_faces = (dims.vel_n + 1).div_ceil(16);
@@ -138,6 +154,8 @@ impl GpuFluid {
             pass.dispatch_workgroups(wg_vel_faces, wg_vel_faces, 1);
             pass.set_pipeline(&self.pipelines.apply_tracer_sources);
             pass.dispatch_workgroups(wg_tracer, wg_tracer, 1);
+            pass.set_pipeline(&self.pipelines.apply_temp_sources);
+            pass.dispatch_workgroups(wg_vel, wg_vel, 1);
         }
 
         // 2. MAC velocity semi-Lagrangian RK2 self-advection -> swap u, v
@@ -156,7 +174,19 @@ impl GpuFluid {
         self.buffers.u.swap();
         self.buffers.v.swap();
 
-        // 3. Optional vorticity confinement force + boundaries + divergence
+        // 3. Boussinesq buoyancy force (reads prev temperature, adds to advected v)
+        if buoyancy > 0.0 {
+            let vs = self.vel_swap_index();
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("buoyancy-pass"),
+                timestamp_writes: None,
+            });
+            pass.set_bind_group(0, &self.thermal.bgs[vs], &[]);
+            pass.set_pipeline(&self.thermal.apply_buoyancy);
+            pass.dispatch_workgroups(wg_vel, wg_vel_faces, 1);
+        }
+
+        // 4. Optional vorticity confinement force + boundaries + divergence
         {
             let vs = self.vel_swap_index();
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -176,7 +206,7 @@ impl GpuFluid {
             pass.dispatch_workgroups(wg_vel, wg_vel, 1);
         }
 
-        // 4. Pressure solve (Red-Black Gauss-Seidel, warm-started)
+        // 5. Pressure solve (Red-Black SOR, warm-started)
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("pressure-rbgs-pass"),
@@ -191,7 +221,7 @@ impl GpuFluid {
             }
         }
 
-        // 5. Subtract pressure gradient + post-projection vorticity
+        // 6. Subtract pressure gradient + post-projection vorticity
         {
             let vs = self.vel_swap_index();
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -205,7 +235,24 @@ impl GpuFluid {
             pass.dispatch_workgroups(wg_vel, wg_vel, 1);
         }
 
-        // 6. Tracer MacCormack / BFECC advection -> swap tracer
+        // 7. Temperature MacCormack advection + environmental relaxation -> swap temperature
+        {
+            let vs = self.vel_swap_index();
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("advect-temp-pass"),
+                timestamp_writes: None,
+            });
+            pass.set_bind_group(0, &self.thermal.bgs[vs], &[]);
+            pass.set_pipeline(&self.thermal.temp_forward);
+            pass.dispatch_workgroups(wg_vel, wg_vel, 1);
+            pass.set_pipeline(&self.thermal.temp_backward);
+            pass.dispatch_workgroups(wg_vel, wg_vel, 1);
+            pass.set_pipeline(&self.thermal.temp_combine);
+            pass.dispatch_workgroups(wg_vel, wg_vel, 1);
+        }
+        self.buffers.temperature.swap();
+
+        // 8. Tracer MacCormack / BFECC advection -> swap tracer
         {
             let vs = self.vel_swap_index();
             let ts = self.tracer_swap_index();
@@ -223,7 +270,7 @@ impl GpuFluid {
         }
         self.buffers.tracer.swap();
 
-        // 7. GPU parallel reduction -> SimStats + subtract mean pressure
+        // 9. GPU parallel reduction -> SimStats + subtract mean pressure
         self.encode_reduce(encoder);
         {
             let vs = self.vel_swap_index();
@@ -235,6 +282,11 @@ impl GpuFluid {
             pass.set_pipeline(&self.pipelines.subtract_mean_p);
             pass.dispatch_workgroups(wg_vel, wg_vel, 1);
         }
+
+        debug_assert_eq!(
+            self.buffers.u.is_swapped(),
+            self.buffers.temperature.is_swapped()
+        );
     }
 
     pub fn encode_reduce(&self, encoder: &mut wgpu::CommandEncoder) {

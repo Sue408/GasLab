@@ -34,6 +34,8 @@ impl GridDims {
     }
 }
 
+pub const TEMP_MAX: f32 = 5.0;
+
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 pub struct SimParamsUniform {
@@ -42,9 +44,13 @@ pub struct SimParamsUniform {
     pub dt: f32,
     pub dx: f32,
     pub vorticity_eps: f32,
-    pub rbgs_color: u32,
+    pub buoyancy: f32,
+    pub temp_relax: f32,
+    pub temp_max: f32,
     pub vel_blocks: u32,
     pub tracer_blocks: u32,
+    pub _pad0: u32,
+    pub _pad1: u32,
 }
 
 #[repr(C)]
@@ -56,7 +62,7 @@ pub struct SourceUniform {
     pub radius_uv: f32,
     pub strength: f32,
     pub color_oklab: [f32; 3],
-    pub mode: u32, // 0=none, 1=tracer_add, 2=tracer_erase, 3=stir
+    pub mode: u32, // 0=none, 1=tracer_add, 2=tracer_erase, 3=stir, 4=heat, 5=cool
     pub dt: f32,
     pub vel_n: u32,
     pub tracer_n: u32,
@@ -117,6 +123,8 @@ pub struct FluidBuffers {
     pub div: wgpu::Buffer,
     pub omega: wgpu::Buffer,
     pub temperature: PingPongBuffer,
+    pub temp_hat: wgpu::Buffer,
+    pub temp_back: wgpu::Buffer,
     pub solid_fraction: wgpu::Buffer,
     pub tracer: PingPongBuffer,
     pub tracer_hat: wgpu::Buffer,
@@ -151,6 +159,8 @@ impl FluidBuffers {
             div: create_zeroed_storage_buffer(device, "divergence", cell_bytes, empty),
             omega: create_zeroed_storage_buffer(device, "vorticity", cell_bytes, empty),
             temperature: PingPongBuffer::new(device, "temperature", cell_bytes, empty),
+            temp_hat: create_zeroed_storage_buffer(device, "temp-hat", cell_bytes, empty),
+            temp_back: create_zeroed_storage_buffer(device, "temp-back", cell_bytes, empty),
             solid_fraction: create_zeroed_storage_buffer(
                 device,
                 "solid-fraction",
@@ -190,6 +200,8 @@ impl FluidBuffers {
         encoder.clear_buffer(&self.div, 0, None);
         encoder.clear_buffer(&self.omega, 0, None);
         self.temperature.clear(encoder);
+        encoder.clear_buffer(&self.temp_hat, 0, None);
+        encoder.clear_buffer(&self.temp_back, 0, None);
         encoder.clear_buffer(&self.solid_fraction, 0, None);
         self.clear_tracer(encoder);
         encoder.clear_buffer(&self.stats, 0, None);
@@ -232,7 +244,7 @@ mod tests {
 
     #[test]
     fn uniform_and_stats_layouts_match_wgsl() {
-        assert_eq!(std::mem::size_of::<SimParamsUniform>(), 32);
+        assert_eq!(std::mem::size_of::<SimParamsUniform>(), 48);
         assert_eq!(std::mem::size_of::<SourceUniform>(), 64);
         assert_eq!(std::mem::size_of::<SimStats>(), 32);
         assert_eq!(std::mem::size_of::<VelPartialBlock>(), 32);

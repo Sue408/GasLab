@@ -3,6 +3,7 @@ use crate::fluid::fields::FluidBuffers;
 pub struct FluidPipelines {
     pub apply_vel_sources: wgpu::ComputePipeline,
     pub apply_tracer_sources: wgpu::ComputePipeline,
+    pub apply_temp_sources: wgpu::ComputePipeline,
     pub advect_u: wgpu::ComputePipeline,
     pub advect_v: wgpu::ComputePipeline,
     pub enforce_boundaries: wgpu::ComputePipeline,
@@ -31,7 +32,7 @@ pub struct FluidPipelines {
     pub reduce_finalize_bg: wgpu::BindGroup,
 }
 
-fn uniform_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
+pub(crate) fn uniform_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
         binding,
         visibility: wgpu::ShaderStages::COMPUTE,
@@ -44,7 +45,7 @@ fn uniform_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
     }
 }
 
-fn storage_entry(binding: u32, read_only: bool) -> wgpu::BindGroupLayoutEntry {
+pub(crate) fn storage_entry(binding: u32, read_only: bool) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
         binding,
         visibility: wgpu::ShaderStages::COMPUTE,
@@ -57,7 +58,7 @@ fn storage_entry(binding: u32, read_only: bool) -> wgpu::BindGroupLayoutEntry {
     }
 }
 
-fn make_compute(
+pub(crate) fn make_compute(
     device: &wgpu::Device,
     label: &str,
     layout: &wgpu::PipelineLayout,
@@ -74,7 +75,7 @@ fn make_compute(
     })
 }
 
-fn buf_entry(binding: u32, buffer: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
+pub(crate) fn buf_entry(binding: u32, buffer: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
     wgpu::BindGroupEntry {
         binding,
         resource: buffer.as_entire_binding(),
@@ -96,6 +97,7 @@ impl FluidPipelines {
                 storage_entry(1, false),
                 storage_entry(2, false),
                 storage_entry(3, false),
+                storage_entry(4, false),
             ],
         });
         let sources_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -121,10 +123,18 @@ impl FluidPipelines {
             &sources_mod,
             "apply_tracer_sources",
         );
+        let apply_temp_sources = make_compute(
+            device,
+            "apply-temp-sources",
+            &sources_pl,
+            &sources_mod,
+            "apply_temp_sources",
+        );
 
         let u_pair = [&buffers.u.a, &buffers.u.b];
         let v_pair = [&buffers.v.a, &buffers.v.b];
         let t_pair = [&buffers.tracer.a, &buffers.tracer.b];
+        let temp_pair = [&buffers.temperature.a, &buffers.temperature.b];
 
         let sources_bgs = std::array::from_fn(|vs| {
             std::array::from_fn(|ts| {
@@ -136,6 +146,7 @@ impl FluidPipelines {
                         buf_entry(1, u_pair[vs]),
                         buf_entry(2, v_pair[vs]),
                         buf_entry(3, t_pair[ts]),
+                        buf_entry(4, temp_pair[vs]),
                     ],
                 })
             })
@@ -426,7 +437,7 @@ impl FluidPipelines {
                     buf_entry(2, v_pair[vs]),
                     buf_entry(3, &buffers.p),
                     buf_entry(4, &buffers.omega),
-                    buf_entry(5, &buffers.temperature.a),
+                    buf_entry(5, temp_pair[vs]),
                     buf_entry(6, &buffers.vel_partials),
                 ],
             })
@@ -454,6 +465,7 @@ impl FluidPipelines {
         Self {
             apply_vel_sources,
             apply_tracer_sources,
+            apply_temp_sources,
             advect_u,
             advect_v,
             enforce_boundaries,

@@ -10,7 +10,7 @@ use winit::window::{Window, WindowId};
 
 use crate::config::{
     DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH, FIXED_DT, MAX_SUBSTEPS, MIN_WINDOW_HEIGHT,
-    MIN_WINDOW_WIDTH, SimConfig, ViewLayoutState,
+    MIN_WINDOW_WIDTH, SimConfig, ToneMapKind, ViewLayoutState,
 };
 use crate::fluid::GpuFluid;
 use crate::fluid::fields::GridDims;
@@ -249,11 +249,21 @@ impl App {
         }
 
         if let Some((src_uniform, has_source)) = source_step {
-            rt.fluid
-                .write_step_uniforms(&rt.gpu.queue, FIXED_DT, self.sim.vorticity, src_uniform);
+            rt.fluid.write_step_uniforms(
+                &rt.gpu.queue,
+                FIXED_DT,
+                self.sim.vorticity,
+                self.sim.buoyancy,
+                self.sim.temp_relax,
+                src_uniform,
+            );
             for _ in 0..substeps {
-                rt.fluid
-                    .encode_step(&mut encoder, self.sim.vorticity, has_source);
+                rt.fluid.encode_step(
+                    &mut encoder,
+                    self.sim.vorticity,
+                    self.sim.buoyancy,
+                    has_source,
+                );
             }
             rt.fluid.schedule_stats_copy(&mut encoder);
         }
@@ -263,8 +273,14 @@ impl App {
         let pointer_uv = self.canvas_input.pointer_uv.unwrap_or([-1.0, -1.0]);
         let brush_radius_uv =
             (self.tool.active_brush_radius_px() / sim_side_pt.max(1.0)).clamp(0.01, 0.25);
-        let base_flags =
-            (u32::from(self.canvas_input.lmb_down)) | (u32::from(self.canvas_input.rmb_down) << 1);
+        let tone_bits = match self.sim.tone_map {
+            ToneMapKind::Agx => 0u32,
+            ToneMapKind::Filmic => 1u32,
+            ToneMapKind::Linear => 2u32,
+        };
+        let base_flags = (u32::from(self.canvas_input.lmb_down))
+            | (u32::from(self.canvas_input.rmb_down) << 1)
+            | (tone_bits << 3);
         let panel_uniforms = build_panel_uniforms(
             &rt.layout,
             &self.views,
@@ -272,7 +288,7 @@ impl App {
             ppp,
             pointer_uv,
             brush_radius_uv,
-            rt.sim_time_sec,
+            (self.sim.refraction_pct / 100.0).clamp(0.0, 1.0),
             self.tool.accent_rgb_f32(),
             base_flags,
         );
@@ -426,6 +442,9 @@ impl ApplicationHandler for App {
                 }
                 match button {
                     MouseButton::Left => {
+                        if pressed && !self.canvas_input.lmb_down {
+                            self.canvas_input.lmb_just_pressed = true;
+                        }
                         self.canvas_input.lmb_down = pressed;
                         if pressed {
                             self.prev_sim_uv = self.canvas_input.pointer_uv;

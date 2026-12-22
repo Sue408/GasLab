@@ -201,6 +201,7 @@ pub struct CanvasInputState {
     pub pointer_uv: Option<[f32; 2]>,
     pub lmb_down: bool,
     pub rmb_down: bool,
+    pub lmb_just_pressed: bool,
     pub drag_origin_uv: Option<[f32; 2]>,
 }
 
@@ -208,11 +209,12 @@ impl CanvasInputState {
     pub fn cancel_interaction(&mut self) {
         self.lmb_down = false;
         self.rmb_down = false;
+        self.lmb_just_pressed = false;
         self.drag_origin_uv = None;
     }
 
     pub fn build_source_uniform(
-        &self,
+        &mut self,
         tool: &ToolState,
         prev_sim_uv: &mut Option<[f32; 2]>,
         dims: GridDims,
@@ -228,6 +230,7 @@ impl CanvasInputState {
 
         let Some(pos) = self.pointer_uv else {
             *prev_sim_uv = None;
+            self.lmb_just_pressed = false;
             return (src, false);
         };
 
@@ -245,10 +248,32 @@ impl CanvasInputState {
             ToolKind::Tracer if self.lmb_down => (1u32, tool.tracer_release),
             ToolKind::Tracer if self.rmb_down => (2u32, 1.0),
             ToolKind::Stir if self.lmb_down => (3u32, tool.stir_strength),
+            ToolKind::Temperature if self.lmb_down => {
+                let m = match tool.temp_mode {
+                    TempMode::Heat => 4u32,
+                    TempMode::Cool => 5u32,
+                };
+                (m, tool.temp_power)
+            }
+            ToolKind::Temperature if self.rmb_down => {
+                let m = match tool.temp_mode {
+                    TempMode::Heat => 5u32,
+                    TempMode::Cool => 4u32,
+                };
+                (m, tool.temp_power)
+            }
             _ => (0u32, 0.0),
         };
+
+        let just_clicked = self.lmb_just_pressed;
+        self.lmb_just_pressed = false;
         if mode == 0 {
             return (src, false);
+        }
+
+        // Single click in Tracer mode emits a crisp finite puff even on brief taps.
+        if mode == 1 && just_clicked {
+            src.dt = (FIXED_DT * 3.5).min(0.04);
         }
 
         src.pos_uv = pos;

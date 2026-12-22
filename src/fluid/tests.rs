@@ -78,9 +78,9 @@ fn quiescent_gas_remains_still_and_divergence_free() {
     };
 
     for _ in 0..10 {
-        fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, src);
+        fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 1.0, 0.15, src);
         let mut encoder = device.create_command_encoder(&Default::default());
-        fluid.encode_step(&mut encoder, 0.0, false);
+        fluid.encode_step(&mut encoder, 0.0, 1.0, false);
         queue.submit(std::iter::once(encoder.finish()));
     }
 
@@ -122,9 +122,9 @@ fn pressure_projection_reduces_divergence_below_threshold() {
         ..Default::default()
     };
 
-    fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, src);
+    fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.0, 0.0, src);
     let mut encoder = device.create_command_encoder(&Default::default());
-    fluid.encode_step(&mut encoder, 0.0, true);
+    fluid.encode_step(&mut encoder, 0.0, 0.0, true);
     queue.submit(std::iter::once(encoder.finish()));
 
     // Pre-projection divergence was stored in `div` during the step; recompute post-projection div
@@ -194,9 +194,9 @@ fn passive_oklab_tracer_conserves_mass_and_signed_chroma_in_still_air() {
     };
 
     // Inject one puff with zero velocity impulse
-    fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, src);
+    fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.0, 0.0, src);
     let mut encoder = device.create_command_encoder(&Default::default());
-    fluid.encode_step(&mut encoder, 0.0, true);
+    fluid.encode_step(&mut encoder, 0.0, 0.0, true);
     queue.submit(std::iter::once(encoder.finish()));
 
     let initial: Vec<[f32; 4]> = readback_vec(
@@ -218,9 +218,9 @@ fn passive_oklab_tracer_conserves_mass_and_signed_chroma_in_still_air() {
         ..Default::default()
     };
     for _ in 0..8 {
-        fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, empty_src);
+        fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.0, 0.0, empty_src);
         let mut encoder = device.create_command_encoder(&Default::default());
-        fluid.encode_step(&mut encoder, 0.0, false);
+        fluid.encode_step(&mut encoder, 0.0, 0.0, false);
         queue.submit(std::iter::once(encoder.finish()));
     }
 
@@ -241,5 +241,166 @@ fn passive_oklab_tracer_conserves_mass_and_signed_chroma_in_still_air() {
     assert!(
         min_a < -0.01,
         "signed OKLab `a` channel was clipped (cyan lost negative chroma): min_a={min_a}"
+    );
+}
+
+#[test]
+fn hot_gas_rises_and_cold_gas_sinks_under_buoyancy() {
+    let (device, queue) = create_headless_device();
+    let dims = GridDims::new(64, 64);
+    let mut fluid = GpuFluid::new(&device, dims);
+    fluid.rbgs_iters = 80;
+
+    let hot_src = SourceUniform {
+        pos_uv: [0.30, 0.50],
+        prev_uv: [0.30, 0.50],
+        radius_uv: 0.07,
+        strength: 1.0,
+        mode: 4, // Heat
+        dt: FIXED_DT * 4.0,
+        vel_n: dims.vel_n,
+        tracer_n: dims.tracer_n,
+        ..Default::default()
+    };
+    let cold_src = SourceUniform {
+        pos_uv: [0.70, 0.50],
+        prev_uv: [0.70, 0.50],
+        radius_uv: 0.07,
+        strength: 1.0,
+        mode: 5, // Cool
+        dt: FIXED_DT * 4.0,
+        vel_n: dims.vel_n,
+        tracer_n: dims.tracer_n,
+        ..Default::default()
+    };
+
+    for src in [hot_src, cold_src] {
+        fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 1.2, 0.0, src);
+        let mut encoder = device.create_command_encoder(&Default::default());
+        fluid.encode_step(&mut encoder, 0.0, 1.2, true);
+        queue.submit(std::iter::once(encoder.finish()));
+    }
+
+    let idle = SourceUniform {
+        vel_n: dims.vel_n,
+        tracer_n: dims.tracer_n,
+        ..Default::default()
+    };
+    for _ in 0..40 {
+        fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 1.2, 0.0, idle);
+        let mut encoder = device.create_command_encoder(&Default::default());
+        fluid.encode_step(&mut encoder, 0.0, 1.2, false);
+        queue.submit(std::iter::once(encoder.finish()));
+    }
+
+    let temp: Vec<f32> = readback_vec(
+        &device,
+        &queue,
+        fluid.buffers.temperature.read(),
+        dims.vel_cells(),
+    );
+    let n = dims.vel_n as usize;
+    let dx = dims.dx();
+
+    let (mut hot_y_num, mut hot_w) = (0.0_f64, 0.0_f64);
+    let (mut cold_y_num, mut cold_w) = (0.0_f64, 0.0_f64);
+    for j in 0..n {
+        let y = (j as f64 + 0.5) * f64::from(dx);
+        for i in 0..n {
+            let t = temp[j * n + i];
+            assert!(t.is_finite(), "NaN/Inf temperature at ({i}, {j})");
+            if t > 0.05 {
+                hot_y_num += y * f64::from(t);
+                hot_w += f64::from(t);
+            } else if t < -0.05 {
+                cold_y_num += y * f64::from(-t);
+                cold_w += f64::from(-t);
+            }
+        }
+    }
+
+    assert!(
+        hot_w > 0.5 && cold_w > 0.5,
+        "missing thermal blobs: hot_w={hot_w}, cold_w={cold_w}"
+    );
+    let hot_cy = hot_y_num / hot_w;
+    let cold_cy = cold_y_num / cold_w;
+    assert!(
+        hot_cy < 0.48,
+        "hot gas should rise (y-down => hot_cy < 0.48): hot_cy={hot_cy}"
+    );
+    assert!(
+        cold_cy > 0.52,
+        "cold gas should sink (y-down => cold_cy > 0.52): cold_cy={cold_cy}"
+    );
+}
+
+#[test]
+fn temperature_relaxes_monotonically_toward_ambient() {
+    let (device, queue) = create_headless_device();
+    let dims = GridDims::new(64, 64);
+    let mut fluid = GpuFluid::new(&device, dims);
+
+    let heat_src = SourceUniform {
+        pos_uv: [0.50, 0.50],
+        prev_uv: [0.50, 0.50],
+        radius_uv: 0.09,
+        strength: 1.0,
+        mode: 4,
+        dt: FIXED_DT * 6.0,
+        vel_n: dims.vel_n,
+        tracer_n: dims.tracer_n,
+        ..Default::default()
+    };
+    fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.0, 0.0, heat_src);
+    let mut encoder = device.create_command_encoder(&Default::default());
+    fluid.encode_step(&mut encoder, 0.0, 0.0, true);
+    queue.submit(std::iter::once(encoder.finish()));
+
+    let temp_init: Vec<f32> = readback_vec(
+        &device,
+        &queue,
+        fluid.buffers.temperature.read(),
+        dims.vel_cells(),
+    );
+    let sum_t0: f64 = temp_init.iter().map(|&t| f64::from(t)).sum();
+    let max_t0 = temp_init.iter().fold(0.0_f32, |acc, &t| acc.max(t));
+    assert!(
+        max_t0 > 0.5 && sum_t0 > 1.0,
+        "expected initial heat blob: max_t0={max_t0}, sum_t0={sum_t0}"
+    );
+
+    let lambda = 2.0_f32;
+    let steps = 30u32;
+    let idle = SourceUniform {
+        vel_n: dims.vel_n,
+        tracer_n: dims.tracer_n,
+        ..Default::default()
+    };
+    for _ in 0..steps {
+        fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.0, lambda, idle);
+        let mut encoder = device.create_command_encoder(&Default::default());
+        fluid.encode_step(&mut encoder, 0.0, 0.0, false);
+        queue.submit(std::iter::once(encoder.finish()));
+    }
+
+    let temp_end: Vec<f32> = readback_vec(
+        &device,
+        &queue,
+        fluid.buffers.temperature.read(),
+        dims.vel_cells(),
+    );
+    let sum_t_end: f64 = temp_end.iter().map(|&t| f64::from(t)).sum();
+    let max_t_end = temp_end.iter().fold(0.0_f32, |acc, &t| acc.max(t));
+    let expected_sum = sum_t0 * f64::from((-lambda * FIXED_DT * steps as f32).exp());
+    let rel_err = (sum_t_end - expected_sum).abs() / expected_sum;
+
+    assert!(
+        max_t_end < max_t0 && max_t_end > 0.0,
+        "temperature peak failed to decay: max_t0={max_t0}, max_t_end={max_t_end}"
+    );
+    assert!(
+        rel_err < 0.02,
+        "total thermal integral relaxation mismatch (Neumann diffusion must conserve integral): sum_t0={sum_t0}, sum_t_end={sum_t_end}, expected={expected_sum}, rel_err={rel_err}"
     );
 }

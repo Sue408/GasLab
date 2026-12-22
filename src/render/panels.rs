@@ -15,7 +15,7 @@ pub struct PanelUniform {
     pub view_mode: u32,
     pub pointer_uv: [f32; 2],
     pub brush_radius_uv: f32,
-    pub time_sec: f32,
+    pub refraction: f32,
     pub accent_rgb: [f32; 3],
     pub flags: u32,
 }
@@ -28,7 +28,7 @@ pub fn build_panel_uniforms(
     ppp: f32,
     pointer_uv: [f32; 2],
     brush_radius_uv: f32,
-    time_sec: f32,
+    refraction: f32,
     accent_rgb: [f32; 3],
     base_flags: u32,
 ) -> Vec<PanelUniform> {
@@ -41,7 +41,7 @@ pub fn build_panel_uniforms(
         view_mode: views.main as u32,
         pointer_uv,
         brush_radius_uv,
-        time_sec,
+        refraction,
         accent_rgb,
         flags: base_flags | 4,
     });
@@ -56,7 +56,7 @@ pub fn build_panel_uniforms(
             view_mode: views.diag_slots[i] as u32,
             pointer_uv,
             brush_radius_uv,
-            time_sec,
+            refraction,
             accent_rgb,
             flags: base_flags,
         });
@@ -93,6 +93,7 @@ fn build_field_bgs(
 ) -> [[wgpu::BindGroup; 2]; 2] {
     let u_pair = [&buffers.u.a, &buffers.u.b];
     let v_pair = [&buffers.v.a, &buffers.v.b];
+    let temp_pair = [&buffers.temperature.a, &buffers.temperature.b];
     let t_pair = [&buffers.tracer.a, &buffers.tracer.b];
 
     std::array::from_fn(|vs| {
@@ -119,7 +120,7 @@ fn build_field_bgs(
                     },
                     wgpu::BindGroupEntry {
                         binding: 4,
-                        resource: buffers.temperature.a.as_entire_binding(),
+                        resource: temp_pair[vs].as_entire_binding(),
                     },
                     wgpu::BindGroupEntry {
                         binding: 5,
@@ -330,7 +331,7 @@ mod tests {
             view_mode: 0,
             pointer_uv: [0.5, 0.5],
             brush_radius_uv: 0.05,
-            time_sec: 1.0,
+            refraction: 0.45,
             accent_rgb: [0.38, 0.92, 0.83],
             flags: 4,
         };

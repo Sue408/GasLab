@@ -1,0 +1,87 @@
+use crate::fluid::fields::FluidBuffers;
+use crate::fluid::pipelines::{buf_entry, make_compute, storage_entry, uniform_entry};
+
+pub struct ThermalPipelines {
+    pub apply_buoyancy: wgpu::ComputePipeline,
+    pub temp_forward: wgpu::ComputePipeline,
+    pub temp_backward: wgpu::ComputePipeline,
+    pub temp_combine: wgpu::ComputePipeline,
+    /// Indexed by current `vel_swap` AFTER velocity advection swap:
+    /// reads `u[vs], v[vs], temp[1-vs]` and writes `temp[vs]`.
+    pub bgs: [wgpu::BindGroup; 2],
+}
+
+impl ThermalPipelines {
+    pub fn new(device: &wgpu::Device, buffers: &FluidBuffers, params_buf: &wgpu::Buffer) -> Self {
+        let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("thermal-bgl"),
+            entries: &[
+                uniform_entry(0),
+                storage_entry(1, true),
+                storage_entry(2, false),
+                storage_entry(3, true),
+                storage_entry(4, false),
+                storage_entry(5, false),
+                storage_entry(6, false),
+            ],
+        });
+
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("thermal-shader"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/thermal.wgsl").into()),
+        });
+
+        let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("thermal-pl"),
+            bind_group_layouts: &[Some(&bgl)],
+            immediate_size: 0,
+        });
+
+        let apply_buoyancy = make_compute(device, "apply-buoyancy", &pl, &module, "apply_buoyancy");
+        let temp_forward =
+            make_compute(device, "temp-forward", &pl, &module, "temp_advect_forward");
+        let temp_backward = make_compute(
+            device,
+            "temp-backward",
+            &pl,
+            &module,
+            "temp_advect_backward",
+        );
+        let temp_combine = make_compute(
+            device,
+            "temp-combine",
+            &pl,
+            &module,
+            "temp_maccormack_combine",
+        );
+
+        let u_pair = [&buffers.u.a, &buffers.u.b];
+        let v_pair = [&buffers.v.a, &buffers.v.b];
+        let temp_pair = [&buffers.temperature.a, &buffers.temperature.b];
+
+        let bgs = std::array::from_fn(|vs| {
+            let prev_t = 1 - vs;
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("thermal-bg"),
+                layout: &bgl,
+                entries: &[
+                    buf_entry(0, params_buf),
+                    buf_entry(1, u_pair[vs]),
+                    buf_entry(2, v_pair[vs]),
+                    buf_entry(3, temp_pair[prev_t]),
+                    buf_entry(4, &buffers.temp_hat),
+                    buf_entry(5, &buffers.temp_back),
+                    buf_entry(6, temp_pair[vs]),
+                ],
+            })
+        });
+
+        Self {
+            apply_buoyancy,
+            temp_forward,
+            temp_backward,
+            temp_combine,
+            bgs,
+        }
+    }
+}

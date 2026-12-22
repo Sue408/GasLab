@@ -5,9 +5,9 @@ struct PanelUniform {
     view_mode: u32,          // 0=Tracer, 1=Velocity, 2=Pressure, 3=Vorticity, 4=Temperature
     pointer_uv: vec2<f32>,   // [0,1]^2 in sim domain, negative when outside
     brush_radius_uv: f32,
-    time_sec: f32,
+    refraction: f32,         // 0..1 2.5D pseudo-refraction strength
     accent_rgb: vec3<f32>,
-    flags: u32,              // bit0=LMB, bit1=RMB, bit2=is_main
+    flags: u32,              // bit0=LMB, bit1=RMB, bit2=is_main, bits3..4=tone_map(0=AgX,1=Filmic,2=Linear)
 };
 
 struct SimStats {
@@ -54,6 +54,58 @@ fn linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
     let lo = x * 12.92;
     let hi = 1.055 * pow(x, vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055);
     return select(hi, lo, x <= vec3<f32>(0.0031308));
+}
+
+fn agx_default_contrast_approx(x: vec3<f32>) -> vec3<f32> {
+    let x2 = x * x;
+    let x4 = x2 * x2;
+    return 15.5 * x4 * x2
+        - 40.14 * x4 * x
+        + 31.96 * x4
+        - 6.868 * x2 * x
+        + 0.4298 * x2
+        + 0.1191 * x
+        - 0.00232;
+}
+
+fn tonemap_agx(col: vec3<f32>) -> vec3<f32> {
+    let agx_mat = mat3x3<f32>(
+        vec3<f32>(0.842479062253094, 0.0423282422610123, 0.0423756549057051),
+        vec3<f32>(0.0784335999999992, 0.878468636469772, 0.0784336),
+        vec3<f32>(0.0792237451477643, 0.0791661274605434, 0.879142973793104),
+    );
+    let agx_mat_inv = mat3x3<f32>(
+        vec3<f32>(1.19687900512017, -0.0528968517574562, -0.0529716355144438),
+        vec3<f32>(-0.0980208811401368, 1.15190312990417, -0.0980434501171241),
+        vec3<f32>(-0.0990297440797205, -0.0989611768448433, 1.15107367264116),
+    );
+    let min_ev = -12.47393;
+    let max_ev = 4.026069;
+
+    var v = agx_mat * max(col, vec3<f32>(1e-6));
+    v = clamp(log2(v), vec3<f32>(min_ev), vec3<f32>(max_ev));
+    v = (v - min_ev) / (max_ev - min_ev);
+    v = agx_default_contrast_approx(v);
+    v = agx_mat_inv * v;
+    return clamp(pow(max(v, vec3<f32>(0.0)), vec3<f32>(2.2)), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+fn tonemap_filmic(x: vec3<f32>) -> vec3<f32> {
+    let v = max(x, vec3<f32>(0.0));
+    let a = 2.51;
+    let b = 0.03;
+    let c = 2.43;
+    let d = 0.59;
+    let e = 0.14;
+    return clamp((v * (a * v + b)) / (v * (c * v + d) + e), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+fn apply_tonemap(hdr: vec3<f32>, mode: u32) -> vec3<f32> {
+    switch mode {
+        case 0u: { return tonemap_agx(hdr); }
+        case 1u: { return tonemap_filmic(hdr); }
+        default: { return clamp(hdr, vec3<f32>(0.0), vec3<f32>(1.0)); }
+    }
 }
 
 fn oklab_to_linear_srgb(lab: vec3<f32>) -> vec3<f32> {
@@ -176,30 +228,83 @@ fn sample_tracer(uv: vec2<f32>) -> vec4<f32> {
     );
 }
 
-fn eval_tracer(uv: vec2<f32>) -> vec3<f32> {
-    var bg = mix(vec3<f32>(0.032, 0.056, 0.088), vec3<f32>(0.016, 0.026, 0.042), uv.y);
+fn eval_chamber_bg_linear(uv: vec2<f32>) -> vec3<f32> {
+    var bg = mix(vec3<f32>(0.0028, 0.0052, 0.0095), vec3<f32>(0.0011, 0.0020, 0.0038), uv.y);
+    // Soft chamber ceiling beam for depth
+    let beam = exp(-dot(uv - vec2<f32>(0.32, 0.14), uv - vec2<f32>(0.32, 0.14)) * 3.2);
+    bg += vec3<f32>(0.004, 0.010, 0.013) * beam;
+
     let grid = abs(fract(uv * 16.0 - 0.5) - 0.5) / 0.5;
     let line = 1.0 - smoothstep(0.0, 0.045, min(grid.x, grid.y));
-    bg += vec3<f32>(0.42, 0.56, 0.68) * line * 0.04;
+    bg += vec3<f32>(0.022, 0.036, 0.050) * line;
+    return bg;
+}
 
-    let tr = sample_tracer(uv);
-    let smoke = max(tr.w, 0.0);
-    if smoke < 1e-4 {
-        return bg;
+fn eval_tracer(uv: vec2<f32>, is_main: bool, tone_mode: u32) -> vec3<f32> {
+    let refract_amt = select(0.0, clamp(panel.refraction, 0.0, 1.0), is_main);
+
+    // Construct 2.5D pseudo-normal from smoke optical thickness + thermal heat-wave gradients.
+    var normal = vec3<f32>(0.0, 0.0, 1.0);
+    var bg_uv = uv;
+    var smoke_uv = uv;
+    if refract_amt > 0.001 {
+        let eps_s = 1.5 / f32(panel.grid_dims.y);
+        let sx_r = sample_tracer(uv + vec2<f32>(eps_s, 0.0)).w;
+        let sx_l = sample_tracer(uv - vec2<f32>(eps_s, 0.0)).w;
+        let sy_d = sample_tracer(uv + vec2<f32>(0.0, eps_s)).w;
+        let sy_u = sample_tracer(uv - vec2<f32>(0.0, eps_s)).w;
+        let grad_s = vec2<f32>(sx_r - sx_l, sy_d - sy_u) * 3.0;
+
+        let eps_t = 1.5 / f32(panel.grid_dims.x);
+        let tx_r = sample_cell_temp(uv + vec2<f32>(eps_t, 0.0));
+        let tx_l = sample_cell_temp(uv - vec2<f32>(eps_t, 0.0));
+        let ty_d = sample_cell_temp(uv + vec2<f32>(0.0, eps_t));
+        let ty_u = sample_cell_temp(uv - vec2<f32>(0.0, eps_t));
+        let grad_t = vec2<f32>(tx_r - tx_l, ty_d - ty_u) * 0.95;
+
+        let grad = (grad_s + grad_t) * (1.25 * refract_amt);
+        normal = normalize(vec3<f32>(-grad.x, -grad.y, 1.0));
+        bg_uv = clamp(uv + normal.xy * (0.038 * refract_amt), vec2<f32>(0.0), vec2<f32>(1.0));
+
+        // Thermal shimmer also gently refracts existing smoke behind hot/cold plumes.
+        let heat_shift = clamp(-grad_t * (0.014 * refract_amt), vec2<f32>(-0.022), vec2<f32>(0.022));
+        smoke_uv = clamp(uv + heat_shift, vec2<f32>(0.0), vec2<f32>(1.0));
     }
 
-    let inv_s = 1.0 / max(smoke, 1e-4);
-    let lab = vec3<f32>(
-        clamp(tr.x * inv_s, 0.0, 1.0),
-        clamp(tr.y * inv_s, -0.40, 0.40),
-        clamp(tr.z * inv_s, -0.40, 0.40),
-    );
-    let rgb_lin = clamp(oklab_to_linear_srgb(lab), vec3<f32>(0.0), vec3<f32>(1.0));
-    let rgb_srgb = linear_to_srgb(rgb_lin);
+    let tr = sample_tracer(smoke_uv);
+    let smoke = max(tr.w, 0.0);
+    let bg_lin = eval_chamber_bg_linear(bg_uv);
+    var hdr = bg_lin;
 
-    // Beer-Lambert thickness-to-opacity mapping
-    let opacity = 1.0 - exp(-2.4 * smoke);
-    return mix(bg, rgb_srgb, opacity);
+    if smoke > 1e-4 {
+        let inv_s = 1.0 / max(smoke, 1e-4);
+        let lab = vec3<f32>(
+            clamp(tr.x * inv_s, 0.0, 1.0),
+            clamp(tr.y * inv_s, -0.40, 0.40),
+            clamp(tr.z * inv_s, -0.40, 0.40),
+        );
+        let base_lin = max(oklab_to_linear_srgb(lab), vec3<f32>(0.0));
+
+        // Stylized 2.5D lighting: wrap key light + subtle core depth + Fresnel rim sheen.
+        let key_dir = normalize(vec3<f32>(-0.42, -0.62, 0.66));
+        let ndl = clamp(dot(normal, key_dir) * 0.5 + 0.5, 0.0, 1.0);
+        let wrap_shade = mix(1.0, 0.68 + 0.54 * ndl, refract_amt);
+        let core_ao = 1.0 - 0.16 * smoothstep(0.65, 1.5, smoke);
+
+        let fresnel = pow(1.0 - clamp(normal.z, 0.0, 1.0), 2.4) * refract_amt;
+        let half_v = normalize(key_dir + vec3<f32>(0.0, 0.0, 1.0));
+        let spec = pow(max(dot(normal, half_v), 0.0), 24.0) * 0.22 * refract_amt;
+
+        let smoke_lit = base_lin * (wrap_shade * core_ao * 1.12)
+            + (base_lin * 0.5 + vec3<f32>(0.5)) * (fresnel * 0.28 + spec);
+
+        // Beer-Lambert optical opacity
+        let opacity = 1.0 - exp(-2.4 * smoke);
+        hdr = mix(bg_lin, smoke_lit, opacity);
+    }
+
+    let mapped = apply_tonemap(hdr, tone_mode);
+    return linear_to_srgb(mapped);
 }
 
 fn eval_velocity(uv: vec2<f32>) -> vec3<f32> {
@@ -255,10 +360,13 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         discard;
     }
 
+    let is_main = (panel.flags & 4u) != 0u;
+    let tone_mode = (panel.flags >> 3u) & 3u;
+
     let uv = clamp(local_px / size_px, vec2<f32>(0.0), vec2<f32>(1.0));
     var color: vec3<f32>;
     switch panel.view_mode {
-        case 0u: { color = eval_tracer(uv); }
+        case 0u: { color = eval_tracer(uv, is_main, tone_mode); }
         case 1u: { color = eval_velocity(uv); }
         case 2u: { color = eval_pressure(uv); }
         case 3u: { color = eval_vorticity(uv); }
@@ -275,10 +383,9 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         color += ring_color * ring * select(0.55, 0.85, pressed);
     }
 
-    let is_main = (panel.flags & 4u) != 0u;
     if is_main {
         let v_dist = length((uv - vec2<f32>(0.5)) * vec2<f32>(1.2, 1.2));
-        color *= 1.0 - smoothstep(0.52, 1.08, v_dist) * 0.24;
+        color *= 1.0 - smoothstep(0.52, 1.08, v_dist) * 0.22;
     }
 
     let border = 1.0 - smoothstep(0.0, 1.25, abs(sdf + 0.75));
