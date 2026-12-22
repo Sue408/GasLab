@@ -22,7 +22,9 @@ pub enum UiAction {
     RestoreTracer,
     ClearTracer,
     ClearFlow,
+    ClearTemperature,
     ClearSolids,
+    ResetBoundaries,
     ClearEmitters,
     TogglePause,
     ToggleTuneDrawer,
@@ -215,10 +217,10 @@ fn draw_tool_rail(
                     ui.set_max_size(vec2(rect.width() - 16.0, rect.height() - 20.0));
 
                     ui.vertical_centered(|ui| {
-                        let compact_h = rect.height() < 560.0;
-                        let item_gap = if compact_h { 4.0 } else { 6.0 };
+                        let compact_h = rect.height() < 600.0;
+                        let item_gap = if compact_h { 3.0 } else { 5.0 };
                         ui.spacing_mut().item_spacing.y = item_gap;
-                        let btn_h = if compact_h { 36.0 } else { 42.0 };
+                        let btn_h = if compact_h { 34.0 } else { 42.0 };
                         let btn_size = vec2((rect.width() - 20.0).max(36.0), btn_h);
                         for tool in ToolKind::ALL {
                             let active = tool == active_tool;
@@ -248,7 +250,7 @@ fn draw_tool_rail(
                                 fg,
                             );
                             painter.text(
-                                pos2(r.center().x, r.max.y - 8.5),
+                                pos2(r.center().x, r.max.y - 8.0),
                                 Align2::CENTER_CENTER,
                                 tool.key_label(),
                                 FontId::monospace(9.5),
@@ -263,15 +265,15 @@ fn draw_tool_rail(
                             }
                         }
 
-                        let clear_h = if compact_h { 34.0 } else { 38.0 };
+                        let clear_h = if compact_h { 32.0 } else { 36.0 };
                         let clear_size = vec2((rect.width() - 20.0).max(36.0), clear_h);
-                        let clear_block_h = clear_size.y * 4.0 + item_gap * 4.0 + 18.0;
+                        let clear_block_h = clear_size.y * 6.0 + item_gap * 6.0 + 18.0;
                         let remaining = (ui.available_height() - clear_block_h).max(4.0);
                         ui.add_space(remaining);
                         ui.separator();
 
                         type IconFn = fn(&egui::Painter, egui::Pos2, Color32);
-                        let clear_items: [(&str, &str, UiAction, IconFn); 4] = [
+                        let clear_items: [(&str, &str, UiAction, IconFn); 6] = [
                             (
                                 "C",
                                 "Clear tracer (C)",
@@ -285,10 +287,22 @@ fn draw_tool_rail(
                                 icons::draw_clear_flow_icon,
                             ),
                             (
+                                "H",
+                                "Clear temperature (H)",
+                                UiAction::ClearTemperature,
+                                icons::draw_clear_temp_icon,
+                            ),
+                            (
                                 "X",
                                 "Clear obstacles (X)",
                                 UiAction::ClearSolids,
                                 icons::draw_clear_solids_icon,
+                            ),
+                            (
+                                "B",
+                                "Reset boundaries to closed walls (B)",
+                                UiAction::ResetBoundaries,
+                                icons::draw_reset_boundaries_icon,
                             ),
                             (
                                 "E",
@@ -309,9 +323,9 @@ fn draw_tool_rail(
                             if cresp.hovered() {
                                 painter.rect_filled(cr, CornerRadius::same(11), theme::BG_BUTTON);
                             }
-                            draw_icon(painter, pos2(cr.center().x, cr.min.y + clear_h * 0.38), fg);
+                            draw_icon(painter, pos2(cr.center().x, cr.min.y + clear_h * 0.37), fg);
                             painter.text(
-                                pos2(cr.center().x, cr.max.y - 8.5),
+                                pos2(cr.center().x, cr.max.y - 8.0),
                                 Align2::CENTER_CENTER,
                                 key,
                                 FontId::monospace(9.5),

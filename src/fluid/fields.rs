@@ -221,6 +221,12 @@ impl FluidBuffers {
         encoder.clear_buffer(&self.omega, 0, None);
     }
 
+    pub fn clear_temperature(&self, encoder: &mut wgpu::CommandEncoder) {
+        self.temperature.clear(encoder);
+        encoder.clear_buffer(&self.temp_hat, 0, None);
+        encoder.clear_buffer(&self.temp_back, 0, None);
+    }
+
     pub fn clear_solids(&self, encoder: &mut wgpu::CommandEncoder) {
         encoder.clear_buffer(&self.solid_fraction, 0, None);
     }

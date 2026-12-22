@@ -240,42 +240,49 @@ fn apply_vorticity_faces(@builtin(global_invocation_id) gid: vec3<u32>) {
     let j = gid.y;
 
     // Skip the 1-cell border margin so artificial vorticity confinement never amplifies open-boundary shear.
+    // Smoothly attenuate by local speed and gradient regularization to prevent 2-cell speckles in creeping flow.
     if i > 1u && i + 1u < n && j > 1u && j + 2u < n && !is_solid(i - 1u, j) && !is_solid(i, j) {
-        var fx = 0.0;
-        for (var k = 0u; k < 2u; k += 1u) {
-            let cx = i - 1u + k;
-            if cx > 0u && cx < n - 1u {
-                let wl = abs(omega_field[j * n + (cx - 1u)]);
-                let wr = abs(omega_field[j * n + (cx + 1u)]);
-                let wu = abs(omega_field[(j - 1u) * n + cx]);
-                let wd = abs(omega_field[(j + 1u) * n + cx]);
-                let g = vec2<f32>(wr - wl, wd - wu);
-                let len = length(g);
-                if len > 1e-5 {
-                    fx += 0.5 * (g.y / len) * omega_field[j * n + cx];
+        let u_idx = j * (n + 1u) + i;
+        let spd = length(vec2<f32>(u_field[u_idx], 0.5 * (cell_v(i - 1u, j) + cell_v(i, j))));
+        let gate = smoothstep(0.015, 0.12, spd);
+        if gate > 0.0 {
+            var fx = 0.0;
+            for (var k = 0u; k < 2u; k += 1u) {
+                let cx = i - 1u + k;
+                if cx > 0u && cx < n - 1u {
+                    let wl = abs(omega_field[j * n + (cx - 1u)]);
+                    let wr = abs(omega_field[j * n + (cx + 1u)]);
+                    let wu = abs(omega_field[(j - 1u) * n + cx]);
+                    let wd = abs(omega_field[(j + 1u) * n + cx]);
+                    let g = vec2<f32>(wr - wl, wd - wu);
+                    let len = length(g);
+                    fx += 0.5 * (g.y / (len + 0.5)) * omega_field[j * n + cx];
                 }
             }
+            u_field[u_idx] += params.vorticity_eps * gate * params.dx * fx * params.dt;
         }
-        u_field[j * (n + 1u) + i] += params.vorticity_eps * params.dx * fx * params.dt;
     }
 
     if i > 1u && i + 2u < n && j > 1u && j + 1u < n && !is_solid(i, j - 1u) && !is_solid(i, j) {
-        var fy = 0.0;
-        for (var k = 0u; k < 2u; k += 1u) {
-            let cy = j - 1u + k;
-            if cy > 0u && cy < n - 1u {
-                let wl = abs(omega_field[cy * n + (i - 1u)]);
-                let wr = abs(omega_field[cy * n + (i + 1u)]);
-                let wu = abs(omega_field[(cy - 1u) * n + i]);
-                let wd = abs(omega_field[(cy + 1u) * n + i]);
-                let g = vec2<f32>(wr - wl, wd - wu);
-                let len = length(g);
-                if len > 1e-5 {
-                    fy += -0.5 * (g.x / len) * omega_field[cy * n + i];
+        let v_idx = j * n + i;
+        let spd = length(vec2<f32>(0.5 * (cell_u(i, j - 1u) + cell_u(i, j)), v_field[v_idx]));
+        let gate = smoothstep(0.015, 0.12, spd);
+        if gate > 0.0 {
+            var fy = 0.0;
+            for (var k = 0u; k < 2u; k += 1u) {
+                let cy = j - 1u + k;
+                if cy > 0u && cy < n - 1u {
+                    let wl = abs(omega_field[cy * n + (i - 1u)]);
+                    let wr = abs(omega_field[cy * n + (i + 1u)]);
+                    let wu = abs(omega_field[(cy - 1u) * n + i]);
+                    let wd = abs(omega_field[(cy + 1u) * n + i]);
+                    let g = vec2<f32>(wr - wl, wd - wu);
+                    let len = length(g);
+                    fy += -0.5 * (g.x / (len + 0.5)) * omega_field[cy * n + i];
                 }
             }
+            v_field[v_idx] += params.vorticity_eps * gate * params.dx * fy * params.dt;
         }
-        v_field[j * n + i] += params.vorticity_eps * params.dx * fy * params.dt;
     }
 }
 

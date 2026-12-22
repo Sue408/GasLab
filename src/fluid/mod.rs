@@ -137,6 +137,10 @@ impl GpuFluid {
         self.buffers.clear_flow(encoder);
     }
 
+    pub fn clear_temperature(&self, encoder: &mut wgpu::CommandEncoder) {
+        self.buffers.clear_temperature(encoder);
+    }
+
     pub fn clear_solids(&self, encoder: &mut wgpu::CommandEncoder) {
         self.buffers.clear_solids(encoder);
     }

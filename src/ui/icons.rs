@@ -103,6 +103,29 @@ pub fn draw_clear_solids_icon(painter: &Painter, center: Pos2, color: Color32) {
     );
 }
 
+pub fn draw_clear_temp_icon(painter: &Painter, center: Pos2, color: Color32) {
+    let stroke = Stroke::new(1.3, color);
+    let stem = Rect::from_center_size(center + vec2(0.0, -1.5), vec2(3.6, 8.0));
+    painter.rect_stroke(stem, 1.8, stroke, StrokeKind::Middle);
+    painter.circle_filled(center + vec2(0.0, 4.2), 2.5, color);
+    painter.line_segment(
+        [center + vec2(-6.0, 6.0), center + vec2(6.0, -6.0)],
+        Stroke::new(1.6, color),
+    );
+}
+
+pub fn draw_reset_boundaries_icon(painter: &Painter, center: Pos2, color: Color32) {
+    let stroke = Stroke::new(1.5, color);
+    let frame = Rect::from_center_size(center, vec2(10.5, 10.5));
+    painter.rect_stroke(frame, 1.5, stroke, StrokeKind::Middle);
+    painter.rect_stroke(
+        Rect::from_center_size(center, vec2(5.0, 5.0)),
+        1.0,
+        Stroke::new(1.1, color),
+        StrokeKind::Middle,
+    );
+}
+
 pub fn draw_clear_emitters_icon(painter: &Painter, center: Pos2, color: Color32) {
     let stroke = Stroke::new(1.4, color);
     painter.circle_stroke(center, 4.6, stroke);

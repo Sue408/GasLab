@@ -345,3 +345,117 @@ fn separate_clear_flow_and_solids_preserve_other_fields() {
         stats2[0].max_smoke
     );
 }
+
+#[test]
+fn low_speed_residual_temp_with_vorticity_confinement_stays_smooth() {
+    let (device, queue) = create_headless_device();
+    let dims = GridDims::new(128, 128);
+    let run = |vort_eps: f32| -> (f32, f32, f32) {
+        let mut fluid = GpuFluid::new(&device, dims);
+        // Inject a weak residual temperature blob (~0.008 -> creeping ~0.015 u/s flow), then clear flow like pressing V.
+        let weak_heat = SourceUniform {
+            pos_uv: [0.5, 0.55],
+            prev_uv: [0.5, 0.55],
+            radius_uv: 0.10,
+            strength: 0.04,
+            mode: 4,
+            dt: FIXED_DT,
+            vel_n: dims.vel_n,
+            tracer_n: dims.tracer_n,
+            ..Default::default()
+        };
+        fluid.write_step_uniforms(&queue, FIXED_DT, vort_eps, 0.85, 0.05, weak_heat);
+        let mut enc = device.create_command_encoder(&Default::default());
+        fluid.encode_step(&mut enc, vort_eps, 0.85, true);
+        fluid.clear_flow(&mut enc);
+        queue.submit(std::iter::once(enc.finish()));
+
+        fluid.write_step_uniforms(
+            &queue,
+            FIXED_DT,
+            vort_eps,
+            0.85,
+            0.05,
+            SourceUniform::default(),
+        );
+        let mut enc = device.create_command_encoder(&Default::default());
+        for _ in 0..180 {
+            fluid.encode_step(&mut enc, vort_eps, 0.85, false);
+        }
+        queue.submit(std::iter::once(enc.finish()));
+
+        let omega: Vec<f32> = readback_vec(&device, &queue, &fluid.buffers.omega, dims.vel_cells());
+        let stats: Vec<SimStats> = readback_vec(&device, &queue, &fluid.buffers.stats, 1);
+        let n = dims.vel_n as usize;
+        let mut max_neighbor_jump = 0.0_f32;
+        for j in 2..(n - 2) {
+            for i in 2..(n - 2) {
+                let w = omega[j * n + i];
+                assert!(w.is_finite(), "non-finite vorticity at ({i}, {j})");
+                max_neighbor_jump = max_neighbor_jump.max((w - omega[j * n + i + 1]).abs());
+            }
+        }
+        (stats[0].max_speed, stats[0].max_vort, max_neighbor_jump)
+    };
+
+    let (spd0, vort0, jump0) = run(0.0);
+    let (spd1, vort1, jump1) = run(0.35);
+    assert!(
+        vort1 <= vort0 * 1.15 + 0.05 && jump1 <= jump0 * 1.15 + 0.02,
+        "creeping flow should not self-excite vorticity speckles: baseline(spd={spd0:.4}, vort={vort0:.4}, jump={jump0:.4}) vs vc(spd={spd1:.4}, vort={vort1:.4}, jump={jump1:.4})"
+    );
+}
+
+#[test]
+fn clear_temperature_and_reset_boundaries_are_independent() {
+    let (device, queue) = create_headless_device();
+    let dims = GridDims::new(64, 64);
+    let mut fluid = GpuFluid::new(&device, dims);
+    let mut bc = crate::fluid::boundary::BoundaryConfig::wind_tunnel(0.85);
+    fluid.boundary = bc.clone();
+
+    let heat = SourceUniform {
+        pos_uv: [0.4, 0.5],
+        prev_uv: [0.4, 0.5],
+        radius_uv: 0.10,
+        strength: 1.0,
+        mode: 4,
+        dt: FIXED_DT * 4.0,
+        vel_n: dims.vel_n,
+        tracer_n: dims.tracer_n,
+        ..Default::default()
+    };
+    fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.85, 0.0, heat);
+    let mut enc = device.create_command_encoder(&Default::default());
+    for _ in 0..4 {
+        fluid.encode_step(&mut enc, 0.0, 0.85, true);
+    }
+    queue.submit(std::iter::once(enc.finish()));
+
+    let mut shapes = Vec::new();
+    let mut emitters = Vec::new();
+    let mut pending = crate::input::PendingClears {
+        temperature: true,
+        boundaries: true,
+        ..Default::default()
+    };
+    let mut enc = device.create_command_encoder(&Default::default());
+    pending.apply(&mut fluid, &mut shapes, &mut emitters, &mut bc, &mut enc);
+    queue.submit(std::iter::once(enc.finish()));
+
+    let stats: Vec<SimStats> = readback_vec(&device, &queue, &fluid.buffers.stats, 1);
+    assert!(
+        stats[0].min_temp == 0.0 && stats[0].max_temp == 0.0,
+        "clear_temperature must zero temperature: {:?}",
+        stats[0]
+    );
+    assert!(
+        stats[0].max_speed > 0.05,
+        "clear_temperature must keep velocity intact: {:?}",
+        stats[0]
+    );
+    assert!(
+        bc.ports.is_empty() && fluid.boundary.ports.is_empty(),
+        "reset boundaries must restore closed walls"
+    );
+}

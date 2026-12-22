@@ -34,7 +34,9 @@ pub fn handle_key_code(
         KeyCode::Digit0 => views.restore_tracer(),
         KeyCode::KeyC => pending.tracer = true,
         KeyCode::KeyV => pending.flow = true,
+        KeyCode::KeyH => pending.temperature = true,
         KeyCode::KeyX => pending.solids = true,
+        KeyCode::KeyB => pending.boundaries = true,
         KeyCode::KeyE => pending.emitters = true,
         KeyCode::KeyM => tool.context_minimized = !tool.context_minimized,
         KeyCode::KeyT => *tune_open = !*tune_open,
@@ -59,7 +61,9 @@ pub fn handle_key_code(
 pub struct PendingClears {
     pub tracer: bool,
     pub flow: bool,
+    pub temperature: bool,
     pub solids: bool,
+    pub boundaries: bool,
     pub emitters: bool,
     pub reset_all: bool,
 }
@@ -94,11 +98,21 @@ impl PendingClears {
             self.flow = false;
             any = true;
         }
+        if self.temperature {
+            fluid.clear_temperature(encoder);
+            self.temperature = false;
+            any = true;
+        }
         if self.solids {
             shapes.clear();
             fluid.clear_solids(encoder);
             self.solids = false;
             any = true;
+        }
+        if self.boundaries {
+            *boundary = BoundaryConfig::closed();
+            fluid.boundary = boundary.clone();
+            self.boundaries = false;
         }
         if self.emitters {
             emitters.clear();
