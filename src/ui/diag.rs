@@ -8,7 +8,7 @@ use crate::fluid::fields::SimStats;
 use crate::layout::WorkspaceLayout;
 use crate::scene::SceneObjects;
 use crate::ui::state::{RightTab, UiAction, UiState};
-use crate::ui::theme::Palette;
+use crate::ui::theme::{Palette, font_semibold};
 use crate::ui::tune;
 use crate::units::{comp_pressure_kpa, comp_temp_k, low_mach_dp_pa, low_mach_temp_c};
 
@@ -58,7 +58,8 @@ pub fn draw_right_pane(
     scene: &SceneObjects,
     ui_state: &UiState,
     stats: SimStats,
-    domain_m: f32,
+    project_title: &str,
+    domain_m: &mut f32,
     pal: Palette,
     actions: &mut Vec<UiAction>,
 ) {
@@ -75,18 +76,14 @@ pub fn draw_right_pane(
             ui.set_min_size(pane_rect.size());
             ui.set_max_size(pane_rect.size());
 
-            // 1. Background fill: solid for Tune tab, cutout strips around GPU tiles for Lenses tab
             {
                 let painter = ui.painter();
                 match ui_state.right_tab {
-                    RightTab::Tune => {
+                    RightTab::Lenses => paint_lenses_backdrop(painter, pane_rect, layout, pal),
+                    RightTab::Physics | RightTab::Display => {
                         painter.rect_filled(pane_rect, CornerRadius::ZERO, pal.pane);
                     }
-                    RightTab::Lenses => {
-                        paint_lenses_backdrop(painter, pane_rect, layout, pal);
-                    }
                 }
-                // Crisp 1px left hairline divider
                 painter.line_segment(
                     [
                         pos2(pane_rect.min.x + 0.5, pane_rect.min.y),
@@ -96,28 +93,20 @@ pub fn draw_right_pane(
                 );
             }
 
-            // 2. Top 2-tab header: Lenses (4) | Tune
+            // Top 3-tab header: Lenses | Physics (Project) | Display (Global)
             let tab_bar = Rect::from_min_size(
                 pos2(pane_rect.min.x + 1.0, pane_rect.min.y),
                 vec2(pane_rect.width() - 1.0, tab_h),
             );
-            let half_w = tab_bar.width() * 0.5;
+            let tab_w = tab_bar.width() / 3.0;
             let tabs = [
-                (
-                    Rect::from_min_size(tab_bar.min, vec2(half_w, tab_h)),
-                    "Lenses (4)",
-                    RightTab::Lenses,
-                ),
-                (
-                    Rect::from_min_size(
-                        pos2(tab_bar.min.x + half_w, tab_bar.min.y),
-                        vec2(half_w, tab_h),
-                    ),
-                    "Physics & Tune",
-                    RightTab::Tune,
-                ),
+                ("Lenses", RightTab::Lenses),
+                ("Physics", RightTab::Physics),
+                ("Display", RightTab::Display),
             ];
-            for (idx, (trect, label, tab_kind)) in tabs.into_iter().enumerate() {
+            for (idx, (label, tab_kind)) in tabs.into_iter().enumerate() {
+                let x0 = tab_bar.min.x + idx as f32 * tab_w;
+                let trect = Rect::from_min_size(pos2(x0, tab_bar.min.y), vec2(tab_w, tab_h));
                 let active = ui_state.right_tab == tab_kind;
                 let resp = ui.interact(trect, Id::unique(("right_tab", idx)), Sense::click());
                 let fill = if active {
@@ -125,7 +114,7 @@ pub fn draw_right_pane(
                 } else if resp.hovered() {
                     pal.hover
                 } else {
-                    pal.pane_alt
+                    pal.surface
                 };
                 let painter = ui.painter();
                 painter.rect_filled(trect, CornerRadius::ZERO, fill);
@@ -133,7 +122,11 @@ pub fn draw_right_pane(
                     trect.center(),
                     Align2::CENTER_CENTER,
                     label,
-                    FontId::proportional(11.5),
+                    if active {
+                        font_semibold(12.5)
+                    } else {
+                        FontId::proportional(12.5)
+                    },
                     if active { pal.text } else { pal.muted },
                 );
                 if active {
@@ -145,29 +138,28 @@ pub fn draw_right_pane(
                         Stroke::new(2.0, pal.accent),
                     );
                 }
+                if idx > 0 {
+                    painter.line_segment(
+                        [pos2(x0, tab_bar.min.y), pos2(x0, tab_bar.max.y)],
+                        Stroke::new(1.0, pal.hairline),
+                    );
+                }
                 if resp.clicked() {
                     actions.push(UiAction::SetRightTab(tab_kind));
                 }
             }
-            {
-                let painter = ui.painter();
-                painter.line_segment(
-                    [
-                        pos2(tab_bar.min.x + half_w, tab_bar.min.y),
-                        pos2(tab_bar.min.x + half_w, tab_bar.max.y),
-                    ],
-                    Stroke::new(1.0, pal.hairline),
-                );
-                painter.line_segment(
-                    [
-                        pos2(tab_bar.min.x, tab_bar.max.y - 0.5),
-                        pos2(tab_bar.max.x, tab_bar.max.y - 0.5),
-                    ],
-                    Stroke::new(1.0, pal.hairline),
-                );
-            }
+            ui.painter().line_segment(
+                [
+                    pos2(tab_bar.min.x, tab_bar.max.y - 0.5),
+                    pos2(tab_bar.max.x, tab_bar.max.y - 0.5),
+                ],
+                Stroke::new(1.0, pal.hairline),
+            );
 
-            // 3. Body content by active tab
+            let body = Rect::from_min_max(
+                pos2(pane_rect.min.x + 1.0, pane_rect.min.y + tab_h),
+                pane_rect.max,
+            );
             match ui_state.right_tab {
                 RightTab::Lenses => {
                     draw_lenses_overlays(
@@ -176,25 +168,42 @@ pub fn draw_right_pane(
                         views,
                         sim.solver_mode,
                         stats,
-                        domain_m,
+                        *domain_m,
                         pal,
                         actions,
                     );
                 }
-                RightTab::Tune => {
-                    let body = Rect::from_min_max(
-                        pos2(pane_rect.min.x + 1.0, pane_rect.min.y + tab_h),
-                        pane_rect.max,
-                    );
+                RightTab::Physics => {
                     ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
                         Frame::NONE
-                            .inner_margin(Margin::symmetric(12, 10))
+                            .inner_margin(Margin::symmetric(12, 12))
                             .show(ui, |ui| {
                                 ScrollArea::vertical()
                                     .auto_shrink([false, false])
                                     .show(ui, |ui| {
-                                        tune::draw_tune_contents(
-                                            ui, pal, sim, scene, stats, domain_m,
+                                        tune::draw_physics_contents(
+                                            ui,
+                                            pal,
+                                            sim,
+                                            scene,
+                                            stats,
+                                            project_title,
+                                            domain_m,
+                                        );
+                                    });
+                            });
+                    });
+                }
+                RightTab::Display => {
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
+                        Frame::NONE
+                            .inner_margin(Margin::symmetric(12, 12))
+                            .show(ui, |ui| {
+                                ScrollArea::vertical()
+                                    .auto_shrink([false, false])
+                                    .show(ui, |ui| {
+                                        tune::draw_display_contents(
+                                            ui, pal, sim, ui_state, actions,
                                         );
                                     });
                             });
@@ -259,43 +268,42 @@ fn draw_lenses_overlays(
         let view = views.diag_slots[slot_idx];
         let painter = ui.painter();
 
-        // Subtle dark scrim strips top & bottom for crisp legibility on any fluid field
-        let top_bar = Rect::from_min_size(card_rect.min, vec2(card_rect.width(), 22.0));
+        let top_bar = Rect::from_min_size(card_rect.min, vec2(card_rect.width(), 24.0));
         let bot_bar =
-            Rect::from_min_max(pos2(card_rect.min.x, card_rect.max.y - 22.0), card_rect.max);
+            Rect::from_min_max(pos2(card_rect.min.x, card_rect.max.y - 24.0), card_rect.max);
         painter.rect_filled(
             top_bar,
             CornerRadius::ZERO,
-            Color32::from_rgba_unmultiplied_const(8, 10, 14, 152),
+            Color32::from_rgba_unmultiplied_const(8, 10, 14, 160),
         );
         painter.rect_filled(
             bot_bar,
             CornerRadius::ZERO,
-            Color32::from_rgba_unmultiplied_const(8, 10, 14, 178),
+            Color32::from_rgba_unmultiplied_const(8, 10, 14, 184),
         );
 
         painter.text(
-            pos2(card_rect.min.x + 7.0, card_rect.min.y + 11.0),
+            pos2(card_rect.min.x + 8.0, card_rect.min.y + 12.0),
             Align2::LEFT_CENTER,
             view.card_name_for(solver_mode),
-            FontId::proportional(11.0),
-            Color32::from_rgb(244, 244, 245),
+            font_semibold(12.0),
+            Color32::from_rgb(244, 245, 248),
         );
 
         let (metric_k, metric_v) = format_metric(view, solver_mode, stats, domain_m);
         painter.text(
-            pos2(card_rect.min.x + 7.0, card_rect.max.y - 11.0),
+            pos2(card_rect.min.x + 8.0, card_rect.max.y - 12.0),
             Align2::LEFT_CENTER,
             metric_k,
-            FontId::monospace(9.5),
+            FontId::monospace(10.5),
             Color32::from_rgb(180, 188, 198),
         );
         painter.text(
-            pos2(card_rect.max.x - 7.0, card_rect.max.y - 11.0),
+            pos2(card_rect.max.x - 8.0, card_rect.max.y - 12.0),
             Align2::RIGHT_CENTER,
             metric_v,
-            FontId::monospace(10.0),
-            Color32::from_rgb(244, 244, 245),
+            FontId::monospace(11.0),
+            Color32::from_rgb(244, 245, 248),
         );
 
         let border_w = if resp.hovered() { 2.0 } else { 1.0 };

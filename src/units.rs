@@ -193,7 +193,7 @@ pub fn format_live_probe(stats: SimStats, mode: SolverMode, domain_m: f32) -> Op
             let t_k = comp_temp_k(stats.probe_temp);
             let rho = (1.0 + stats.probe_aux1).max(0.0);
             Some(format!(
-                "Ma {ma:.2}  ·  p {p_kpa:.1} kPa  ·  T {t_k:.0} K  ·  ρ/ρ₀ {rho:.2}"
+                "Ma {ma:.2} · {p_kpa:.1} kPa · {t_k:.0} K · ρ {rho:.2}"
             ))
         }
         SolverMode::Incompressible => {
@@ -202,7 +202,7 @@ pub fn format_live_probe(stats: SimStats, mode: SolverMode, domain_m: f32) -> Op
             let t_c = low_mach_temp_c(stats.probe_temp);
             let w = stats.probe_vort;
             Some(format!(
-                "|u| {u_ms:.2} m/s  ·  Δp {dp_pa:+.2} Pa  ·  T {t_c:.0} °C  ·  ω {w:+.0} s⁻¹"
+                "|u| {u_ms:.2} m/s · Δp {dp_pa:+.2} Pa · {t_c:.0} °C · ω {w:+.0} s⁻¹"
             ))
         }
     }

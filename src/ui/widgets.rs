@@ -1,31 +1,57 @@
 use std::ops::RangeInclusive;
 
 use egui::{
-    Align, Align2, Button, Color32, CornerRadius, FontId, Layout, Rect, RichText, Sense, Stroke,
-    StrokeKind, Ui, Vec2, pos2, vec2,
+    Align, Align2, Color32, CornerRadius, FontId, Frame, Layout, Margin, Rect, RichText, Sense,
+    Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
 };
 
-use crate::ui::theme::Palette;
+use crate::ui::icons::{self, Icon};
+use crate::ui::theme::{Palette, font_semibold};
 
-pub fn section_title(ui: &mut Ui, pal: Palette, title: &str) {
-    ui.add_space(4.0);
-    ui.label(RichText::new(title).size(10.5).strong().color(pal.faint));
-    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
-    ui.painter()
-        .rect_filled(r, CornerRadius::ZERO, pal.hairline);
-    ui.add_space(2.0);
+/// Material-style elevated surface card grouping related controls with clear visual hierarchy.
+pub fn surface_card(
+    ui: &mut Ui,
+    pal: Palette,
+    title: &str,
+    badge: Option<&str>,
+    add_contents: impl FnOnce(&mut Ui),
+) {
+    Frame::NONE
+        .fill(pal.surface)
+        .stroke(Stroke::new(1.0, pal.hairline))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::symmetric(12, 10))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.spacing_mut().item_spacing = vec2(6.0, 8.0);
+            if !title.is_empty() {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(title)
+                            .font(font_semibold(12.0))
+                            .color(pal.muted),
+                    );
+                    if let Some(b) = badge {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.label(RichText::new(b).monospace().size(11.5).color(pal.faint));
+                        });
+                    }
+                });
+            }
+            add_contents(ui);
+        });
 }
 
 pub fn label_row(ui: &mut Ui, pal: Palette, name: &str, value: &str) {
     ui.horizontal(|ui| {
-        ui.label(RichText::new(name).size(11.5).color(pal.muted));
+        ui.label(RichText::new(name).size(12.5).color(pal.muted));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.label(RichText::new(value).monospace().size(11.0).color(pal.text));
+            ui.label(RichText::new(value).monospace().size(12.0).color(pal.text));
         });
     });
 }
 
-/// Custom compact single-row camera-dial scrub bar replacing default two-row egui sliders.
+/// Modern flat single-row scrub bar (30px height, crisp label & right-aligned tabular readout).
 pub fn slider_row(
     ui: &mut Ui,
     pal: Palette,
@@ -41,7 +67,7 @@ pub fn slider_row(
     } else {
         Sense::hover()
     };
-    let (rect, resp) = ui.allocate_exact_size(vec2(width, 26.0), sense);
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, 30.0), sense);
 
     let min = *range.start();
     let max = *range.end();
@@ -66,21 +92,21 @@ pub fn slider_row(
         }
     };
 
-    painter.rect_filled(rect, CornerRadius::same(4), fade(pal.scrub_track));
+    painter.rect_filled(rect, CornerRadius::same(6), fade(pal.scrub_track));
 
     let fill_w = (rect.width() * t).max(0.0);
     if fill_w > 0.5 {
         let fill_rect = Rect::from_min_size(rect.min, vec2(fill_w, rect.height()));
-        painter.rect_filled(fill_rect, CornerRadius::same(4), fade(pal.scrub_fill));
+        painter.rect_filled(fill_rect, CornerRadius::same(6), fade(pal.scrub_fill));
     }
 
-    let cursor_x = (rect.min.x + fill_w).clamp(rect.min.x + 2.0, rect.max.x - 2.0);
+    let cursor_x = (rect.min.x + fill_w).clamp(rect.min.x + 2.5, rect.max.x - 2.5);
     painter.line_segment(
         [
-            pos2(cursor_x, rect.min.y + 4.0),
-            pos2(cursor_x, rect.max.y - 4.0),
+            pos2(cursor_x, rect.min.y + 5.0),
+            pos2(cursor_x, rect.max.y - 5.0),
         ],
-        Stroke::new(1.8, fade(pal.accent)),
+        Stroke::new(2.0, fade(pal.accent)),
     );
 
     let border = if !enabled {
@@ -94,23 +120,23 @@ pub fn slider_row(
     };
     painter.rect_stroke(
         rect,
-        CornerRadius::same(4),
+        CornerRadius::same(6),
         Stroke::new(1.0, border),
         StrokeKind::Inside,
     );
 
     painter.text(
-        pos2(rect.min.x + 8.0, rect.center().y),
+        pos2(rect.min.x + 10.0, rect.center().y),
         Align2::LEFT_CENTER,
         name,
-        FontId::proportional(11.5),
+        FontId::proportional(12.5),
         fade(pal.muted),
     );
     painter.text(
-        pos2(rect.max.x - 8.0, rect.center().y),
+        pos2(rect.max.x - 10.0, rect.center().y),
         Align2::RIGHT_CENTER,
         value_label,
-        FontId::monospace(11.0),
+        FontId::monospace(12.0),
         fade(pal.text),
     );
 
@@ -127,12 +153,12 @@ pub fn segmented_pair<T: Copy + PartialEq>(
     current: &mut T,
 ) {
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
-        let w = (ui.available_width() - 4.0) * 0.5;
-        if seg_btn(ui, pal, left.0, *current == left.1, vec2(w, 24.0)) {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let w = (ui.available_width() - 6.0) * 0.5;
+        if seg_btn(ui, pal, left.0, *current == left.1, vec2(w, 30.0)) {
             *current = left.1;
         }
-        if seg_btn(ui, pal, right.0, *current == right.1, vec2(w, 24.0)) {
+        if seg_btn(ui, pal, right.0, *current == right.1, vec2(w, 30.0)) {
             *current = right.1;
         }
     });
@@ -140,58 +166,18 @@ pub fn segmented_pair<T: Copy + PartialEq>(
 
 pub fn segmented_triple(ui: &mut Ui, pal: Palette, choices: &[u32; 3], current: &mut u32) {
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
-        let w = (ui.available_width() - 8.0) / 3.0;
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let w = (ui.available_width() - 12.0) / 3.0;
         for &val in choices {
-            if seg_btn(ui, pal, &val.to_string(), *current == val, vec2(w, 24.0)) {
+            if seg_btn(ui, pal, &val.to_string(), *current == val, vec2(w, 30.0)) {
                 *current = val;
             }
         }
     });
 }
 
+/// Crisp non-selectable segmented button drawn directly via painter (zero text-selection capture).
 pub fn seg_btn(ui: &mut Ui, pal: Palette, label: &str, active: bool, size: Vec2) -> bool {
-    let btn = Button::new(RichText::new(label).size(11.0).color(if active {
-        pal.accent
-    } else {
-        pal.muted
-    }))
-    .fill(if active {
-        pal.accent_soft
-    } else {
-        pal.pane_alt
-    })
-    .stroke(Stroke::new(
-        1.0,
-        if active {
-            pal.accent_stroke
-        } else {
-            pal.hairline
-        },
-    ))
-    .corner_radius(CornerRadius::same(4))
-    .min_size(size);
-    ui.add(btn).clicked()
-}
-
-pub fn status_pill(ui: &mut Ui, pal: Palette, label: &str, tint: Color32, size: Vec2) {
-    let pill = Button::new(RichText::new(label).monospace().size(10.5).color(tint))
-        .fill(pal.pane_alt)
-        .stroke(Stroke::new(1.0, pal.hairline))
-        .corner_radius(CornerRadius::same(4))
-        .min_size(size)
-        .sense(Sense::hover());
-    ui.add(pill);
-}
-
-pub fn icon_btn(
-    ui: &mut Ui,
-    pal: Palette,
-    size: Vec2,
-    active: bool,
-    tooltip: &str,
-    draw_icon: impl FnOnce(&egui::Painter, egui::Pos2, Color32),
-) -> bool {
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let painter = ui.painter();
     let fill = if active {
@@ -199,7 +185,14 @@ pub fn icon_btn(
     } else if resp.hovered() {
         pal.hover
     } else {
-        Color32::TRANSPARENT
+        pal.pane_alt
+    };
+    let stroke = if active {
+        pal.accent_stroke
+    } else if resp.hovered() {
+        pal.hairline_strong
+    } else {
+        pal.hairline
     };
     let fg = if active {
         pal.accent
@@ -208,15 +201,146 @@ pub fn icon_btn(
     } else {
         pal.muted
     };
-    painter.rect_filled(rect, CornerRadius::same(4), fill);
+    painter.rect_filled(rect, CornerRadius::same(6), fill);
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(6),
+        Stroke::new(1.0, stroke),
+        StrokeKind::Inside,
+    );
+    painter.text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        label,
+        if active {
+            font_semibold(12.5)
+        } else {
+            FontId::proportional(12.5)
+        },
+        fg,
+    );
+    resp.clicked()
+}
+
+pub fn action_btn(
+    ui: &mut Ui,
+    pal: Palette,
+    icon: Option<Icon>,
+    label: &str,
+    size: Vec2,
+    danger: bool,
+) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let painter = ui.painter();
+    let fill = if danger {
+        if resp.hovered() {
+            Color32::from_rgba_unmultiplied(pal.danger.r(), pal.danger.g(), pal.danger.b(), 46)
+        } else {
+            pal.danger_soft
+        }
+    } else if resp.hovered() {
+        pal.hover
+    } else {
+        pal.pane_alt
+    };
+    let stroke = if danger {
+        Color32::from_rgba_unmultiplied(pal.danger.r(), pal.danger.g(), pal.danger.b(), 90)
+    } else if resp.hovered() {
+        pal.hairline_strong
+    } else {
+        pal.hairline
+    };
+    let fg = if danger { pal.danger } else { pal.text };
+
+    painter.rect_filled(rect, CornerRadius::same(6), fill);
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(6),
+        Stroke::new(1.0, stroke),
+        StrokeKind::Inside,
+    );
+    if let Some(ic) = icon {
+        let icon_sz = 14.0;
+        let text_galley = painter.layout_no_wrap(label.to_owned(), FontId::proportional(12.5), fg);
+        let total_w = icon_sz + 6.0 + text_galley.size().x;
+        let x0 = rect.center().x - total_w * 0.5;
+        icons::paint_icon(
+            painter,
+            pos2(x0 + icon_sz * 0.5, rect.center().y),
+            icon_sz,
+            ic,
+            fg,
+        );
+        painter.galley(
+            pos2(
+                x0 + icon_sz + 6.0,
+                rect.center().y - text_galley.size().y * 0.5,
+            ),
+            text_galley,
+            fg,
+        );
+    } else {
+        painter.text(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            label,
+            FontId::proportional(12.5),
+            fg,
+        );
+    }
+    resp.clicked()
+}
+
+pub fn icon_btn(
+    ui: &mut Ui,
+    pal: Palette,
+    size: Vec2,
+    active: bool,
+    tooltip: &str,
+    icon: Icon,
+) -> bool {
+    icon_btn_tinted(ui, pal, size, active, tooltip, icon, None)
+}
+
+pub fn icon_btn_tinted(
+    ui: &mut Ui,
+    pal: Palette,
+    size: Vec2,
+    active: bool,
+    tooltip: &str,
+    icon: Icon,
+    danger_tint: Option<Color32>,
+) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let painter = ui.painter();
+    let fill = if active {
+        pal.accent_soft
+    } else if resp.hovered() {
+        if let Some(d) = danger_tint {
+            Color32::from_rgba_unmultiplied(d.r(), d.g(), d.b(), 36)
+        } else {
+            pal.hover
+        }
+    } else {
+        Color32::TRANSPARENT
+    };
+    let fg = if active {
+        pal.accent
+    } else if resp.hovered() {
+        danger_tint.unwrap_or(pal.text)
+    } else {
+        pal.muted
+    };
+    painter.rect_filled(rect, CornerRadius::same(6), fill);
     if active {
         painter.rect_stroke(
             rect,
-            CornerRadius::same(4),
+            CornerRadius::same(6),
             Stroke::new(1.0, pal.accent_stroke),
             StrokeKind::Inside,
         );
     }
-    draw_icon(painter, rect.center(), fg);
+    let icon_sz = (size.x.min(size.y) * 0.56).clamp(13.0, 18.0);
+    icons::paint_icon(painter, rect.center(), icon_sz, icon, fg);
     resp.on_hover_text(tooltip).clicked()
 }

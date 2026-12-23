@@ -99,8 +99,8 @@ fn run_case(
     let profiler = GpuProfiler::new(device, queue, case.substeps.max(1));
 
     let egui_ctx = egui::Context::default();
-    let bench_ui = ui::state::UiState::default();
-    ui::theme::apply_theme(&egui_ctx, bench_ui.theme);
+    let mut bench_ui = ui::state::UiState::default();
+    ui::theme::apply_theme(&egui_ctx, bench_ui.color_scheme);
     let layout = WorkspaceLayout::compute(SURFACE_W as f32, SURFACE_H as f32);
     let views = ViewLayoutState::default();
     let mut sim = SimConfig {
@@ -112,7 +112,7 @@ fn run_case(
     };
     let mut tool = ToolState::default();
     let mut bench_scene = SceneObjects::default();
-    let bench_projects = gaslab::project::ProjectStore::default();
+    let mut bench_projects = gaslab::project::ProjectStore::default();
 
     let shapes = [ShapeGpu::circle(0.62, 0.48, 0.09)];
     let cyan = srgb_to_oklab([98.0 / 255.0, 234.0 / 255.0, 211.0 / 255.0]);
@@ -172,13 +172,14 @@ fn run_case(
                 &views,
                 &mut tool,
                 &mut bench_scene,
-                &bench_ui,
-                &bench_projects,
+                &mut bench_ui,
+                &mut bench_projects,
                 false,
                 None,
                 None,
                 fluid.cached_stats(),
                 60.0,
+                0.0,
             );
         });
 
@@ -205,7 +206,7 @@ fn run_case(
             fluid.tracer_swap_index(),
             &egui_ctx,
             full_output,
-            ui::theme::Palette::for_theme(bench_ui.theme).clear_color_wgpu(),
+            ui::theme::Palette::for_scheme(bench_ui.color_scheme).clear_color_wgpu(),
             rts,
         );
 

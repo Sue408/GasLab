@@ -24,6 +24,7 @@ pub struct AppSession {
     pub pending_recipe: Option<ProjectRecipe>,
     pub modifiers: ModifiersState,
     pub pointer_over_ui: bool,
+    pub sim_time: f32,
 }
 
 impl AppSession {

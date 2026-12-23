@@ -25,11 +25,9 @@ pub struct ActionCtx<'a> {
 }
 
 fn queue_recipe(c: &mut ActionCtx<'_>, recipe: ProjectRecipe, toast: String) {
-    c.ui.chamber_mode = if recipe.prefers_dark_chamber {
-        ChamberOpticalMode::Darkroom
-    } else {
-        ChamberOpticalMode::from_theme(c.ui.theme)
-    };
+    if recipe.prefers_dark_chamber {
+        c.ui.chamber_mode = ChamberOpticalMode::Darkroom;
+    }
     c.ui.note_open = true;
     c.ui.close_popovers();
     c.ui.show_toast(toast);
@@ -55,18 +53,21 @@ pub fn apply_ui_action(action: UiAction, c: &mut ActionCtx<'_>) -> bool {
             queue_recipe(c, recipe, msg);
         }
         UiAction::TogglePause => c.sim.paused = !c.sim.paused,
-        UiAction::ToggleTheme => {
-            c.ui.theme.toggle();
-            c.ui.chamber_mode = ChamberOpticalMode::from_theme(c.ui.theme);
-            theme_changed = true;
+        UiAction::SetColorScheme(scheme) => {
+            if c.ui.color_scheme != scheme {
+                c.ui.color_scheme = scheme;
+                theme_changed = true;
+            }
         }
-        UiAction::ToggleChamberMode => {
-            c.ui.chamber_mode.toggle();
-            let label = match c.ui.chamber_mode {
-                ChamberOpticalMode::Daylight => "Chamber optics: Paper (Ink / Schlieren)",
-                ChamberOpticalMode::Darkroom => "Chamber optics: Darkroom (HDR Glow)",
-            };
-            c.ui.show_toast(label);
+        UiAction::SetChamberMode(mode) => {
+            if c.ui.chamber_mode != mode {
+                c.ui.chamber_mode = mode;
+                let label = match mode {
+                    ChamberOpticalMode::Darkroom => "Canvas optics: Darkroom (HDR Glow)",
+                    ChamberOpticalMode::Daylight => "Canvas optics: Paper (Ink / Schlieren)",
+                };
+                c.ui.show_toast(label);
+            }
         }
         UiAction::ToggleLeftPane => c.ui.left_open = !c.ui.left_open,
         UiAction::ToggleRightPane => c.ui.right_open = !c.ui.right_open,
@@ -74,12 +75,12 @@ pub fn apply_ui_action(action: UiAction, c: &mut ActionCtx<'_>) -> bool {
             c.ui.right_open = true;
             c.ui.right_tab = tab;
         }
-        UiAction::ToggleTuneTab => {
-            if c.ui.right_open && c.ui.right_tab == RightTab::Tune {
+        UiAction::TogglePhysicsTab => {
+            if c.ui.right_open && c.ui.right_tab == RightTab::Physics {
                 c.ui.right_tab = RightTab::Lenses;
             } else {
                 c.ui.right_open = true;
-                c.ui.right_tab = RightTab::Tune;
+                c.ui.right_tab = RightTab::Physics;
             }
         }
         UiAction::TogglePresetsMenu => {
@@ -143,31 +144,41 @@ pub fn apply_ui_action(action: UiAction, c: &mut ActionCtx<'_>) -> bool {
             let msg = format!("New project: {}", recipe.title);
             queue_recipe(c, recipe, msg);
         }
-        UiAction::SaveCurrentProject => {
-            let title = if c.projects.active_preset.is_some() {
+        UiAction::OpenSavePrompt => {
+            c.ui.close_popovers();
+            c.projects.refresh_saved();
+            c.ui.presets_open = true;
+            c.ui.save_prompt_open = true;
+            c.ui.save_name_buf = if c.projects.active_preset.is_some() {
                 format!("{} Custom", c.projects.active.title)
             } else {
                 c.projects.active.title.clone()
             };
+        }
+        UiAction::SaveProjectAs(raw_name) => {
+            let trimmed = raw_name.trim();
+            let title = if trimmed.is_empty() {
+                if c.projects.active_preset.is_some() {
+                    format!("{} Custom", c.projects.active.title)
+                } else {
+                    c.projects.active.title.clone()
+                }
+            } else {
+                trimmed.to_owned()
+            };
             let recipe = ProjectRecipe::capture_from(
                 &c.projects.active,
-                title,
+                title.clone(),
                 c.sim,
                 c.views,
                 c.scene,
                 !c.ui.chamber_mode.is_light(),
             );
             match c.projects.save_recipe(recipe) {
-                Ok(path) => {
-                    let name = path
-                        .file_name()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or("project.gaslab");
-                    c.ui.show_toast(format!("Saved projects/{name}"));
-                }
+                Ok(_) => c.ui.show_toast(format!("Saved \"{title}\"")),
                 Err(e) => c.ui.show_toast(e),
             }
-            c.ui.close_popovers();
+            c.ui.save_prompt_open = false;
         }
         UiAction::Undo => {
             if c.history.undo(c.scene) {
@@ -208,7 +219,7 @@ pub fn handle_key_code(code: KeyCode, mods: ModifiersState, c: &mut ActionCtx<'_
                 return;
             }
             KeyCode::KeyS => {
-                let _ = apply_ui_action(UiAction::SaveCurrentProject, c);
+                let _ = apply_ui_action(UiAction::OpenSavePrompt, c);
                 return;
             }
             _ => {}
@@ -244,7 +255,7 @@ pub fn handle_key_code(code: KeyCode, mods: ModifiersState, c: &mut ActionCtx<'_
             c.scene.delete_selected();
         }
         KeyCode::KeyT => {
-            let _ = apply_ui_action(UiAction::ToggleTuneTab, c);
+            let _ = apply_ui_action(UiAction::TogglePhysicsTab, c);
         }
         KeyCode::KeyP => {
             let _ = apply_ui_action(UiAction::TogglePresetsMenu, c);

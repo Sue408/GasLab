@@ -1,14 +1,14 @@
 use egui::{
     Align2, Area, Color32, Context, CornerRadius, FontId, Frame, Id, Margin, Order, Rect, RichText,
-    Sense, Stroke, pos2, vec2,
+    Sense, Stroke, StrokeKind, pos2, vec2,
 };
 
 use crate::config::{SolverMode, ViewKind, ViewLayoutState};
 use crate::fluid::fields::SimStats;
 use crate::layout::WorkspaceLayout;
-use crate::ui::icons;
+use crate::ui::icons::{self, Icon};
 use crate::ui::state::{ChamberOpticalMode, UiAction};
-use crate::ui::theme::Palette;
+use crate::ui::theme::{Palette, font_semibold};
 use crate::units::{
     comp_pressure_kpa, comp_temp_k, format_live_probe, low_mach_dp_pa, low_mach_temp_c,
 };
@@ -31,94 +31,109 @@ pub fn draw_canvas_hud(
     let sim = layout.sim_viewport.to_egui();
     let is_light = chamber_mode.is_light();
 
-    // Top-left: current main view badge + collapsible Experiment Note
     let dot_col = if solver_mode == SolverMode::Compressible {
-        Color32::from_rgb(245, 185, 66)
+        pal.mach
     } else {
-        Color32::from_rgb(94, 234, 212)
+        pal.accent
     };
+
+    // Top-left: main view badge + Lucide Help toggle for Experiment Note
     Area::new(Id::unique("view_badge"))
-        .fixed_pos(pos2(sim.min.x + 10.0, sim.min.y + 10.0))
+        .fixed_pos(pos2(sim.min.x + 12.0, sim.min.y + 12.0))
         .order(Order::Middle)
         .show(ctx, |ui| {
             ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 6.0;
+                ui.spacing_mut().item_spacing.y = 8.0;
                 ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 5.0;
-                    let resp = Frame::NONE
-                        .fill(pal.overlay_bg)
-                        .stroke(Stroke::new(1.0, pal.overlay_stroke))
-                        .corner_radius(CornerRadius::same(4))
-                        .inner_margin(Margin::symmetric(8, 4))
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                let (dot_r, _) =
-                                    ui.allocate_exact_size(vec2(6.0, 6.0), Sense::hover());
-                                ui.painter().circle_filled(dot_r.center(), 2.8, dot_col);
-                                ui.label(
-                                    RichText::new(views.main.badge_label_for(solver_mode))
-                                        .monospace()
-                                        .size(10.5)
-                                        .color(pal.overlay_text),
-                                );
-                            });
-                        })
-                        .response
-                        .interact(Sense::click());
-                    if resp.double_clicked() {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    let badge_txt = views.main.badge_label_for(solver_mode);
+                    let galley = ui.painter().layout_no_wrap(
+                        badge_txt.to_owned(),
+                        FontId::monospace(11.5),
+                        pal.overlay_text,
+                    );
+                    let bw = galley.size().x + 28.0;
+                    let (br, bresp) = ui.allocate_exact_size(vec2(bw, 28.0), Sense::click());
+                    let p = ui.painter();
+                    p.rect_filled(br, CornerRadius::same(6), pal.overlay_bg);
+                    p.rect_stroke(
+                        br,
+                        CornerRadius::same(6),
+                        Stroke::new(1.0, pal.overlay_stroke),
+                        StrokeKind::Inside,
+                    );
+                    p.circle_filled(pos2(br.min.x + 11.0, br.center().y), 3.2, dot_col);
+                    p.galley(
+                        pos2(br.min.x + 20.0, br.center().y - galley.size().y * 0.5),
+                        galley,
+                        pal.overlay_text,
+                    );
+                    if bresp.double_clicked() {
                         actions.push(UiAction::RestoreTracer);
                     }
-                    resp.on_hover_text("Double-click or press 0 to return to Tracer view");
+                    bresp.on_hover_text("Double-click or press 0 to return to Tracer view");
 
                     if !experiment_note.is_empty() {
-                        let q_resp =
-                            Frame::NONE
-                                .fill(pal.overlay_bg)
-                                .stroke(Stroke::new(1.0, pal.overlay_stroke))
-                                .corner_radius(CornerRadius::same(4))
-                                .inner_margin(Margin::symmetric(6, 4))
-                                .show(ui, |ui| {
-                                    ui.label(
-                                        RichText::new("?").monospace().size(10.5).strong().color(
-                                            if note_open { dot_col } else { pal.overlay_text },
-                                        ),
-                                    );
-                                })
-                                .response
-                                .interact(Sense::click());
-                        if q_resp.clicked() {
+                        let (qr, qresp) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
+                        let p = ui.painter();
+                        p.rect_filled(qr, CornerRadius::same(6), pal.overlay_bg);
+                        p.rect_stroke(
+                            qr,
+                            CornerRadius::same(6),
+                            Stroke::new(
+                                1.0,
+                                if note_open {
+                                    dot_col
+                                } else {
+                                    pal.overlay_stroke
+                                },
+                            ),
+                            StrokeKind::Inside,
+                        );
+                        icons::paint_icon(
+                            p,
+                            qr.center(),
+                            15.0,
+                            Icon::Help,
+                            if note_open { dot_col } else { pal.overlay_text },
+                        );
+                        if qresp.clicked() {
                             actions.push(UiAction::ToggleNote);
                         }
-                        q_resp.on_hover_text("Toggle experiment guide note");
+                        qresp.on_hover_text("Toggle experiment guide note");
                     }
                 });
 
                 if note_open && !experiment_note.is_empty() && sim.width() >= 320.0 {
-                    let note_w = (sim.width() * 0.62).clamp(200.0, 340.0);
+                    let note_w = (sim.width() * 0.62).clamp(220.0, 360.0);
                     Frame::NONE
                         .fill(pal.overlay_bg)
                         .stroke(Stroke::new(1.0, pal.overlay_stroke))
-                        .corner_radius(CornerRadius::same(6))
-                        .inner_margin(Margin::symmetric(9, 7))
+                        .corner_radius(CornerRadius::same(8))
+                        .inner_margin(Margin::symmetric(12, 9))
                         .show(ui, |ui| {
                             ui.set_max_width(note_w);
                             ui.horizontal(|ui| {
                                 ui.label(
                                     RichText::new("TRY THIS")
-                                        .monospace()
-                                        .size(9.5)
-                                        .strong()
+                                        .font(font_semibold(11.0))
                                         .color(dot_col),
                                 );
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
                                         let (cr, cresp) = ui
-                                            .allocate_exact_size(vec2(14.0, 14.0), Sense::click());
-                                        icons::draw_close_icon(
+                                            .allocate_exact_size(vec2(20.0, 20.0), Sense::click());
+                                        icons::paint_icon(
                                             ui.painter(),
                                             cr.center(),
-                                            pal.overlay_text,
+                                            13.0,
+                                            Icon::Close,
+                                            if cresp.hovered() {
+                                                pal.overlay_text
+                                            } else {
+                                                pal.muted
+                                            },
                                         );
                                         if cresp.clicked() {
                                             actions.push(UiAction::ToggleNote);
@@ -129,7 +144,7 @@ pub fn draw_canvas_hud(
                             ui.add_space(2.0);
                             ui.label(
                                 RichText::new(experiment_note)
-                                    .size(11.0)
+                                    .size(12.0)
                                     .color(pal.overlay_text),
                             );
                         });
@@ -137,12 +152,12 @@ pub fn draw_canvas_hud(
             });
         });
 
-    // Top-center subtle status toast (non-blocking)
+    // Top-center subtle status toast (non-blocking, placed cleanly below the top Telemetry Strip)
     if let Some(msg) = toast_msg {
         Area::new(Id::unique("status_toast"))
             .fixed_pos(pos2(
                 layout.center_stage.x + layout.center_stage.w * 0.5,
-                layout.topbar.bottom() + 10.0,
+                sim.min.y + 12.0,
             ))
             .pivot(Align2::CENTER_TOP)
             .order(Order::Foreground)
@@ -151,60 +166,27 @@ pub fn draw_canvas_hud(
                 Frame::NONE
                     .fill(pal.overlay_bg)
                     .stroke(Stroke::new(1.0, pal.overlay_stroke))
-                    .corner_radius(CornerRadius::same(12))
-                    .inner_margin(Margin::symmetric(12, 5))
+                    .corner_radius(CornerRadius::same(14))
+                    .inner_margin(Margin::symmetric(14, 6))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            let (dr, _) = ui.allocate_exact_size(vec2(6.0, 6.0), Sense::hover());
-                            ui.painter().circle_filled(dr.center(), 2.8, dot_col);
-                            ui.label(RichText::new(msg).size(11.0).color(pal.overlay_text));
+                            let (dr, _) = ui.allocate_exact_size(vec2(7.0, 7.0), Sense::hover());
+                            ui.painter().circle_filled(dr.center(), 3.0, dot_col);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(msg).size(12.0).color(pal.overlay_text),
+                                )
+                                .wrap_mode(egui::TextWrapMode::Extend),
+                            );
                         });
                     });
             });
     }
 
-    // Top-right: independent chamber optical mode pill (Paper Daylight <-> Darkroom)
-    Area::new(Id::unique("chamber_optics_pill"))
-        .fixed_pos(pos2(sim.max.x - 10.0, sim.min.y + 10.0))
-        .pivot(Align2::RIGHT_TOP)
-        .order(Order::Middle)
-        .show(ctx, |ui| {
-            let resp = Frame::NONE
-                .fill(pal.overlay_bg)
-                .stroke(Stroke::new(1.0, pal.overlay_stroke))
-                .corner_radius(CornerRadius::same(4))
-                .inner_margin(Margin::symmetric(8, 4))
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 5.0;
-                        let (ir, _) = ui.allocate_exact_size(vec2(13.0, 13.0), Sense::hover());
-                        icons::draw_sun_moon_icon(
-                            ui.painter(),
-                            ir.center(),
-                            is_light,
-                            pal.overlay_text,
-                        );
-                        ui.label(
-                            RichText::new(chamber_mode.label())
-                                .size(10.5)
-                                .color(pal.overlay_text),
-                        );
-                    });
-                })
-                .response
-                .interact(Sense::click());
-            if resp.clicked() {
-                actions.push(UiAction::ToggleChamberMode);
-            }
-            resp.on_hover_text(
-                "Toggle chamber optics independently (Paper Ink/Schlieren <-> Darkroom Glow)",
-            );
-        });
-
-    // Bottom-left: live scientific cursor physics probe (when pointer is inside sim domain)
+    // Bottom-left: live scientific cursor physics probe (single-line, never wraps)
     if let Some(probe_txt) = format_live_probe(stats, solver_mode, domain_m) {
         Area::new(Id::unique("live_physics_probe"))
-            .fixed_pos(pos2(sim.min.x + 10.0, sim.max.y - 10.0))
+            .fixed_pos(pos2(sim.min.x + 12.0, sim.max.y - 12.0))
             .pivot(Align2::LEFT_BOTTOM)
             .order(Order::Middle)
             .interactable(false)
@@ -212,14 +194,17 @@ pub fn draw_canvas_hud(
                 Frame::NONE
                     .fill(pal.overlay_bg)
                     .stroke(Stroke::new(1.0, pal.overlay_stroke))
-                    .corner_radius(CornerRadius::same(4))
-                    .inner_margin(Margin::symmetric(8, 4))
+                    .corner_radius(CornerRadius::same(6))
+                    .inner_margin(Margin::symmetric(10, 6))
                     .show(ui, |ui| {
-                        ui.label(
-                            RichText::new(probe_txt)
-                                .monospace()
-                                .size(10.5)
-                                .color(pal.overlay_text),
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(probe_txt)
+                                    .monospace()
+                                    .size(11.5)
+                                    .color(pal.overlay_text),
+                            )
+                            .wrap_mode(egui::TextWrapMode::Extend),
                         );
                     });
             });
@@ -254,7 +239,7 @@ fn draw_colorbar(
     let (min_lbl, mid_lbl, max_lbl, mark_t) = colorbar_ticks(view, mode, stats, domain_m);
 
     Area::new(Id::unique("scientific_colorbar"))
-        .fixed_pos(pos2(sim.max.x - 10.0, sim.max.y - 10.0))
+        .fixed_pos(pos2(sim.max.x - 12.0, sim.max.y - 12.0))
         .pivot(Align2::RIGHT_BOTTOM)
         .order(Order::Middle)
         .interactable(false)
@@ -262,13 +247,13 @@ fn draw_colorbar(
             Frame::NONE
                 .fill(pal.overlay_bg)
                 .stroke(Stroke::new(1.0, pal.overlay_stroke))
-                .corner_radius(CornerRadius::same(4))
-                .inner_margin(Margin::symmetric(8, 6))
+                .corner_radius(CornerRadius::same(6))
+                .inner_margin(Margin::symmetric(10, 7))
                 .show(ui, |ui| {
-                    let bar_w = 132.0;
-                    let bar_h = 7.0;
+                    let bar_w = 148.0;
+                    let bar_h = 8.0;
                     let (bar_r, _) = ui.allocate_exact_size(vec2(bar_w, bar_h), Sense::hover());
-                    let (lbl_r, _) = ui.allocate_exact_size(vec2(bar_w, 12.0), Sense::hover());
+                    let (lbl_r, _) = ui.allocate_exact_size(vec2(bar_w, 14.0), Sense::hover());
                     let painter = ui.painter();
                     let steps = 28usize;
                     let seg_w = bar_w / steps as f32;
@@ -285,7 +270,7 @@ fn draw_colorbar(
                         let mx = bar_r.min.x + mt * bar_w;
                         painter.line_segment(
                             [pos2(mx, bar_r.min.y - 1.0), pos2(mx, bar_r.max.y + 1.0)],
-                            Stroke::new(1.4, Color32::WHITE),
+                            Stroke::new(1.5, Color32::WHITE),
                         );
                     }
                     painter.rect_stroke(
@@ -295,10 +280,10 @@ fn draw_colorbar(
                             0.8,
                             Color32::from_rgba_unmultiplied_const(255, 255, 255, 70),
                         ),
-                        egui::StrokeKind::Inside,
+                        StrokeKind::Inside,
                     );
 
-                    let font = FontId::monospace(9.5);
+                    let font = FontId::monospace(10.5);
                     let col = pal.overlay_text;
                     painter.text(
                         pos2(lbl_r.min.x, lbl_r.center().y),

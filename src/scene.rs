@@ -1,4 +1,4 @@
-use crate::fluid::boundary::{BoundaryConfig, BoundaryEdge, BoundaryKind, BoundaryPort};
+use crate::fluid::boundary::{BoundaryConfig, BoundaryEdge, BoundaryKind, BoundaryPort, EdgeHit};
 use crate::fluid::emitter::{EmitterGpu, MAX_EMITTERS};
 use crate::fluid::solid::{MAX_SOLID_SHAPES, ShapeGpu};
 
@@ -76,6 +76,11 @@ impl SceneObjects {
         let prev = self.selected_boundary_idx();
         let next = self.boundary.paint_span(edge, b0, b1, kind, speed, prev);
         self.selection = next.map(Selection::Boundary);
+    }
+
+    pub fn paint_boundary_hit(&mut self, hit: EdgeHit, pct: f32, kind: BoundaryKind, speed: f32) {
+        let (b0, b1) = BoundaryConfig::span_for_brush(hit.t, pct);
+        self.paint_boundary_span(hit.edge, b0, b1, kind, speed);
     }
 
     pub fn remove_solid(&mut self, idx: usize) -> bool {
@@ -163,6 +168,16 @@ impl SceneObjects {
     pub fn clear_solid_velocities(&mut self) {
         for shape in &mut self.shapes {
             shape.set_velocity([0.0, 0.0]);
+        }
+    }
+
+    pub fn tick_rainbow_emitters(&mut self, time_sec: f32) {
+        for (i, em) in self.emitters.iter_mut().enumerate() {
+            if em.is_rainbow() {
+                let phase = i as f32 * 0.7;
+                let rgb = crate::tool::rainbow_rgb_f32(time_sec + phase);
+                em.set_color_oklab(crate::fluid::fields::srgb_to_oklab(rgb));
+            }
         }
     }
 }

@@ -47,6 +47,7 @@ pub struct WorkspaceLayout {
     pub right_pane: Option<RectF>,
     pub right_tab_h: f32,
     pub diag_cards: [Option<RectF>; 4],
+    pub telemetry_anchor: [f32; 2],
     pub dock_anchor: [f32; 2],
     pub compact_topbar: bool,
 }
@@ -67,15 +68,15 @@ impl WorkspaceLayout {
         let height_pt = height_pt.max(320.0);
         let compact = width_pt <= 720.0;
 
-        let topbar_h = 44.0;
+        let topbar_h = 48.0;
         let work_y = topbar_h;
         let work_h = (height_pt - topbar_h).max(160.0);
         let topbar = RectF::new(0.0, 0.0, width_pt, topbar_h);
 
-        let left_w = 236.0;
-        let right_w = 220.0;
-        let show_right = right_open && width_pt >= 900.0;
-        let show_left = left_open && width_pt >= if show_right { 980.0 } else { 720.0 };
+        let left_w = 272.0;
+        let right_w = 248.0;
+        let show_right = right_open && width_pt >= 940.0;
+        let show_left = left_open && width_pt >= if show_right { 1040.0 } else { 760.0 };
 
         let left_pane = if show_left {
             Some(RectF::new(0.0, work_y, left_w, work_h))
@@ -92,9 +93,9 @@ impl WorkspaceLayout {
         let stage_r = right_pane.map_or(width_pt, |r| r.x);
         let center_stage = RectF::new(stage_x, work_y, (stage_r - stage_x).max(120.0), work_h);
 
-        // Fit 1:1 simulation domain cleanly inside center_stage above the floating Tool Dock.
+        // Fit 1:1 simulation domain cleanly between the top Telemetry Strip and bottom Tool Dock.
         let pad_x = if compact { 12.0 } else { 20.0 };
-        let pad_top = if compact { 12.0 } else { 18.0 };
+        let pad_top = if compact { 12.0 } else { 54.0 };
         let dock_reserve = 68.0;
         let avail_w = (center_stage.w - pad_x * 2.0).max(64.0);
         let avail_h = (center_stage.h - pad_top - dock_reserve).max(64.0);
@@ -103,7 +104,7 @@ impl WorkspaceLayout {
         let sim_y = center_stage.y + pad_top + (avail_h - sim_side) * 0.5;
         let sim_viewport = RectF::new(sim_x, sim_y, sim_side, sim_side);
 
-        let right_tab_h = 34.0;
+        let right_tab_h = 38.0;
         let diag_cards = if let (Some(pane), true) = (right_pane, show_diag_tiles) {
             let body_y = pane.y + right_tab_h;
             let body_h = (pane.h - right_tab_h).max(80.0);
@@ -129,7 +130,14 @@ impl WorkspaceLayout {
             [None; 4]
         };
 
-        let dock_anchor = [center_stage.x + center_stage.w * 0.5, height_pt - 12.0];
+        let telemetry_anchor = [
+            center_stage.x + center_stage.w * 0.5,
+            (work_y + sim_y) * 0.5,
+        ];
+        let dock_anchor = [
+            center_stage.x + center_stage.w * 0.5,
+            (sim_viewport.bottom() + height_pt) * 0.5,
+        ];
 
         Self {
             screen_pt: [width_pt, height_pt],
@@ -140,6 +148,7 @@ impl WorkspaceLayout {
             right_pane,
             right_tab_h,
             diag_cards,
+            telemetry_anchor,
             dock_anchor,
             compact_topbar: compact,
         }

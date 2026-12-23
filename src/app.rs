@@ -95,7 +95,9 @@ impl App {
                 rt.sim_accumulator -= FIXED_DT;
                 substeps += 1;
             }
+            self.s.sim_time += FIXED_DT * substeps as f32;
         }
+        self.s.scene.tick_rainbow_emitters(self.s.sim_time);
 
         let size = rt.window.inner_size();
         if size.width == 0 || size.height == 0 {
@@ -120,10 +122,10 @@ impl App {
 
         let stats = rt.fluid.cached_stats();
         let sim_side_pt = rt.layout.sim_viewport.w;
-        let emitter_preview = self
-            .s
-            .canvas_input
-            .active_emitter_preview(&self.s.tool, sim_side_pt);
+        let emitter_preview =
+            self.s
+                .canvas_input
+                .active_emitter_preview(&self.s.tool, sim_side_pt, self.s.sim_time);
         let hovered_emitter = self
             .s
             .canvas_input
@@ -138,13 +140,14 @@ impl App {
                 &self.s.views,
                 &mut self.s.tool,
                 &mut self.s.scene,
-                &self.s.ui,
-                &self.s.projects,
+                &mut self.s.ui,
+                &mut self.s.projects,
                 self.s.history.can_undo(),
                 emitter_preview,
                 hovered_emitter,
                 stats,
                 rt.fps_ema,
+                self.s.sim_time,
             ));
         });
 
@@ -169,6 +172,7 @@ impl App {
                 dims,
                 sim_side_pt,
                 substeps,
+                self.s.sim_time,
             )
         });
 
@@ -283,7 +287,9 @@ impl App {
             (self.s.tool.active_brush_radius_px() / sim_side_pt.max(1.0)).clamp(0.01, 0.25),
             (self.s.sim.refraction_pct / 100.0).clamp(0.0, 1.0),
             self.s.sim.bloom.clamp(0.0, 1.0),
-            self.s.tool.accent_rgb_f32(self.s.canvas_input.rmb_down),
+            self.s
+                .tool
+                .accent_rgb_f32(self.s.canvas_input.rmb_down, self.s.sim_time),
             self.s.canvas_input.panel_flags(
                 &self.s.tool,
                 self.s.sim.tone_map,
@@ -291,7 +297,7 @@ impl App {
                 self.s.ui.chamber_mode.is_light(),
             ),
         );
-        let clear_color = Palette::for_theme(self.s.ui.theme).clear_color_wgpu();
+        let clear_color = Palette::for_scheme(self.s.ui.color_scheme).clear_color_wgpu();
         let (extra_cmds, freed_textures) = rt.renderer.encode_frame(
             &rt.gpu.device,
             &rt.gpu.queue,
@@ -323,7 +329,7 @@ impl App {
             theme_changed |= apply_ui_action(action, &mut self.s.action_ctx());
         }
         if theme_changed {
-            ui::theme::apply_theme(&egui_ctx, self.s.ui.theme);
+            ui::theme::apply_theme(&egui_ctx, self.s.ui.color_scheme);
         }
     }
 }
@@ -354,7 +360,7 @@ impl ApplicationHandler for App {
 
         let egui_ctx = egui::Context::default();
         ui::theme::configure_fonts(&egui_ctx);
-        ui::theme::apply_theme(&egui_ctx, self.s.ui.theme);
+        ui::theme::apply_theme(&egui_ctx, self.s.ui.color_scheme);
         let ppp = window.scale_factor() as f32;
         let egui_state = egui_winit::State::new(
             egui_ctx.clone(),
@@ -368,15 +374,12 @@ impl ApplicationHandler for App {
         let size = window.inner_size();
         let layout = WorkspaceLayout::compute(size.width as f32 / ppp, size.height as f32 / ppp);
         println!(
-            "[GasLab] Startup: {} ({:?}) | VEL {} | TRACER {} | {:?} (MG {}x{}, RBGS {})",
+            "[GasLab] Startup: {} ({:?}) | VEL {} | TRACER {} | {:?}",
             gpu.adapter_info.name,
             gpu.adapter_info.backend,
             self.s.sim.vel_grid,
             self.s.sim.tracer_grid,
             self.s.sim.pressure_solver,
-            fluid.mg_level_count(),
-            fluid.mg_vcycles(),
-            fluid.rbgs_iters,
         );
 
         self.runtime = Some(RuntimeState {
@@ -449,6 +452,7 @@ impl ApplicationHandler for App {
                     &mut self.s.scene,
                     &mut self.s.prev_sim_uv,
                     rt.layout.sim_viewport.w,
+                    self.s.sim_time,
                     button,
                     pressed,
                 );

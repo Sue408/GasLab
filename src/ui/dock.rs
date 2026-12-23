@@ -1,24 +1,60 @@
 use egui::{
-    Align, Align2, Area, Color32, Context, CornerRadius, FontId, Frame, Id, Layout, Margin, Order,
-    RichText, Sense, Shadow, Stroke, StrokeKind, pos2, vec2,
+    Align2, Area, Color32, Context, CornerRadius, FontId, Frame, Id, Margin, Order, Sense, Stroke,
+    StrokeKind, pos2, vec2,
 };
 
 use crate::config::SolverMode;
 use crate::layout::WorkspaceLayout;
 use crate::tool::ToolKind;
-use crate::ui::icons;
-use crate::ui::state::{UiAction, UiState, UiTheme};
-use crate::ui::theme::Palette;
+use crate::ui::icons::{self, Icon};
+use crate::ui::state::{UiAction, UiState};
+use crate::ui::theme::{Palette, font_semibold};
 
-fn dock_short_name(tool: ToolKind) -> &'static str {
-    match tool {
-        ToolKind::Tracer => "Smoke",
-        ToolKind::Stir => "Stir",
-        ToolKind::Temperature => "Heat",
-        ToolKind::Solid => "Obstacle",
-        ToolKind::Boundary => "Vent",
-        ToolKind::Emitter => "Emitter",
+/// Floating top Telemetry Strip positioned in the dark center-stage band above the sim viewport.
+pub fn draw_telemetry_strip(
+    ctx: &Context,
+    layout: &WorkspaceLayout,
+    solver_mode: SolverMode,
+    telemetry_text: &str,
+    pal: Palette,
+) {
+    if layout.compact_topbar || layout.center_stage.w < 300.0 {
+        return;
     }
+    let anchor = pos2(layout.telemetry_anchor[0], layout.telemetry_anchor[1]);
+    let dot_col = if solver_mode == SolverMode::Compressible {
+        pal.mach
+    } else {
+        pal.accent
+    };
+    Area::new(Id::unique("top_telemetry_strip"))
+        .fixed_pos(anchor)
+        .pivot(Align2::CENTER_CENTER)
+        .order(Order::Middle)
+        .interactable(false)
+        .show(ctx, |ui| {
+            Frame::NONE
+                .fill(pal.dock)
+                .stroke(Stroke::new(1.0, pal.hairline_strong))
+                .corner_radius(CornerRadius::same(10))
+                .inner_margin(Margin::symmetric(14, 6))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        let (dr, _) = ui.allocate_exact_size(vec2(7.0, 7.0), Sense::hover());
+                        ui.painter().circle_filled(dr.center(), 3.0, dot_col);
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(telemetry_text)
+                                    .monospace()
+                                    .size(11.5)
+                                    .color(pal.text),
+                            )
+                            .wrap_mode(egui::TextWrapMode::Extend),
+                        );
+                    });
+                });
+        });
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -45,42 +81,29 @@ pub fn draw_floating_dock(
     } else {
         pal.accent_stroke
     };
-    let shadow = match ui_state.theme {
-        UiTheme::Light => Shadow {
-            offset: [0, 6],
-            blur: 18,
-            spread: 0,
-            color: Color32::from_rgba_unmultiplied_const(24, 24, 27, 26),
-        },
-        UiTheme::Dark => Shadow {
-            offset: [0, 8],
-            blur: 22,
-            spread: 0,
-            color: Color32::from_rgba_unmultiplied_const(0, 0, 0, 128),
-        },
-    };
-    let compact = layout.center_stage.w < 540.0;
+    let shadow = Palette::floating_shadow();
+    let compact = layout.center_stage.w < 640.0;
 
     let mut clear_btn_pos = anchor;
 
     Area::new(Id::unique("floating_tool_dock"))
         .fixed_pos(anchor)
-        .pivot(Align2::CENTER_BOTTOM)
+        .pivot(Align2::CENTER_CENTER)
         .order(Order::Middle)
         .show(ctx, |ui| {
             Frame::NONE
                 .fill(pal.dock)
                 .stroke(Stroke::new(1.0, pal.hairline_strong))
-                .corner_radius(CornerRadius::same(12))
+                .corner_radius(CornerRadius::same(14))
                 .shadow(shadow)
-                .inner_margin(Margin::symmetric(6, 5))
+                .inner_margin(Margin::symmetric(8, 6))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 3.0;
+                        ui.spacing_mut().item_spacing.x = 4.0;
                         for tool in ToolKind::ALL {
                             let active = tool == active_tool;
-                            let w = if compact { 34.0 } else { 78.0 };
-                            let (r, resp) = ui.allocate_exact_size(vec2(w, 30.0), Sense::click());
+                            let w = if compact { 38.0 } else { 88.0 };
+                            let (r, resp) = ui.allocate_exact_size(vec2(w, 34.0), Sense::click());
                             let painter = ui.painter();
                             let fill = if active {
                                 act_fill
@@ -105,20 +128,31 @@ pub fn draw_floating_dock(
                                     StrokeKind::Inside,
                                 );
                             }
+                            let icon = Icon::for_tool(tool);
                             if compact {
-                                icons::draw_tool_icon(painter, r.center(), tool, fg);
+                                icons::paint_icon(painter, r.center(), 17.0, icon, fg);
                             } else {
-                                icons::draw_tool_icon(
+                                let font = if active {
+                                    font_semibold(12.5)
+                                } else {
+                                    FontId::proportional(12.5)
+                                };
+                                let galley =
+                                    painter.layout_no_wrap(tool.title().to_owned(), font, fg);
+                                let icon_sz = 16.0;
+                                let gap = 6.0;
+                                let total_w = icon_sz + gap + galley.size().x;
+                                let x0 = r.center().x - total_w * 0.5;
+                                icons::paint_icon(
                                     painter,
-                                    pos2(r.min.x + 15.0, r.center().y),
-                                    tool,
+                                    pos2(x0 + icon_sz * 0.5, r.center().y),
+                                    icon_sz,
+                                    icon,
                                     fg,
                                 );
-                                painter.text(
-                                    pos2(r.min.x + 28.0, r.center().y),
-                                    Align2::LEFT_CENTER,
-                                    dock_short_name(tool),
-                                    FontId::proportional(11.5),
+                                painter.galley(
+                                    pos2(x0 + icon_sz + gap, r.center().y - galley.size().y * 0.5),
+                                    galley,
                                     fg,
                                 );
                             }
@@ -131,7 +165,7 @@ pub fn draw_floating_dock(
                         }
 
                         // Vertical hairline divider
-                        let (div_r, _) = ui.allocate_exact_size(vec2(7.0, 22.0), Sense::hover());
+                        let (div_r, _) = ui.allocate_exact_size(vec2(8.0, 24.0), Sense::hover());
                         ui.painter().line_segment(
                             [
                                 pos2(div_r.center().x, div_r.min.y + 2.0),
@@ -140,10 +174,10 @@ pub fn draw_floating_dock(
                             Stroke::new(1.0, pal.hairline_strong),
                         );
 
-                        // Collapsed Clear menu trigger
-                        let clear_w = if compact { 46.0 } else { 58.0 };
+                        // Clear popover trigger (Lucide Eraser + Chevron, zero Unicode placeholders)
+                        let clear_w = if compact { 38.0 } else { 86.0 };
                         let (cr, cresp) =
-                            ui.allocate_exact_size(vec2(clear_w, 30.0), Sense::click());
+                            ui.allocate_exact_size(vec2(clear_w, 34.0), Sense::click());
                         let painter = ui.painter();
                         let cfill = if ui_state.clear_menu_open {
                             pal.accent_soft
@@ -160,14 +194,52 @@ pub fn draw_floating_dock(
                             pal.muted
                         };
                         painter.rect_filled(cr, CornerRadius::same(8), cfill);
-                        painter.text(
-                            cr.center(),
-                            Align2::CENTER_CENTER,
-                            "Clear ▴",
-                            FontId::proportional(11.5),
-                            cfg,
-                        );
-                        clear_btn_pos = pos2(cr.max.x, cr.min.y - 8.0);
+                        if ui_state.clear_menu_open {
+                            painter.rect_stroke(
+                                cr,
+                                CornerRadius::same(8),
+                                Stroke::new(1.0, pal.accent_stroke),
+                                StrokeKind::Inside,
+                            );
+                        }
+                        if compact {
+                            icons::paint_icon(painter, cr.center(), 16.0, Icon::Eraser, cfg);
+                        } else {
+                            let galley = painter.layout_no_wrap(
+                                "Clear".to_owned(),
+                                FontId::proportional(12.5),
+                                cfg,
+                            );
+                            let icon_sz = 15.0;
+                            let chev_sz = 13.0;
+                            let total_w = icon_sz + 5.0 + galley.size().x + 4.0 + chev_sz;
+                            let x0 = cr.center().x - total_w * 0.5;
+                            icons::paint_icon(
+                                painter,
+                                pos2(x0 + icon_sz * 0.5, cr.center().y),
+                                icon_sz,
+                                Icon::Eraser,
+                                cfg,
+                            );
+                            painter.galley(
+                                pos2(x0 + icon_sz + 5.0, cr.center().y - galley.size().y * 0.5),
+                                galley,
+                                cfg,
+                            );
+                            let chev = if ui_state.clear_menu_open {
+                                Icon::ChevronDown
+                            } else {
+                                Icon::ChevronUp
+                            };
+                            icons::paint_icon(
+                                painter,
+                                pos2(x0 + total_w - chev_sz * 0.5, cr.center().y),
+                                chev_sz,
+                                chev,
+                                cfg,
+                            );
+                        }
+                        clear_btn_pos = pos2(cr.max.x, cr.min.y - 10.0);
                         if cresp
                             .on_hover_text("Clear specific fields or scene objects")
                             .clicked()
@@ -175,9 +247,9 @@ pub fn draw_floating_dock(
                             actions.push(UiAction::ToggleClearMenu);
                         }
 
-                        // Undo button (Ctrl+Z)
+                        // Dedicated Undo button with Lucide Undo icon
                         let (ur, uresp) = ui.allocate_exact_size(
-                            vec2(30.0, 30.0),
+                            vec2(34.0, 34.0),
                             if can_undo {
                                 Sense::click()
                             } else {
@@ -195,7 +267,7 @@ pub fn draw_floating_dock(
                         } else {
                             pal.muted
                         };
-                        icons::draw_reset_icon(ui.painter(), ur.center(), ucol);
+                        icons::paint_icon(ui.painter(), ur.center(), 16.0, Icon::Undo, ucol);
                         if uresp.on_hover_text("Undo scene edit (Ctrl+Z)").clicked() && can_undo {
                             actions.push(UiAction::Undo);
                         }
@@ -203,6 +275,7 @@ pub fn draw_floating_dock(
                 });
         });
 
+    // Clear popover: all menu rows painted directly on the interactive rect (zero text selection capture!)
     if ui_state.clear_menu_open {
         Area::new(Id::unique("clear_menu_popover"))
             .fixed_pos(clear_btn_pos)
@@ -212,12 +285,12 @@ pub fn draw_floating_dock(
                 Frame::NONE
                     .fill(pal.pane)
                     .stroke(Stroke::new(1.0, pal.hairline_strong))
-                    .corner_radius(CornerRadius::same(8))
+                    .corner_radius(CornerRadius::same(10))
                     .shadow(shadow)
-                    .inner_margin(Margin::same(5))
+                    .inner_margin(Margin::same(6))
                     .show(ui, |ui| {
-                        ui.set_min_width(184.0);
-                        ui.set_max_width(184.0);
+                        ui.set_min_width(214.0);
+                        ui.set_max_width(214.0);
                         ui.spacing_mut().item_spacing.y = 2.0;
                         let items: [(&str, &str, UiAction); 6] = [
                             ("Clear smoke & fuel", "C", UiAction::ClearTracer),
@@ -229,28 +302,38 @@ pub fn draw_floating_dock(
                         ];
                         for (label, key, act) in items {
                             let (r, resp) = ui.allocate_exact_size(
-                                vec2(ui.available_width(), 26.0),
+                                vec2(ui.available_width(), 32.0),
                                 Sense::click(),
                             );
+                            let painter = ui.painter();
                             if resp.hovered() {
-                                ui.painter()
-                                    .rect_filled(r, CornerRadius::same(4), pal.hover);
+                                painter.rect_filled(r, CornerRadius::same(6), pal.hover);
                             }
-                            ui.scope_builder(egui::UiBuilder::new().max_rect(r), |ui| {
-                                ui.horizontal_centered(|ui| {
-                                    ui.add_space(6.0);
-                                    ui.label(RichText::new(label).size(11.5).color(pal.text));
-                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        ui.add_space(6.0);
-                                        ui.label(
-                                            RichText::new(key)
-                                                .monospace()
-                                                .size(10.5)
-                                                .color(pal.faint),
-                                        );
-                                    });
-                                });
-                            });
+                            painter.text(
+                                pos2(r.min.x + 10.0, r.center().y),
+                                Align2::LEFT_CENTER,
+                                label,
+                                FontId::proportional(12.5),
+                                pal.text,
+                            );
+                            let key_rect = egui::Rect::from_center_size(
+                                pos2(r.max.x - 16.0, r.center().y),
+                                vec2(20.0, 20.0),
+                            );
+                            painter.rect_filled(key_rect, CornerRadius::same(4), pal.surface);
+                            painter.rect_stroke(
+                                key_rect,
+                                CornerRadius::same(4),
+                                Stroke::new(1.0, pal.hairline),
+                                StrokeKind::Inside,
+                            );
+                            painter.text(
+                                key_rect.center(),
+                                Align2::CENTER_CENTER,
+                                key,
+                                FontId::monospace(11.0),
+                                pal.muted,
+                            );
                             if resp.clicked() {
                                 actions.push(act);
                                 actions.push(UiAction::ClosePopovers);

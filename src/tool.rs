@@ -1,3 +1,4 @@
+use crate::config::SolverMode;
 use crate::fluid::boundary::BoundaryKind;
 use crate::fluid::emitter::{MatterKind, ThermalMode};
 
@@ -34,36 +35,42 @@ impl ToolKind {
         }
     }
 
-    pub const fn kicker(self) -> &'static str {
-        match self {
-            Self::Tracer => "TOOL 01 · MATTER",
-            Self::Stir => "TOOL 02 · FLOW",
-            Self::Temperature => "TOOL 03 · THERMAL",
-            Self::Solid => "TOOL 04 · GEOMETRY",
-            Self::Boundary => "TOOL 05 · DOMAIN",
-            Self::Emitter => "TOOL 06 · EMITTER",
-        }
-    }
-
     pub const fn title(self) -> &'static str {
         match self {
-            Self::Tracer => "Tracer",
+            Self::Tracer => "Matter",
             Self::Stir => "Stir",
-            Self::Temperature => "Temperature",
-            Self::Solid => "Solid",
-            Self::Boundary => "Boundary",
+            Self::Temperature => "Thermal",
+            Self::Solid => "Obstacle",
+            Self::Boundary => "Vent",
             Self::Emitter => "Emitter",
         }
     }
 
-    pub const fn card_hint(self) -> &'static str {
+    /// Context-aware control hints reflecting active sub-mode and physics regime.
+    pub const fn context_hint(
+        self,
+        tracer_mode: TracerBrushMode,
+        solver_mode: SolverMode,
+    ) -> &'static str {
+        let is_comp = matches!(solver_mode, SolverMode::Compressible);
         match self {
-            Self::Tracer => "LMB release · RMB erase/ignite · Wheel radius · Space pause",
-            Self::Stir => "LMB stir momentum · RMB absorb momentum · Wheel radius · Space pause",
-            Self::Temperature => "LMB heat gas · RMB cool gas · Wheel radius · Space pause",
-            Self::Solid => "LMB create or drag obstacle · RMB remove · Wheel resize · Del",
-            Self::Boundary => "LMB select or paint port · RMB erase · Wheel width · Del",
-            Self::Emitter => "LMB click passive / drag jet / move · RMB remove · Wheel radius",
+            Self::Tracer => match (is_comp, tracer_mode) {
+                (false, TracerBrushMode::Fuel) => {
+                    "LMB inject fuel · RMB ignite spark · Wheel radius"
+                }
+                _ => "LMB release smoke · RMB erase · Wheel radius",
+            },
+            Self::Stir => "LMB stir momentum · RMB damp flow · Wheel radius",
+            Self::Temperature => {
+                if is_comp {
+                    "LMB pressure blast · RMB rarefaction · Wheel radius"
+                } else {
+                    "LMB heat gas · RMB cool gas · Wheel radius"
+                }
+            }
+            Self::Solid => "LMB create/drag/rotate · RMB delete · Wheel resize",
+            Self::Boundary => "LMB select or paint port · RMB erase · Wheel span",
+            Self::Emitter => "LMB click passive / drag jet · RMB delete · Wheel radius",
         }
     }
 }
@@ -132,22 +139,22 @@ pub struct TracerSwatch {
 
 impl TracerSwatch {
     pub fn rgb_f32(self) -> [f32; 3] {
-        [
-            self.rgb[0] as f32 / 255.0,
-            self.rgb[1] as f32 / 255.0,
-            self.rgb[2] as f32 / 255.0,
-        ]
+        rgb_u8_to_f32(self.rgb)
     }
 }
 
-pub const TRACER_SWATCHES: [TracerSwatch; 5] = [
+pub const TRACER_SWATCHES: [TracerSwatch; 6] = [
     TracerSwatch {
-        name: "Cyan",
-        rgb: [98, 234, 211],
+        name: "Teal",
+        rgb: [45, 212, 191],
+    },
+    TracerSwatch {
+        name: "Sky",
+        rgb: [56, 189, 248],
     },
     TracerSwatch {
         name: "Amber",
-        rgb: [246, 189, 79],
+        rgb: [245, 185, 66],
     },
     TracerSwatch {
         name: "Rose",
@@ -155,20 +162,91 @@ pub const TRACER_SWATCHES: [TracerSwatch; 5] = [
     },
     TracerSwatch {
         name: "Violet",
-        rgb: [196, 181, 253],
+        rgb: [192, 132, 252],
     },
     TracerSwatch {
-        name: "White",
+        name: "Cloud",
         rgb: [241, 245, 249],
     },
 ];
 
+pub fn rgb_u8_to_f32(rgb: [u8; 3]) -> [f32; 3] {
+    [
+        rgb[0] as f32 / 255.0,
+        rgb[1] as f32 / 255.0,
+        rgb[2] as f32 / 255.0,
+    ]
+}
+
+/// Smooth vivid HSV spectrum color cycling over simulation time (for Rainbow smoke & emitters).
+pub fn rainbow_rgb_f32(time_sec: f32) -> [f32; 3] {
+    let h = (time_sec * 0.16).rem_euclid(1.0) * 6.0;
+    let s = 0.82_f32;
+    let v = 0.98_f32;
+    let c = v * s;
+    let x = c * (1.0 - (h % 2.0 - 1.0).abs());
+    let m = v - c;
+    let (r, g, b) = match h.floor() as i32 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    [r + m, g + m, b + m]
+}
+
+pub fn rainbow_rgb_u8(time_sec: f32) -> [u8; 3] {
+    let f = rainbow_rgb_f32(time_sec);
+    [
+        (f[0] * 255.0).round() as u8,
+        (f[1] * 255.0).round() as u8,
+        (f[2] * 255.0).round() as u8,
+    ]
+}
+
+/// Shared smoke color setting supporting preset swatches, arbitrary RGB/HSV, and dynamic Rainbow.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SmokeColorConfig {
+    pub rgb: [u8; 3],
+    pub rainbow: bool,
+}
+
+impl Default for SmokeColorConfig {
+    fn default() -> Self {
+        Self {
+            rgb: TRACER_SWATCHES[0].rgb,
+            rainbow: false,
+        }
+    }
+}
+
+impl SmokeColorConfig {
+    pub fn resolve_rgb_f32(self, time_sec: f32) -> [f32; 3] {
+        if self.rainbow {
+            rainbow_rgb_f32(time_sec)
+        } else {
+            rgb_u8_to_f32(self.rgb)
+        }
+    }
+
+    pub fn display_label(self) -> String {
+        if self.rainbow {
+            "Rainbow".into()
+        } else if let Some(sw) = TRACER_SWATCHES.iter().find(|s| s.rgb == self.rgb) {
+            sw.name.into()
+        } else {
+            format!("#{:02X}{:02X}{:02X}", self.rgb[0], self.rgb[1], self.rgb[2])
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ToolState {
     pub active: ToolKind,
-    pub context_minimized: bool,
     pub tracer_mode: TracerBrushMode,
-    pub tracer_swatch_idx: usize,
+    pub tracer_color: SmokeColorConfig,
     pub tracer_release: f32,
     pub tracer_radius_px: f32,
     pub stir_strength: f32,
@@ -181,7 +259,7 @@ pub struct ToolState {
     pub boundary_brush_pct: f32,
     pub boundary_brush_speed: f32,
     pub emitter_matter: MatterKind,
-    pub emitter_swatch_idx: usize,
+    pub emitter_color: SmokeColorConfig,
     pub emitter_matter_rate: f32,
     pub emitter_thermal: ThermalMode,
     pub emitter_heat_power: f32,
@@ -193,9 +271,8 @@ impl Default for ToolState {
     fn default() -> Self {
         Self {
             active: ToolKind::Tracer,
-            context_minimized: false,
             tracer_mode: TracerBrushMode::Smoke,
-            tracer_swatch_idx: 0,
+            tracer_color: SmokeColorConfig::default(),
             tracer_release: 0.70,
             tracer_radius_px: 18.0,
             stir_strength: 0.75,
@@ -208,7 +285,7 @@ impl Default for ToolState {
             boundary_brush_pct: 25.0,
             boundary_brush_speed: 0.85,
             emitter_matter: MatterKind::Smoke,
-            emitter_swatch_idx: 0,
+            emitter_color: SmokeColorConfig::default(),
             emitter_matter_rate: 0.80,
             emitter_thermal: ThermalMode::Off,
             emitter_heat_power: 1.00,
@@ -219,14 +296,6 @@ impl Default for ToolState {
 }
 
 impl ToolState {
-    pub fn current_swatch(&self) -> TracerSwatch {
-        TRACER_SWATCHES[self.tracer_swatch_idx.min(TRACER_SWATCHES.len() - 1)]
-    }
-
-    pub fn emitter_swatch(&self) -> TracerSwatch {
-        TRACER_SWATCHES[self.emitter_swatch_idx.min(TRACER_SWATCHES.len() - 1)]
-    }
-
     pub fn emitter_signed_heat(&self) -> f32 {
         match self.emitter_thermal {
             ThermalMode::Off => 0.0,
@@ -274,10 +343,10 @@ impl ToolState {
         }
     }
 
-    pub fn accent_rgb_f32(&self, rmb_down: bool) -> [f32; 3] {
+    pub fn accent_rgb_f32(&self, rmb_down: bool, time_sec: f32) -> [f32; 3] {
         match self.active {
             ToolKind::Tracer => match self.tracer_mode {
-                TracerBrushMode::Smoke => self.current_swatch().rgb_f32(),
+                TracerBrushMode::Smoke => self.tracer_color.resolve_rgb_f32(time_sec),
                 TracerBrushMode::Fuel => {
                     if rmb_down {
                         [1.0, 175.0 / 255.0, 68.0 / 255.0]
@@ -290,7 +359,7 @@ impl ToolState {
                 if rmb_down {
                     [148.0 / 255.0, 163.0 / 255.0, 184.0 / 255.0]
                 } else {
-                    [98.0 / 255.0, 234.0 / 255.0, 211.0 / 255.0]
+                    [45.0 / 255.0, 212.0 / 255.0, 191.0 / 255.0]
                 }
             }
             ToolKind::Temperature => {
@@ -301,9 +370,9 @@ impl ToolState {
                 }
             }
             ToolKind::Solid => [246.0 / 255.0, 189.0 / 255.0, 79.0 / 255.0],
-            ToolKind::Boundary => [98.0 / 255.0, 234.0 / 255.0, 211.0 / 255.0],
+            ToolKind::Boundary => [45.0 / 255.0, 212.0 / 255.0, 191.0 / 255.0],
             ToolKind::Emitter => match (self.emitter_matter, self.emitter_thermal) {
-                (MatterKind::Smoke, _) => self.emitter_swatch().rgb_f32(),
+                (MatterKind::Smoke, _) => self.emitter_color.resolve_rgb_f32(time_sec),
                 (MatterKind::Fuel, _) => [110.0 / 255.0, 200.0 / 255.0, 1.0],
                 (MatterKind::None, ThermalMode::Heat) => {
                     [251.0 / 255.0, 113.0 / 255.0, 133.0 / 255.0]
@@ -312,7 +381,7 @@ impl ToolState {
                     [125.0 / 255.0, 211.0 / 255.0, 252.0 / 255.0]
                 }
                 (MatterKind::None, ThermalMode::Off) => {
-                    [98.0 / 255.0, 234.0 / 255.0, 211.0 / 255.0]
+                    [45.0 / 255.0, 212.0 / 255.0, 191.0 / 255.0]
                 }
             },
         }
@@ -338,5 +407,16 @@ mod tests {
         tool.active = ToolKind::Emitter;
         tool.adjust_brush_radius(4.0);
         assert_eq!(tool.emitter_radius_px, 24.0);
+    }
+
+    #[test]
+    fn rainbow_cycles_smoothly_in_unit_rgb_range() {
+        let c0 = rainbow_rgb_f32(0.0);
+        let c1 = rainbow_rgb_f32(2.0);
+        for c in [c0, c1] {
+            assert!(c.iter().all(|&v| (0.0..=1.0).contains(&v)));
+        }
+        let diff = (c0[0] - c1[0]).abs() + (c0[1] - c1[1]).abs() + (c0[2] - c1[2]).abs();
+        assert!(diff > 0.3, "rainbow must change hue over time");
     }
 }

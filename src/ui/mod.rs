@@ -1,4 +1,5 @@
 mod canvas_hud;
+mod color_picker;
 mod diag;
 mod dock;
 mod icons;
@@ -12,8 +13,8 @@ mod tune;
 mod widgets;
 
 use egui::{
-    Align, Align2, Area, Button, Color32, Context, CornerRadius, FontId, Frame, Id, Layout, Margin,
-    Order, RichText, Sense, Stroke, StrokeKind, pos2, vec2,
+    Align, Align2, Area, Color32, Context, CornerRadius, FontId, Frame, Id, Layout, Margin, Order,
+    RichText, Sense, Stroke, StrokeKind, pos2, vec2,
 };
 
 use crate::config::{SimConfig, SolverMode, ViewLayoutState};
@@ -23,8 +24,9 @@ use crate::layout::WorkspaceLayout;
 use crate::project::ProjectStore;
 use crate::scene::SceneObjects;
 use crate::tool::{ToolKind, ToolState};
-use crate::ui::state::{RightTab, UiState, UiTheme};
-use crate::ui::theme::Palette;
+use crate::ui::icons::Icon;
+use crate::ui::state::UiState;
+use crate::ui::theme::{Palette, font_semibold};
 use crate::ui::widgets::icon_btn;
 use crate::units::format_topbar_science;
 
@@ -43,16 +45,19 @@ pub fn build_ui(
     views: &ViewLayoutState,
     tool: &mut ToolState,
     scene: &mut SceneObjects,
-    ui_state: &UiState,
-    projects: &ProjectStore,
+    ui_state: &mut UiState,
+    projects: &mut ProjectStore,
     can_undo: bool,
     emitter_preview: Option<EmitterGpu>,
     hovered_emitter: Option<usize>,
     stats: SimStats,
     fps: f32,
+    time_sec: f32,
 ) -> UiOutput {
-    let pal = Palette::for_theme(ui_state.theme);
+    let pal = Palette::for_scheme(ui_state.color_scheme);
     let domain_m = projects.active.domain_length_m;
+    let project_title = projects.active.title.clone();
+    let telemetry_text = format_topbar_science(sim, scene, stats, domain_m);
     let mut actions = Vec::new();
 
     overlays::draw_emitter_overlays(
@@ -73,18 +78,9 @@ pub fn build_ui(
     );
 
     draw_chamber_border(ctx, layout, pal);
-    let (preset_anchor_x, regime_anchor_x) = draw_topbar(
-        ctx,
-        layout,
-        sim,
-        scene,
-        ui_state,
-        projects,
-        stats,
-        fps,
-        pal,
-        &mut actions,
-    );
+    let (preset_anchor_x, regime_anchor_x) =
+        draw_topbar(ctx, layout, sim, ui_state, projects, fps, pal, &mut actions);
+    dock::draw_telemetry_strip(ctx, layout, sim.solver_mode, &telemetry_text, pal);
     canvas_hud::draw_canvas_hud(
         ctx,
         layout,
@@ -104,6 +100,7 @@ pub fn build_ui(
         layout,
         sim.solver_mode,
         domain_m,
+        time_sec,
         tool,
         scene,
         pal,
@@ -117,7 +114,8 @@ pub fn build_ui(
         scene,
         ui_state,
         stats,
-        domain_m,
+        &project_title,
+        &mut projects.active.domain_length_m,
         pal,
         &mut actions,
     );
@@ -138,7 +136,7 @@ pub fn build_ui(
             layout,
             preset_anchor_x,
             projects,
-            ui_state.theme,
+            ui_state,
             pal,
             &mut actions,
         );
@@ -148,7 +146,6 @@ pub fn build_ui(
             layout,
             regime_anchor_x,
             sim.solver_mode,
-            ui_state.theme,
             pal,
             &mut actions,
         );
@@ -180,21 +177,70 @@ fn draw_chamber_border(ctx: &Context, layout: &WorkspaceLayout, pal: Palette) {
 }
 
 #[allow(clippy::too_many_arguments)]
+fn draw_topbar_pill(
+    ui: &mut egui::Ui,
+    size: egui::Vec2,
+    fill: Color32,
+    stroke: Color32,
+    fg: Color32,
+    left_icon: Option<Icon>,
+    label: &str,
+    right_icon: Option<Icon>,
+    semibold: bool,
+    tooltip: &str,
+) -> bool {
+    let (r, resp) = ui.allocate_exact_size(size, Sense::click());
+    let p = ui.painter();
+    p.rect_filled(r, CornerRadius::same(6), fill);
+    p.rect_stroke(
+        r,
+        CornerRadius::same(6),
+        Stroke::new(1.0, stroke),
+        StrokeKind::Inside,
+    );
+    let mut x_left = r.min.x + 10.0;
+    if let Some(ic) = left_icon {
+        icons::paint_icon(p, pos2(x_left + 7.0, r.center().y), 15.0, ic, fg);
+        x_left += 21.0;
+    }
+    let mut x_right = r.max.x - 10.0;
+    if let Some(ic) = right_icon {
+        icons::paint_icon(p, pos2(x_right - 6.0, r.center().y), 13.0, ic, fg);
+        x_right -= 18.0;
+    }
+    let font = if semibold {
+        font_semibold(12.5)
+    } else {
+        FontId::proportional(12.5)
+    };
+    let clip = egui::Rect::from_min_max(
+        pos2(x_left, r.min.y),
+        pos2(x_right.max(x_left + 8.0), r.max.y),
+    );
+    p.with_clip_rect(clip).text(
+        pos2(x_left, r.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        font,
+        fg,
+    );
+    resp.on_hover_text(tooltip).clicked()
+}
+
+#[allow(clippy::too_many_arguments)]
 fn draw_topbar(
     ctx: &Context,
     layout: &WorkspaceLayout,
     sim: &SimConfig,
-    scene: &SceneObjects,
     ui_state: &UiState,
     projects: &ProjectStore,
-    stats: SimStats,
     fps: f32,
     pal: Palette,
     actions: &mut Vec<UiAction>,
 ) -> (f32, f32) {
     let rect = layout.topbar.to_egui();
-    let mut preset_x = 42.0_f32;
-    let mut regime_x = 180.0_f32;
+    let mut preset_x = 46.0_f32;
+    let mut regime_x = 200.0_f32;
 
     Area::new(Id::unique("topbar"))
         .fixed_pos(rect.min)
@@ -214,247 +260,148 @@ fn draw_topbar(
             );
 
             Frame::NONE
-                .inner_margin(Margin::symmetric(10, 0))
+                .inner_margin(Margin::symmetric(12, 0))
                 .show(ui, |ui| {
-                    ui.set_min_size(vec2(rect.width() - 20.0, rect.height()));
+                    ui.set_min_size(vec2(rect.width() - 24.0, rect.height()));
                     ui.horizontal_centered(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
 
                         if icon_btn(
                             ui,
                             pal,
-                            vec2(28.0, 28.0),
+                            vec2(32.0, 32.0),
                             ui_state.left_open,
                             "Toggle tool panel ([ or M)",
-                            |p, c, fg| icons::draw_pane_toggle_icon(p, c, true, fg),
+                            Icon::PanelLeft,
                         ) {
                             actions.push(UiAction::ToggleLeftPane);
                         }
 
-                        // Subtle vertical hairline
-                        let (dr, _) = ui.allocate_exact_size(vec2(3.0, 18.0), Sense::hover());
+                        let (dr, _) = ui.allocate_exact_size(vec2(4.0, 20.0), Sense::hover());
                         ui.painter().line_segment(
                             [pos2(dr.center().x, dr.min.y), pos2(dr.center().x, dr.max.y)],
                             Stroke::new(1.0, pal.hairline_strong),
                         );
 
-                        // Active Project / Scene selector trigger
+                        // Active Project / Experiment selector
                         preset_x = ui.cursor().min.x;
                         let scene_title = projects.active.title.as_str();
-                        let scene_btn = Button::new(
-                            RichText::new(format!("{scene_title}  ▾"))
-                                .size(12.0)
-                                .strong()
-                                .color(if ui_state.presets_open {
-                                    pal.accent
-                                } else {
-                                    pal.text
-                                }),
-                        )
-                        .fill(if ui_state.presets_open {
-                            pal.accent_soft
-                        } else {
-                            pal.pane_alt
-                        })
-                        .stroke(Stroke::new(
-                            1.0,
+                        let title_w = (scene_title.len() as f32 * 7.2 + 64.0).clamp(132.0, 210.0);
+                        if draw_topbar_pill(
+                            ui,
+                            vec2(title_w, 32.0),
+                            if ui_state.presets_open {
+                                pal.accent_soft
+                            } else {
+                                pal.surface
+                            },
                             if ui_state.presets_open {
                                 pal.accent_stroke
                             } else {
                                 pal.hairline
                             },
-                        ))
-                        .corner_radius(CornerRadius::same(4))
-                        .min_size(vec2(128.0, 28.0));
-                        if ui
-                            .add(scene_btn)
-                            .on_hover_text("Projects & experiments (P)")
-                            .clicked()
-                        {
+                            if ui_state.presets_open {
+                                pal.accent
+                            } else {
+                                pal.text
+                            },
+                            Some(Icon::Folder),
+                            scene_title,
+                            Some(Icon::ChevronDown),
+                            true,
+                            "Projects & experiments (P)",
+                        ) {
                             actions.push(UiAction::TogglePresetsMenu);
                         }
 
-                        // Physics regime pill (opens explanatory popover instead of abrupt wipe)
+                        // Physics regime selector
                         regime_x = ui.cursor().min.x;
                         let is_comp = sim.solver_mode == SolverMode::Compressible;
-                        let reg_col = if is_comp { pal.mach } else { pal.accent };
-                        let reg_fill = if is_comp {
-                            pal.mach_soft
+                        let (reg_col, reg_fill, reg_stroke, reg_lbl) = if is_comp {
+                            (pal.mach, pal.mach_soft, pal.mach_stroke, "Supersonic")
                         } else {
-                            pal.accent_soft
+                            (pal.accent, pal.accent_soft, pal.accent_stroke, "Low-Mach")
                         };
-                        let reg_stroke = if is_comp {
-                            pal.mach_stroke
-                        } else {
-                            pal.accent_stroke
-                        };
-                        let reg_lbl = if is_comp {
-                            "Supersonic ▾"
-                        } else {
-                            "Low-Mach ▾"
-                        };
-                        let reg_btn = Button::new(
-                            RichText::new(reg_lbl).monospace().size(11.0).color(reg_col),
-                        )
-                        .fill(reg_fill)
-                        .stroke(Stroke::new(1.0, reg_stroke))
-                        .corner_radius(CornerRadius::same(4))
-                        .min_size(vec2(92.0, 28.0));
-                        if ui
-                            .add(reg_btn)
-                            .on_hover_text("Project physics regime (keeps obstacles on switch)")
-                            .clicked()
-                        {
+                        if draw_topbar_pill(
+                            ui,
+                            vec2(108.0, 32.0),
+                            reg_fill,
+                            reg_stroke,
+                            reg_col,
+                            None,
+                            reg_lbl,
+                            Some(Icon::ChevronDown),
+                            true,
+                            "Project physics regime (keeps obstacles on switch)",
+                        ) {
                             actions.push(UiAction::ToggleRegimeMenu);
                         }
 
-                        // Reset current project button
                         if icon_btn(
                             ui,
                             pal,
-                            vec2(28.0, 28.0),
+                            vec2(32.0, 32.0),
                             false,
                             "Reset current project (R)",
-                            icons::draw_reset_icon,
+                            Icon::RotateCcw,
                         ) {
                             actions.push(UiAction::ResetCurrentScene);
                         }
 
-                        // Quick Save button
-                        if !layout.compact_topbar {
-                            let save_btn =
-                                Button::new(RichText::new("Save").size(11.0).color(pal.muted))
-                                    .fill(Color32::TRANSPARENT)
-                                    .stroke(Stroke::new(1.0, pal.hairline))
-                                    .corner_radius(CornerRadius::same(4))
-                                    .min_size(vec2(46.0, 28.0));
-                            if ui
-                                .add(save_btn)
-                                .on_hover_text("Save current setup as .gaslab recipe")
-                                .clicked()
-                            {
-                                actions.push(UiAction::SaveCurrentProject);
-                            }
-                        }
-
-                        // Subtle center dimensionless science strip on wide windows
-                        if layout.screen_pt[0] >= 1080.0 {
-                            let sci = format_topbar_science(
-                                sim,
-                                scene,
-                                stats,
-                                projects.active.domain_length_m,
-                            );
-                            ui.painter().text(
-                                rect.center(),
-                                Align2::CENTER_CENTER,
-                                sci,
-                                FontId::monospace(10.5),
+                        if !layout.compact_topbar
+                            && draw_topbar_pill(
+                                ui,
+                                vec2(74.0, 32.0),
+                                pal.surface,
+                                pal.hairline,
                                 pal.muted,
-                            );
+                                Some(Icon::Save),
+                                "Save",
+                                None,
+                                false,
+                                "Save project with custom name (Ctrl+S)",
+                            )
+                        {
+                            actions.push(UiAction::OpenSavePrompt);
                         }
 
-                        // Right-aligned controls
+                        // Right-aligned controls (clean, no overlapping telemetry text)
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             ui.spacing_mut().item_spacing.x = 6.0;
 
                             if icon_btn(
                                 ui,
                                 pal,
-                                vec2(28.0, 28.0),
+                                vec2(32.0, 32.0),
                                 ui_state.right_open,
-                                "Toggle right Lenses & Tune pane (Tab)",
-                                |p, c, fg| icons::draw_pane_toggle_icon(p, c, false, fg),
+                                "Toggle right Lenses / Physics / Display pane (Tab)",
+                                Icon::PanelRight,
                             ) {
                                 actions.push(UiAction::ToggleRightPane);
                             }
 
-                            let tune_active =
-                                ui_state.right_open && ui_state.right_tab == RightTab::Tune;
-                            let tune_btn = Button::new(
-                                RichText::new("Tune").size(11.5).color(if tune_active {
-                                    pal.accent
+                            let pause_lbl = if sim.paused { "Play" } else { "Pause" };
+                            let pause_ic = if sim.paused { Icon::Play } else { Icon::Pause };
+                            if draw_topbar_pill(
+                                ui,
+                                vec2(82.0, 32.0),
+                                if sim.paused {
+                                    pal.accent_soft
                                 } else {
-                                    pal.muted
-                                }),
-                            )
-                            .fill(if tune_active {
-                                pal.accent_soft
-                            } else {
-                                Color32::TRANSPARENT
-                            })
-                            .stroke(Stroke::new(
-                                1.0,
-                                if tune_active {
+                                    pal.surface
+                                },
+                                if sim.paused {
                                     pal.accent_stroke
                                 } else {
                                     pal.hairline
                                 },
-                            ))
-                            .corner_radius(CornerRadius::same(4))
-                            .min_size(vec2(52.0, 28.0));
-                            if ui
-                                .add(tune_btn)
-                                .on_hover_text("Open Physics & Tune tab (T)")
-                                .clicked()
-                            {
-                                actions.push(UiAction::ToggleTuneTab);
-                            }
-
-                            let is_light = ui_state.theme == UiTheme::Light;
-                            if icon_btn(
-                                ui,
-                                pal,
-                                vec2(28.0, 28.0),
-                                false,
-                                if is_light {
-                                    "Switch to Dark UI"
-                                } else {
-                                    "Switch to Light UI"
-                                },
-                                |p, c, fg| icons::draw_sun_moon_icon(p, c, is_light, fg),
-                            ) {
-                                actions.push(UiAction::ToggleTheme);
-                            }
-
-                            // Play / Pause button (clean flat style, no loud neon block)
-                            let pause_lbl = if sim.paused { "Play" } else { "Pause" };
-                            let (pr, presp) =
-                                ui.allocate_exact_size(vec2(66.0, 28.0), Sense::click());
-                            let pfill = if sim.paused {
-                                pal.accent_soft
-                            } else if presp.hovered() {
-                                pal.hover
-                            } else {
-                                pal.pane_alt
-                            };
-                            let pstroke = if sim.paused {
-                                pal.accent_stroke
-                            } else {
-                                pal.hairline
-                            };
-                            let pfg = if sim.paused { pal.accent } else { pal.text };
-                            ui.painter().rect_filled(pr, CornerRadius::same(4), pfill);
-                            ui.painter().rect_stroke(
-                                pr,
-                                CornerRadius::same(4),
-                                Stroke::new(1.0, pstroke),
-                                StrokeKind::Inside,
-                            );
-                            icons::draw_play_pause_icon(
-                                ui.painter(),
-                                pos2(pr.min.x + 14.0, pr.center().y),
-                                sim.paused,
-                                pfg,
-                            );
-                            ui.painter().text(
-                                pos2(pr.min.x + 26.0, pr.center().y),
-                                Align2::LEFT_CENTER,
+                                if sim.paused { pal.accent } else { pal.text },
+                                Some(pause_ic),
                                 pause_lbl,
-                                FontId::proportional(11.5),
-                                pfg,
-                            );
-                            if presp.on_hover_text("Play / Pause (Space)").clicked() {
+                                None,
+                                true,
+                                "Play / Pause (Space)",
+                            ) {
                                 actions.push(UiAction::TogglePause);
                             }
 
@@ -463,7 +410,7 @@ fn draw_topbar(
                                 ui.label(
                                     RichText::new(format!("{fps:.0} FPS"))
                                         .monospace()
-                                        .size(11.0)
+                                        .size(11.5)
                                         .color(pal.faint),
                                 );
                             }

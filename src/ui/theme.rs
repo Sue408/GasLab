@@ -1,14 +1,24 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use egui::{Color32, CornerRadius, FontData, FontDefinitions, FontFamily, Stroke, Style, Visuals};
+use egui::{
+    Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Shadow, Stroke, Style,
+    Visuals,
+};
 
-use crate::ui::state::UiTheme;
+use crate::ui::state::ColorScheme;
+
+pub const FONT_SEMIBOLD: &str = "semibold";
+
+pub fn font_semibold(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name(Arc::from(FONT_SEMIBOLD)))
+}
 
 #[derive(Debug, Clone, Copy)]
 pub struct Palette {
     pub canvas_bg: Color32,
     pub pane: Color32,
+    pub surface: Color32,
     pub pane_alt: Color32,
     pub hover: Color32,
     pub dock: Color32,
@@ -33,62 +43,101 @@ pub struct Palette {
 }
 
 impl Palette {
-    pub const LIGHT: Self = Self {
-        canvas_bg: Color32::from_rgb(239, 238, 233),
-        pane: Color32::from_rgb(248, 247, 244),
-        pane_alt: Color32::from_rgb(240, 238, 232),
-        hover: Color32::from_rgb(231, 229, 222),
-        dock: Color32::from_rgba_unmultiplied_const(255, 255, 255, 244),
-        hairline: Color32::from_rgba_unmultiplied_const(24, 24, 27, 28),
-        hairline_strong: Color32::from_rgba_unmultiplied_const(24, 24, 27, 56),
-        text: Color32::from_rgb(24, 24, 27),
-        muted: Color32::from_rgb(82, 82, 91),
-        faint: Color32::from_rgb(113, 113, 122),
-        accent: Color32::from_rgb(15, 118, 110),
-        accent_soft: Color32::from_rgba_unmultiplied_const(15, 118, 110, 28),
-        accent_stroke: Color32::from_rgba_unmultiplied_const(15, 118, 110, 92),
-        mach: Color32::from_rgb(180, 83, 9),
-        mach_soft: Color32::from_rgba_unmultiplied_const(180, 83, 9, 30),
-        mach_stroke: Color32::from_rgba_unmultiplied_const(180, 83, 9, 98),
-        scrub_track: Color32::from_rgba_unmultiplied_const(24, 24, 27, 16),
-        scrub_fill: Color32::from_rgba_unmultiplied_const(15, 118, 110, 42),
-        danger: Color32::from_rgb(220, 38, 38),
-        danger_soft: Color32::from_rgba_unmultiplied_const(220, 38, 38, 20),
-        overlay_bg: Color32::from_rgba_unmultiplied_const(16, 18, 22, 196),
-        overlay_text: Color32::from_rgb(244, 244, 245),
-        overlay_stroke: Color32::from_rgba_unmultiplied_const(255, 255, 255, 42),
-    };
-
-    pub const DARK: Self = Self {
-        canvas_bg: Color32::from_rgb(12, 13, 15),
-        pane: Color32::from_rgb(20, 22, 25),
-        pane_alt: Color32::from_rgb(26, 29, 33),
-        hover: Color32::from_rgb(35, 39, 45),
-        dock: Color32::from_rgba_unmultiplied_const(26, 29, 34, 244),
-        hairline: Color32::from_rgba_unmultiplied_const(255, 255, 255, 22),
-        hairline_strong: Color32::from_rgba_unmultiplied_const(255, 255, 255, 48),
-        text: Color32::from_rgb(241, 243, 245),
-        muted: Color32::from_rgb(156, 163, 175),
-        faint: Color32::from_rgb(107, 114, 128),
-        accent: Color32::from_rgb(94, 234, 212),
-        accent_soft: Color32::from_rgba_unmultiplied_const(94, 234, 212, 32),
-        accent_stroke: Color32::from_rgba_unmultiplied_const(94, 234, 212, 96),
+    pub const GRAPHITE: Self = Self {
+        canvas_bg: Color32::from_rgb(12, 14, 17),
+        pane: Color32::from_rgb(19, 22, 27),
+        surface: Color32::from_rgb(26, 30, 37),
+        pane_alt: Color32::from_rgb(31, 36, 44),
+        hover: Color32::from_rgb(40, 46, 56),
+        dock: Color32::from_rgba_unmultiplied_const(24, 28, 35, 246),
+        hairline: Color32::from_rgba_unmultiplied_const(255, 255, 255, 20),
+        hairline_strong: Color32::from_rgba_unmultiplied_const(255, 255, 255, 42),
+        text: Color32::from_rgb(241, 244, 248),
+        muted: Color32::from_rgb(165, 175, 189),
+        faint: Color32::from_rgb(115, 125, 141),
+        accent: Color32::from_rgb(45, 212, 191),
+        accent_soft: Color32::from_rgba_unmultiplied_const(45, 212, 191, 34),
+        accent_stroke: Color32::from_rgba_unmultiplied_const(45, 212, 191, 108),
         mach: Color32::from_rgb(245, 185, 66),
         mach_soft: Color32::from_rgba_unmultiplied_const(245, 185, 66, 36),
-        mach_stroke: Color32::from_rgba_unmultiplied_const(245, 185, 66, 112),
-        scrub_track: Color32::from_rgba_unmultiplied_const(255, 255, 255, 15),
-        scrub_fill: Color32::from_rgba_unmultiplied_const(94, 234, 212, 46),
+        mach_stroke: Color32::from_rgba_unmultiplied_const(245, 185, 66, 114),
+        scrub_track: Color32::from_rgba_unmultiplied_const(255, 255, 255, 13),
+        scrub_fill: Color32::from_rgba_unmultiplied_const(45, 212, 191, 46),
         danger: Color32::from_rgb(251, 113, 133),
-        danger_soft: Color32::from_rgba_unmultiplied_const(251, 113, 133, 24),
-        overlay_bg: Color32::from_rgba_unmultiplied_const(14, 16, 20, 198),
-        overlay_text: Color32::from_rgb(244, 244, 245),
-        overlay_stroke: Color32::from_rgba_unmultiplied_const(255, 255, 255, 44),
+        danger_soft: Color32::from_rgba_unmultiplied_const(251, 113, 133, 28),
+        overlay_bg: Color32::from_rgba_unmultiplied_const(15, 18, 23, 212),
+        overlay_text: Color32::from_rgb(242, 245, 248),
+        overlay_stroke: Color32::from_rgba_unmultiplied_const(255, 255, 255, 38),
     };
 
-    pub const fn for_theme(theme: UiTheme) -> Self {
-        match theme {
-            UiTheme::Light => Self::LIGHT,
-            UiTheme::Dark => Self::DARK,
+    pub const SLATE: Self = Self {
+        canvas_bg: Color32::from_rgb(11, 15, 23),
+        pane: Color32::from_rgb(17, 23, 34),
+        surface: Color32::from_rgb(24, 32, 46),
+        pane_alt: Color32::from_rgb(30, 40, 56),
+        hover: Color32::from_rgb(40, 52, 72),
+        dock: Color32::from_rgba_unmultiplied_const(22, 30, 44, 246),
+        hairline: Color32::from_rgba_unmultiplied_const(200, 220, 255, 22),
+        hairline_strong: Color32::from_rgba_unmultiplied_const(200, 220, 255, 46),
+        text: Color32::from_rgb(240, 245, 252),
+        muted: Color32::from_rgb(156, 173, 198),
+        faint: Color32::from_rgb(108, 126, 152),
+        accent: Color32::from_rgb(96, 165, 250),
+        accent_soft: Color32::from_rgba_unmultiplied_const(96, 165, 250, 36),
+        accent_stroke: Color32::from_rgba_unmultiplied_const(96, 165, 250, 112),
+        mach: Color32::from_rgb(251, 191, 36),
+        mach_soft: Color32::from_rgba_unmultiplied_const(251, 191, 36, 36),
+        mach_stroke: Color32::from_rgba_unmultiplied_const(251, 191, 36, 112),
+        scrub_track: Color32::from_rgba_unmultiplied_const(200, 220, 255, 14),
+        scrub_fill: Color32::from_rgba_unmultiplied_const(96, 165, 250, 48),
+        danger: Color32::from_rgb(251, 113, 133),
+        danger_soft: Color32::from_rgba_unmultiplied_const(251, 113, 133, 28),
+        overlay_bg: Color32::from_rgba_unmultiplied_const(14, 19, 30, 214),
+        overlay_text: Color32::from_rgb(240, 245, 252),
+        overlay_stroke: Color32::from_rgba_unmultiplied_const(200, 220, 255, 40),
+    };
+
+    pub const OBSIDIAN: Self = Self {
+        canvas_bg: Color32::from_rgb(10, 10, 11),
+        pane: Color32::from_rgb(17, 17, 19),
+        surface: Color32::from_rgb(24, 24, 27),
+        pane_alt: Color32::from_rgb(31, 31, 35),
+        hover: Color32::from_rgb(41, 41, 46),
+        dock: Color32::from_rgba_unmultiplied_const(23, 23, 26, 246),
+        hairline: Color32::from_rgba_unmultiplied_const(255, 255, 255, 20),
+        hairline_strong: Color32::from_rgba_unmultiplied_const(255, 255, 255, 42),
+        text: Color32::from_rgb(244, 244, 245),
+        muted: Color32::from_rgb(168, 168, 176),
+        faint: Color32::from_rgb(118, 118, 128),
+        accent: Color32::from_rgb(245, 158, 11),
+        accent_soft: Color32::from_rgba_unmultiplied_const(245, 158, 11, 36),
+        accent_stroke: Color32::from_rgba_unmultiplied_const(245, 158, 11, 112),
+        mach: Color32::from_rgb(251, 113, 133),
+        mach_soft: Color32::from_rgba_unmultiplied_const(251, 113, 133, 36),
+        mach_stroke: Color32::from_rgba_unmultiplied_const(251, 113, 133, 112),
+        scrub_track: Color32::from_rgba_unmultiplied_const(255, 255, 255, 13),
+        scrub_fill: Color32::from_rgba_unmultiplied_const(245, 158, 11, 48),
+        danger: Color32::from_rgb(248, 113, 113),
+        danger_soft: Color32::from_rgba_unmultiplied_const(248, 113, 113, 28),
+        overlay_bg: Color32::from_rgba_unmultiplied_const(14, 14, 16, 214),
+        overlay_text: Color32::from_rgb(244, 244, 245),
+        overlay_stroke: Color32::from_rgba_unmultiplied_const(255, 255, 255, 38),
+    };
+
+    pub const fn for_scheme(scheme: ColorScheme) -> Self {
+        match scheme {
+            ColorScheme::Graphite => Self::GRAPHITE,
+            ColorScheme::Slate => Self::SLATE,
+            ColorScheme::Obsidian => Self::OBSIDIAN,
+        }
+    }
+
+    pub const fn floating_shadow() -> Shadow {
+        Shadow {
+            offset: [0, 10],
+            blur: 28,
+            spread: 0,
+            color: Color32::from_rgba_unmultiplied_const(0, 0, 0, 145),
         }
     }
 
@@ -129,6 +178,13 @@ pub fn configure_fonts(ctx: &egui::Context) {
         "/usr/share/fonts/truetype/inter/Inter-Regular.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
     ];
+    let semibold_candidates = [
+        r"C:\Windows\Fonts\seguisb.ttf",
+        r"C:\Windows\Fonts\segoeuib.ttf",
+        r"C:\Windows\Fonts\arialbd.ttf",
+        "/usr/share/fonts/truetype/inter/Inter-SemiBold.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+    ];
     let mono_candidates = [
         r"C:\Windows\Fonts\CascadiaMono.ttf",
         r"C:\Windows\Fonts\consola.ttf",
@@ -136,12 +192,34 @@ pub fn configure_fonts(ctx: &egui::Context) {
         "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
     ];
 
+    let mut prop_fallback = Vec::new();
     if let Some(prop) = try_load_first_font(&prop_candidates) {
         fonts.font_data.insert("gaslab_sans".to_owned(), prop);
         if let Some(fam) = fonts.families.get_mut(&FontFamily::Proportional) {
             fam.insert(0, "gaslab_sans".to_owned());
         }
+        prop_fallback.push("gaslab_sans".to_owned());
     }
+    if let Some(sb) = try_load_first_font(&semibold_candidates) {
+        fonts.font_data.insert("gaslab_semibold".to_owned(), sb);
+        let mut sb_list = vec!["gaslab_semibold".to_owned()];
+        sb_list.extend(prop_fallback);
+        if let Some(base) = fonts.families.get(&FontFamily::Proportional) {
+            for f in base {
+                if !sb_list.contains(f) {
+                    sb_list.push(f.clone());
+                }
+            }
+        }
+        fonts
+            .families
+            .insert(FontFamily::Name(Arc::from(FONT_SEMIBOLD)), sb_list);
+    } else if let Some(base) = fonts.families.get(&FontFamily::Proportional).cloned() {
+        fonts
+            .families
+            .insert(FontFamily::Name(Arc::from(FONT_SEMIBOLD)), base);
+    }
+
     if let Some(mono) = try_load_first_font(&mono_candidates) {
         fonts.font_data.insert("gaslab_mono".to_owned(), mono);
         if let Some(fam) = fonts.families.get_mut(&FontFamily::Monospace) {
@@ -151,53 +229,47 @@ pub fn configure_fonts(ctx: &egui::Context) {
     ctx.set_fonts(fonts);
 }
 
-pub fn apply_theme(ctx: &egui::Context, theme: UiTheme) {
-    let pal = Palette::for_theme(theme);
+pub fn apply_theme(ctx: &egui::Context, scheme: ColorScheme) {
+    let pal = Palette::for_scheme(scheme);
     let mut style = Style::default();
-    let mut visuals = match theme {
-        UiTheme::Light => Visuals::light(),
-        UiTheme::Dark => Visuals::dark(),
-    };
+    let mut visuals = Visuals::dark();
 
     visuals.override_text_color = Some(pal.text);
     visuals.panel_fill = Color32::TRANSPARENT;
     visuals.window_fill = pal.pane;
     visuals.window_stroke = Stroke::new(1.0, pal.hairline_strong);
-    visuals.window_corner_radius = CornerRadius::same(8);
-    visuals.extreme_bg_color = pal.pane_alt;
+    visuals.window_corner_radius = CornerRadius::same(10);
+    visuals.extreme_bg_color = pal.surface;
     visuals.selection.bg_fill = pal.accent_soft;
     visuals.selection.stroke = Stroke::new(1.0, pal.accent);
 
-    visuals.widgets.noninteractive.bg_fill = pal.pane_alt;
+    visuals.widgets.noninteractive.bg_fill = pal.surface;
     visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, pal.hairline);
     visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, pal.muted);
-    visuals.widgets.noninteractive.corner_radius = CornerRadius::same(4);
+    visuals.widgets.noninteractive.corner_radius = CornerRadius::same(6);
 
-    visuals.widgets.inactive.bg_fill = Color32::TRANSPARENT;
-    visuals.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
+    visuals.widgets.inactive.bg_fill = pal.pane_alt;
+    visuals.widgets.inactive.weak_bg_fill = pal.pane_alt;
     visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, pal.hairline);
     visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, pal.muted);
-    visuals.widgets.inactive.corner_radius = CornerRadius::same(4);
+    visuals.widgets.inactive.corner_radius = CornerRadius::same(6);
 
     visuals.widgets.hovered.bg_fill = pal.hover;
     visuals.widgets.hovered.weak_bg_fill = pal.hover;
     visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, pal.hairline_strong);
     visuals.widgets.hovered.fg_stroke = Stroke::new(1.0, pal.text);
-    visuals.widgets.hovered.corner_radius = CornerRadius::same(4);
+    visuals.widgets.hovered.corner_radius = CornerRadius::same(6);
 
     visuals.widgets.active.bg_fill = pal.accent_soft;
     visuals.widgets.active.weak_bg_fill = pal.accent_soft;
     visuals.widgets.active.bg_stroke = Stroke::new(1.0, pal.accent_stroke);
     visuals.widgets.active.fg_stroke = Stroke::new(1.0, pal.text);
-    visuals.widgets.active.corner_radius = CornerRadius::same(4);
+    visuals.widgets.active.corner_radius = CornerRadius::same(6);
 
     style.visuals = visuals;
-    style.spacing.item_spacing = egui::vec2(6.0, 6.0);
+    style.spacing.item_spacing = egui::vec2(8.0, 8.0);
+    style.interaction.selectable_labels = false;
 
-    let egui_theme = match theme {
-        UiTheme::Light => egui::Theme::Light,
-        UiTheme::Dark => egui::Theme::Dark,
-    };
-    ctx.set_theme(egui_theme);
-    ctx.set_style_of(egui_theme, style);
+    ctx.set_theme(egui::Theme::Dark);
+    ctx.set_style_of(egui::Theme::Dark, style);
 }

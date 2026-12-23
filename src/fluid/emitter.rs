@@ -186,20 +186,40 @@ impl EmitterGpu {
     pub fn is_active(self) -> bool {
         self.geom_heat[3] > 0.5
     }
-
+    pub fn is_rainbow(self) -> bool {
+        self.geom_heat[3] > 1.5
+    }
+    pub fn set_rainbow(&mut self, on: bool) {
+        if self.is_active() {
+            self.geom_heat[3] = if on { 2.0 } else { 1.0 };
+        }
+    }
+    pub fn with_rainbow(mut self, on: bool) -> Self {
+        self.set_rainbow(on);
+        self
+    }
+    pub fn color_rgb_u8(self) -> [u8; 3] {
+        let s = crate::fluid::fields::oklab_to_srgb([
+            self.color_rate[0],
+            self.color_rate[1],
+            self.color_rate[2],
+        ]);
+        [
+            (s[0] * 255.0).round() as u8,
+            (s[1] * 255.0).round() as u8,
+            (s[2] * 255.0).round() as u8,
+        ]
+    }
     pub fn pos(self) -> [f32; 2] {
         [self.pos_dir[0], self.pos_dir[1]]
     }
-
     pub fn jet_vec(self) -> [f32; 2] {
         [self.pos_dir[2], self.pos_dir[3]]
     }
-
     pub fn jet_power(self) -> f32 {
         let [jx, jy] = self.jet_vec();
         (jx * jx + jy * jy).sqrt()
     }
-
     pub fn dir_unit(self) -> [f32; 2] {
         let [jx, jy] = self.jet_vec();
         let len = (jx * jx + jy * jy).sqrt();
@@ -209,23 +229,18 @@ impl EmitterGpu {
             [0.0, 0.0]
         }
     }
-
     pub fn is_directional(self) -> bool {
         self.jet_power() > 1e-4
     }
-
     pub fn radius_uv(self) -> f32 {
         self.geom_heat[0]
     }
-
     pub fn matter(self) -> MatterKind {
         MatterKind::from_u32(self.geom_heat[1].round() as u32)
     }
-
     pub fn matter_rate(self) -> f32 {
         self.color_rate[3]
     }
-
     pub fn signed_heat(self) -> f32 {
         self.geom_heat[2]
     }

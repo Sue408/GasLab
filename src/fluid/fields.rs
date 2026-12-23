@@ -267,6 +267,26 @@ pub fn srgb_to_oklab(srgb: [f32; 3]) -> [f32; 3] {
     ]
 }
 
+/// Converts OKLab (L, a, b) back to clamped sRGB [0, 1]^3.
+pub fn oklab_to_srgb(lab: [f32; 3]) -> [f32; 3] {
+    fn to_srgb(c: f32) -> f32 {
+        let c = c.clamp(0.0, 1.0);
+        if c <= 0.003_130_8 {
+            12.92 * c
+        } else {
+            1.055 * c.powf(1.0 / 2.4) - 0.055
+        }
+    }
+    let (l_k, a, b) = (lab[0], lab[1], lab[2]);
+    let l = (l_k + 0.396_337_78 * a + 0.215_803_76 * b).powi(3);
+    let m = (l_k - 0.105_561_35 * a - 0.063_854_17 * b).powi(3);
+    let s = (l_k - 0.089_484_18 * a - 1.291_485_5 * b).powi(3);
+    let r = 4.076_741_7 * l - 3.307_711_6 * m + 0.230_969_94 * s;
+    let g = -1.268_438 * l + 2.609_757_4 * m - 0.341_319_38 * s;
+    let bl = -0.004_196_086 * l - 0.703_418_6 * m + 1.707_614_7 * s;
+    [to_srgb(r), to_srgb(g), to_srgb(bl)]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -299,5 +319,10 @@ mod tests {
             "rose OKLab a should be positive, got {}",
             rose[1]
         );
+        // Roundtrip sRGB -> OKLab -> sRGB stays accurate within 1/255
+        let back = oklab_to_srgb(rose);
+        assert!((back[0] - 251.0 / 255.0).abs() < 0.01);
+        assert!((back[1] - 113.0 / 255.0).abs() < 0.01);
+        assert!((back[2] - 133.0 / 255.0).abs() < 0.01);
     }
 }

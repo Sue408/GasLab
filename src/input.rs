@@ -107,23 +107,31 @@ impl CanvasInputState {
         ShapeGpu::from_drag(tool.solid_shape, origin, self.pointer_uv?)
     }
 
-    pub fn active_emitter_preview(&self, tool: &ToolState, sim_side_pt: f32) -> Option<EmitterGpu> {
+    pub fn active_emitter_preview(
+        &self,
+        tool: &ToolState,
+        sim_side_pt: f32,
+        time_sec: f32,
+    ) -> Option<EmitterGpu> {
         let DragMode::CreateEmitter { origin } = self.drag else {
             return None;
         };
-        let current = self.pointer_uv.unwrap_or(origin);
-        let radius_uv = (tool.emitter_radius_px / sim_side_pt.max(1.0)).clamp(0.008, 0.16);
-        let color = srgb_to_oklab(tool.emitter_swatch().rgb_f32());
-        Some(EmitterGpu::from_drag(
-            origin,
-            current,
-            radius_uv,
-            tool.emitter_matter,
-            tool.emitter_matter_rate,
-            color,
-            tool.emitter_signed_heat(),
-            tool.emitter_jet_power,
-        ))
+        let cur = self.pointer_uv.unwrap_or(origin);
+        let r = (tool.emitter_radius_px / sim_side_pt.max(1.0)).clamp(0.008, 0.16);
+        let col = srgb_to_oklab(tool.emitter_color.resolve_rgb_f32(time_sec));
+        Some(
+            EmitterGpu::from_drag(
+                origin,
+                cur,
+                r,
+                tool.emitter_matter,
+                tool.emitter_matter_rate,
+                col,
+                tool.emitter_signed_heat(),
+                tool.emitter_jet_power,
+            )
+            .with_rainbow(tool.emitter_color.rainbow),
+        )
     }
 
     pub fn hovered_emitter(&self, tool: &ToolState, emitters: &[EmitterGpu]) -> Option<usize> {
@@ -187,11 +195,9 @@ impl CanvasInputState {
                     && (hit.edge != edge || hit.bin.abs_diff(start_bin) >= 2)
                 {
                     self.drag = DragMode::PaintBoundary;
-                    let (b0, b1) = BoundaryConfig::span_for_brush(hit.t, tool.boundary_brush_pct);
-                    scene.paint_boundary_span(
-                        hit.edge,
-                        b0,
-                        b1,
+                    scene.paint_boundary_hit(
+                        hit,
+                        tool.boundary_brush_pct,
                         tool.boundary_brush_kind,
                         tool.boundary_brush_speed,
                     );
@@ -199,11 +205,9 @@ impl CanvasInputState {
             }
             DragMode::PaintBoundary => {
                 if let Some(hit) = BoundaryConfig::hit_test_edge(pos) {
-                    let (b0, b1) = BoundaryConfig::span_for_brush(hit.t, tool.boundary_brush_pct);
-                    scene.paint_boundary_span(
-                        hit.edge,
-                        b0,
-                        b1,
+                    scene.paint_boundary_hit(
+                        hit,
+                        tool.boundary_brush_pct,
                         tool.boundary_brush_kind,
                         tool.boundary_brush_speed,
                     );
@@ -211,8 +215,7 @@ impl CanvasInputState {
             }
             DragMode::EraseBoundary => {
                 if let Some(hit) = BoundaryConfig::hit_test_edge(pos) {
-                    let (b0, b1) = BoundaryConfig::span_for_brush(hit.t, tool.boundary_brush_pct);
-                    scene.paint_boundary_span(hit.edge, b0, b1, BoundaryKind::Wall, 0.0);
+                    scene.paint_boundary_hit(hit, tool.boundary_brush_pct, BoundaryKind::Wall, 0.0);
                 }
             }
             DragMode::None | DragMode::CreateSolid { .. } | DragMode::CreateEmitter { .. } => {}
@@ -265,12 +268,14 @@ impl CanvasInputState {
         tool.adjust_brush_radius(delta_steps);
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn handle_mouse_button(
         &mut self,
         tool: &mut ToolState,
         scene: &mut SceneObjects,
         prev_sim_uv: &mut Option<[f32; 2]>,
         sim_side_pt: f32,
+        time_sec: f32,
         button: winit::event::MouseButton,
         pressed: bool,
     ) {
@@ -284,7 +289,7 @@ impl CanvasInputState {
                     *prev_sim_uv = self.pointer_uv;
                     self.begin_left_drag(tool, scene, sim_side_pt);
                 } else {
-                    self.finish_left_drag(tool, scene, sim_side_pt);
+                    self.finish_left_drag(tool, scene, sim_side_pt, time_sec);
                 }
             }
             winit::event::MouseButton::Right => {
@@ -363,12 +368,9 @@ impl CanvasInputState {
                             start_bin: hit.bin,
                         };
                     } else {
-                        let (b0, b1) =
-                            BoundaryConfig::span_for_brush(hit.t, tool.boundary_brush_pct);
-                        scene.paint_boundary_span(
-                            hit.edge,
-                            b0,
-                            b1,
+                        scene.paint_boundary_hit(
+                            hit,
+                            tool.boundary_brush_pct,
                             tool.boundary_brush_kind,
                             tool.boundary_brush_speed,
                         );
@@ -382,10 +384,16 @@ impl CanvasInputState {
         }
     }
 
-    fn finish_left_drag(&mut self, tool: &ToolState, scene: &mut SceneObjects, sim_side_pt: f32) {
+    fn finish_left_drag(
+        &mut self,
+        tool: &ToolState,
+        scene: &mut SceneObjects,
+        sim_side_pt: f32,
+        time_sec: f32,
+    ) {
         if let Some(shape) = self.active_solid_preview(tool) {
             scene.push_solid(shape);
-        } else if let Some(emitter) = self.active_emitter_preview(tool, sim_side_pt) {
+        } else if let Some(emitter) = self.active_emitter_preview(tool, sim_side_pt, time_sec) {
             scene.push_emitter(emitter);
         }
         scene.clear_solid_velocities();
@@ -407,8 +415,7 @@ impl CanvasInputState {
             }
             ToolKind::Boundary => {
                 if let Some(hit) = BoundaryConfig::hit_test_edge(pos) {
-                    let (b0, b1) = BoundaryConfig::span_for_brush(hit.t, tool.boundary_brush_pct);
-                    scene.paint_boundary_span(hit.edge, b0, b1, BoundaryKind::Wall, 0.0);
+                    scene.paint_boundary_hit(hit, tool.boundary_brush_pct, BoundaryKind::Wall, 0.0);
                     self.drag = DragMode::EraseBoundary;
                 }
             }
@@ -423,6 +430,7 @@ impl CanvasInputState {
         dims: GridDims,
         sim_side_pt: f32,
         substeps: u32,
+        time_sec: f32,
     ) -> (SourceUniform, bool) {
         let mut src = SourceUniform {
             dt: FIXED_DT,
@@ -478,7 +486,7 @@ impl CanvasInputState {
         src.delta_uv = delta;
         src.radius_uv = radius_uv;
         src.strength = strength;
-        src.color_oklab = srgb_to_oklab(tool.current_swatch().rgb_f32());
+        src.color_oklab = srgb_to_oklab(tool.tracer_color.resolve_rgb_f32(time_sec));
         src.mode = mode;
         (src, true)
     }

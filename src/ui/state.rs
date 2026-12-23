@@ -3,24 +3,21 @@ use crate::presets::PresetId;
 use crate::tool::ToolKind;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum UiTheme {
+pub enum ColorScheme {
     #[default]
-    Light,
-    Dark,
+    Graphite,
+    Slate,
+    Obsidian,
 }
 
-impl UiTheme {
-    pub fn toggle(&mut self) {
-        *self = match self {
-            Self::Light => Self::Dark,
-            Self::Dark => Self::Light,
-        };
-    }
+impl ColorScheme {
+    pub const ALL: [Self; 3] = [Self::Graphite, Self::Slate, Self::Obsidian];
 
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Light => "Light",
-            Self::Dark => "Dark",
+            Self::Graphite => "Graphite",
+            Self::Slate => "Slate",
+            Self::Obsidian => "Obsidian",
         }
     }
 }
@@ -28,33 +25,19 @@ impl UiTheme {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ChamberOpticalMode {
     #[default]
-    Daylight,
     Darkroom,
+    Daylight,
 }
 
 impl ChamberOpticalMode {
-    pub const fn from_theme(theme: UiTheme) -> Self {
-        match theme {
-            UiTheme::Light => Self::Daylight,
-            UiTheme::Dark => Self::Darkroom,
-        }
-    }
-
     pub const fn is_light(self) -> bool {
         matches!(self, Self::Daylight)
     }
 
-    pub fn toggle(&mut self) {
-        *self = match self {
-            Self::Daylight => Self::Darkroom,
-            Self::Darkroom => Self::Daylight,
-        };
-    }
-
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Daylight => "Paper",
             Self::Darkroom => "Darkroom",
+            Self::Daylight => "Paper",
         }
     }
 }
@@ -63,12 +46,13 @@ impl ChamberOpticalMode {
 pub enum RightTab {
     #[default]
     Lenses,
-    Tune,
+    Physics,
+    Display,
 }
 
 #[derive(Debug, Clone)]
 pub struct UiState {
-    pub theme: UiTheme,
+    pub color_scheme: ColorScheme,
     pub chamber_mode: ChamberOpticalMode,
     pub left_open: bool,
     pub right_open: bool,
@@ -76,6 +60,8 @@ pub struct UiState {
     pub presets_open: bool,
     pub regime_menu_open: bool,
     pub clear_menu_open: bool,
+    pub save_prompt_open: bool,
+    pub save_name_buf: String,
     pub note_open: bool,
     pub toast_msg: Option<String>,
     pub toast_ttl: f32,
@@ -90,6 +76,7 @@ impl UiState {
         self.presets_open = false;
         self.regime_menu_open = false;
         self.clear_menu_open = false;
+        self.save_prompt_open = false;
     }
 
     pub fn show_toast(&mut self, msg: impl Into<String>) {
@@ -110,14 +97,16 @@ impl UiState {
 impl Default for UiState {
     fn default() -> Self {
         Self {
-            theme: UiTheme::Light,
-            chamber_mode: ChamberOpticalMode::Daylight,
+            color_scheme: ColorScheme::Graphite,
+            chamber_mode: ChamberOpticalMode::Darkroom,
             left_open: true,
             right_open: true,
             right_tab: RightTab::Lenses,
             presets_open: false,
             regime_menu_open: false,
             clear_menu_open: false,
+            save_prompt_open: false,
+            save_name_buf: String::new(),
             note_open: true,
             toast_msg: None,
             toast_ttl: 0.0,
@@ -125,7 +114,7 @@ impl Default for UiState {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub enum UiAction {
     SwapDiagSlot(usize),
     RestoreTracer,
@@ -137,12 +126,12 @@ pub enum UiAction {
     ClearEmitters,
     ResetCurrentScene,
     TogglePause,
-    ToggleTheme,
-    ToggleChamberMode,
+    SetColorScheme(ColorScheme),
+    SetChamberMode(ChamberOpticalMode),
     ToggleLeftPane,
     ToggleRightPane,
     SetRightTab(RightTab),
-    ToggleTuneTab,
+    TogglePhysicsTab,
     TogglePresetsMenu,
     ToggleRegimeMenu,
     SetSolverMode(SolverMode),
@@ -153,7 +142,8 @@ pub enum UiAction {
     LoadSavedProject(usize),
     DeleteSavedProject(usize),
     NewBlankProject(SolverMode),
-    SaveCurrentProject,
+    OpenSavePrompt,
+    SaveProjectAs(String),
     Undo,
     Redo,
     SelectTool(ToolKind),
