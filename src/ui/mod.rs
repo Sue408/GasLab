@@ -1,3 +1,4 @@
+mod canvas_hud;
 mod diag;
 mod dock;
 mod icons;
@@ -72,7 +73,16 @@ pub fn build_ui(
         pal,
         &mut actions,
     );
-    draw_viewport_hud(ctx, layout, views, sim.solver_mode, pal, &mut actions);
+    canvas_hud::draw_canvas_hud(
+        ctx,
+        layout,
+        views,
+        sim.solver_mode,
+        ui_state.chamber_mode,
+        stats,
+        pal,
+        &mut actions,
+    );
     panels::draw_left_pane(ctx, layout, sim.solver_mode, tool, scene, pal, &mut actions);
     diag::draw_right_pane(ctx, layout, sim, views, ui_state, stats, pal, &mut actions);
     dock::draw_floating_dock(
@@ -379,49 +389,4 @@ fn draw_topbar(
         });
 
     preset_x
-}
-
-fn draw_viewport_hud(
-    ctx: &Context,
-    layout: &WorkspaceLayout,
-    views: &ViewLayoutState,
-    solver_mode: SolverMode,
-    pal: Palette,
-    actions: &mut Vec<UiAction>,
-) {
-    let sim_rect = layout.sim_viewport.to_egui();
-    let dot_col = if solver_mode == SolverMode::Compressible {
-        Color32::from_rgb(245, 185, 66)
-    } else {
-        Color32::from_rgb(94, 234, 212)
-    };
-
-    Area::new(Id::unique("view_badge"))
-        .fixed_pos(pos2(sim_rect.min.x + 10.0, sim_rect.min.y + 10.0))
-        .order(Order::Middle)
-        .show(ctx, |ui| {
-            let resp = Frame::NONE
-                .fill(pal.overlay_bg)
-                .stroke(Stroke::new(1.0, pal.overlay_stroke))
-                .corner_radius(CornerRadius::same(4))
-                .inner_margin(Margin::symmetric(8, 4))
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        let (dot_r, _) = ui.allocate_exact_size(vec2(6.0, 6.0), Sense::hover());
-                        ui.painter().circle_filled(dot_r.center(), 2.8, dot_col);
-                        ui.label(
-                            RichText::new(views.main.badge_label_for(solver_mode))
-                                .monospace()
-                                .size(10.5)
-                                .color(pal.overlay_text),
-                        );
-                    });
-                })
-                .response
-                .interact(Sense::click());
-            if resp.double_clicked() {
-                actions.push(UiAction::RestoreTracer);
-            }
-            resp.on_hover_text("Double-click or press 0 to return to Tracer view");
-        });
 }

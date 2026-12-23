@@ -54,6 +54,7 @@ impl CanvasInputState {
         tool: &ToolState,
         tone_map: ToneMapKind,
         solver_mode: SolverMode,
+        chamber_light: bool,
     ) -> u32 {
         let tone_bits = match tone_map {
             ToneMapKind::Agx => 0u32,
@@ -70,6 +71,7 @@ impl CanvasInputState {
             | (u32::from(bc_tool) << 5)
             | (u32::from(hide_brush) << 6)
             | (u32::from(is_comp) << 7)
+            | (u32::from(chamber_light) << 8)
     }
 
     pub fn cancel_interaction(&mut self) {

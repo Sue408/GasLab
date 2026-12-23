@@ -109,7 +109,7 @@ impl Renderer {
 
         let bloom_active = panel_uniforms
             .first()
-            .is_some_and(|p| p.view_mode == 0 && p.bloom > 0.001);
+            .is_some_and(|p| p.view_mode == 0 && p.bloom > 0.001 && (p.flags & 256) == 0);
         if bloom_active {
             let main_p = panel_uniforms[0];
             let hdr_w = main_p.rect_px[2].round().max(32.0) as u32;

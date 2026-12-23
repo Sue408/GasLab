@@ -7,7 +7,7 @@ use crate::presets::PresetId;
 use crate::scene::SceneObjects;
 use crate::tool::{ToolKind, ToolState};
 use crate::ui::UiAction;
-use crate::ui::state::{RightTab, UiState};
+use crate::ui::state::{ChamberOpticalMode, RightTab, UiState};
 
 pub struct ActionCtx<'a> {
     pub sim: &'a mut SimConfig,
@@ -45,8 +45,10 @@ pub fn apply_ui_action(action: UiAction, c: &mut ActionCtx<'_>) -> bool {
         UiAction::TogglePause => c.sim.paused = !c.sim.paused,
         UiAction::ToggleTheme => {
             c.ui.theme.toggle();
+            c.ui.chamber_mode = ChamberOpticalMode::from_theme(c.ui.theme);
             theme_changed = true;
         }
+        UiAction::ToggleChamberMode => c.ui.chamber_mode.toggle(),
         UiAction::ToggleLeftPane => c.ui.left_open = !c.ui.left_open,
         UiAction::ToggleRightPane => c.ui.right_open = !c.ui.right_open,
         UiAction::SetRightTab(tab) => {
@@ -80,6 +82,11 @@ pub fn apply_ui_action(action: UiAction, c: &mut ActionCtx<'_>) -> bool {
         UiAction::LoadPreset(id) => {
             *c.pending_preset = Some(id);
             *c.active_preset = Some(id);
+            c.ui.chamber_mode = if id.prefers_dark_chamber() {
+                ChamberOpticalMode::Darkroom
+            } else {
+                ChamberOpticalMode::from_theme(c.ui.theme)
+            };
             c.ui.presets_open = false;
             c.ui.clear_menu_open = false;
             c.canvas_input.cancel_interaction();

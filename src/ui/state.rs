@@ -31,9 +31,44 @@ pub enum RightTab {
     Tune,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ChamberOpticalMode {
+    #[default]
+    Daylight,
+    Darkroom,
+}
+
+impl ChamberOpticalMode {
+    pub const fn from_theme(theme: UiTheme) -> Self {
+        match theme {
+            UiTheme::Light => Self::Daylight,
+            UiTheme::Dark => Self::Darkroom,
+        }
+    }
+
+    pub const fn is_light(self) -> bool {
+        matches!(self, Self::Daylight)
+    }
+
+    pub fn toggle(&mut self) {
+        *self = match self {
+            Self::Daylight => Self::Darkroom,
+            Self::Darkroom => Self::Daylight,
+        };
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Daylight => "Paper",
+            Self::Darkroom => "Darkroom",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct UiState {
     pub theme: UiTheme,
+    pub chamber_mode: ChamberOpticalMode,
     pub left_open: bool,
     pub right_open: bool,
     pub right_tab: RightTab,
@@ -56,6 +91,7 @@ impl Default for UiState {
     fn default() -> Self {
         Self {
             theme: UiTheme::Light,
+            chamber_mode: ChamberOpticalMode::Daylight,
             left_open: true,
             right_open: true,
             right_tab: RightTab::Lenses,
@@ -78,6 +114,7 @@ pub enum UiAction {
     ResetCurrentScene,
     TogglePause,
     ToggleTheme,
+    ToggleChamberMode,
     ToggleLeftPane,
     ToggleRightPane,
     SetRightTab(RightTab),

@@ -286,8 +286,12 @@ impl App {
             (self.sim.refraction_pct / 100.0).clamp(0.0, 1.0),
             self.sim.bloom.clamp(0.0, 1.0),
             self.tool.accent_rgb_f32(self.canvas_input.rmb_down),
-            self.canvas_input
-                .panel_flags(&self.tool, self.sim.tone_map, self.sim.solver_mode),
+            self.canvas_input.panel_flags(
+                &self.tool,
+                self.sim.tone_map,
+                self.sim.solver_mode,
+                self.ui.chamber_mode.is_light(),
+            ),
         );
         let clear_color = Palette::for_theme(self.ui.theme).clear_color_wgpu();
         let (extra_cmds, freed_textures) = rt.renderer.encode_frame(

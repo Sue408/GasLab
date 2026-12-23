@@ -1,4 +1,4 @@
-// Prepended at runtime with SOLID_SDF_WGSL (ShapeGpu, SolidUniform, shape_sdf).
+// Prepended at runtime with SOLID_SDF_WGSL and display_colormaps.wgsl.
 struct PanelUniform {
     rect_px: vec4<f32>,      // x, y, w, h in physical pixels
     grid_dims: vec2<u32>,    // vel_n, tracer_n
@@ -8,7 +8,9 @@ struct PanelUniform {
     brush_radius_uv: f32,
     refraction: f32,         // 0..1 2.5D pseudo-refraction strength
     accent_rgb: vec3<f32>,
-    flags: u32,              // bit0=LMB, bit1=RMB, bit2=is_main, bits3..4=tone_map, bit5=boundary_tool
+    // bit0=LMB, bit1=RMB, bit2=is_main, bits3..4=tone_map, bit5=bc_tool, bit6=hide_brush,
+    // bit7=compressible, bit8=chamber_light
+    flags: u32,
     bloom: f32,              // 0..1 HDR bloom intensity
     _pad0: u32,
     _pad1: u32,
@@ -66,70 +68,6 @@ fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
     return out;
 }
 
-fn rounded_box_sdf(p: vec2<f32>, half_size: vec2<f32>, radius: f32) -> f32 {
-    let q = abs(p) - (half_size - vec2<f32>(radius));
-    return length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - radius;
-}
-
-fn linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
-    let x = max(c, vec3<f32>(0.0));
-    let lo = x * 12.92;
-    let hi = 1.055 * pow(x, vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055);
-    return select(hi, lo, x <= vec3<f32>(0.0031308));
-}
-
-fn agx_default_contrast_approx(x: vec3<f32>) -> vec3<f32> {
-    let x2 = x * x;
-    let x4 = x2 * x2;
-    return 15.5 * x4 * x2 - 40.14 * x4 * x + 31.96 * x4 - 6.868 * x2 * x + 0.4298 * x2 + 0.1191 * x - 0.00232;
-}
-
-// Returns sRGB-encoded AgX display color directly (no extra gamma pass).
-fn tonemap_agx_srgb(col: vec3<f32>) -> vec3<f32> {
-    let agx_mat = mat3x3<f32>(
-        vec3<f32>(0.842479062253094, 0.0423282422610123, 0.0423756549057051),
-        vec3<f32>(0.0784335999999992, 0.878468636469772, 0.0784336),
-        vec3<f32>(0.0792237451477643, 0.0791661274605434, 0.879142973793104),
-    );
-    let agx_mat_inv = mat3x3<f32>(
-        vec3<f32>(1.19687900512017, -0.0528968517574562, -0.0529716355144438),
-        vec3<f32>(-0.0980208811401368, 1.15190312990417, -0.0980434501171241),
-        vec3<f32>(-0.0990297440797205, -0.0989611768448433, 1.15107367264116),
-    );
-    var v = agx_mat * max(col, vec3<f32>(1e-6));
-    v = (clamp(log2(v), vec3<f32>(-12.47393), vec3<f32>(4.026069)) + 12.47393) / 16.5;
-    return clamp(agx_mat_inv * agx_default_contrast_approx(v), vec3<f32>(0.0), vec3<f32>(1.0));
-}
-
-fn tonemap_filmic_linear(x: vec3<f32>) -> vec3<f32> {
-    let v = max(x, vec3<f32>(0.0));
-    return clamp((v * (2.51 * v + 0.03)) / (v * (2.43 * v + 0.59) + 0.14), vec3<f32>(0.0), vec3<f32>(1.0));
-}
-
-fn apply_tonemap_to_srgb(hdr: vec3<f32>, mode: u32) -> vec3<f32> {
-    switch mode {
-        case 0u: { return tonemap_agx_srgb(hdr); }
-        case 1u: { return linear_to_srgb(tonemap_filmic_linear(hdr)); }
-        default: { return linear_to_srgb(clamp(hdr, vec3<f32>(0.0), vec3<f32>(1.0))); }
-    }
-}
-
-fn oklab_to_linear_srgb(lab: vec3<f32>) -> vec3<f32> {
-    let l_ = lab.x + 0.3963377774 * lab.y + 0.2158037573 * lab.z;
-    let m_ = lab.x - 0.1055613458 * lab.y - 0.0638541728 * lab.z;
-    let s_ = lab.x - 0.0894841775 * lab.y - 1.2914855480 * lab.z;
-
-    let l = l_ * l_ * l_;
-    let m = m_ * m_ * m_;
-    let s = s_ * s_ * s_;
-
-    return vec3<f32>(
-         4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
-        -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
-        -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s,
-    );
-}
-
 fn sample_vel(uv: vec2<f32>) -> vec2<f32> {
     let n = panel.grid_dims.x;
     let fn_ = f32(n);
@@ -175,14 +113,6 @@ fn sample_cell_thermal(uv: vec2<f32>) -> vec4<f32> {
     return mix(mix(temp_field[b.idx00], temp_field[b.idx10], b.tx), mix(temp_field[b.idx01], temp_field[b.idx11], b.tx), b.ty);
 }
 
-fn eval_fire_hdr(burn: f32) -> vec3<f32> {
-    let f = clamp(burn * 0.50, 0.0, 1.5);
-    let low = mix(vec3<f32>(0.90, 0.14, 0.01), vec3<f32>(2.10, 0.78, 0.06), clamp(f * 2.4, 0.0, 1.0));
-    let mid = mix(low, vec3<f32>(3.00, 2.05, 0.42), smoothstep(0.32, 0.85, f));
-    let hot = mix(mid, vec3<f32>(3.70, 3.55, 4.10), smoothstep(0.82, 1.45, f));
-    return hot * smoothstep(0.02, 0.22, f);
-}
-
 fn sample_tracer(uv: vec2<f32>) -> vec4<f32> {
     let b = bilinear_cell(uv, panel.grid_dims.y);
     return mix(mix(tracer_field[b.idx00], tracer_field[b.idx10], b.tx), mix(tracer_field[b.idx01], tracer_field[b.idx11], b.tx), b.ty);
@@ -193,7 +123,16 @@ fn sample_solid(uv: vec2<f32>) -> f32 {
     return mix(mix(solid_fraction[b.idx00], solid_fraction[b.idx10], b.tx), mix(solid_fraction[b.idx01], solid_fraction[b.idx11], b.tx), b.ty);
 }
 
-fn overlay_solids(base_col: vec3<f32>, uv: vec2<f32>, px_uv: f32, is_main: bool) -> vec3<f32> {
+fn sample_density_grad(uv: vec2<f32>) -> vec2<f32> {
+    let eps = 1.0 / f32(panel.grid_dims.x);
+    let rl = sample_cell_thermal(vec2<f32>(max(uv.x - eps, 0.0), uv.y)).y;
+    let rr = sample_cell_thermal(vec2<f32>(min(uv.x + eps, 1.0), uv.y)).y;
+    let ru = sample_cell_thermal(vec2<f32>(uv.x, max(uv.y - eps, 0.0))).y;
+    let rd = sample_cell_thermal(vec2<f32>(uv.x, min(uv.y + eps, 1.0))).y;
+    return vec2<f32>(rr - rl, rd - ru) / (2.0 * eps);
+}
+
+fn overlay_solids(base_col: vec3<f32>, uv: vec2<f32>, px_uv: f32, is_main: bool, is_light: bool) -> vec3<f32> {
     var col = base_col;
     let s_val = clamp(sample_solid(uv), 0.0, 1.0);
     if s_val > 0.01 {
@@ -209,80 +148,77 @@ fn overlay_solids(base_col: vec3<f32>, uv: vec2<f32>, px_uv: f32, is_main: bool)
             }
         }
         let bevel = clamp(0.5 + (-uv.x - uv.y + 1.0) * 0.25, 0.35, 0.85);
-        let fill = vec3<f32>(0.10, 0.135, 0.185) * (0.85 + 0.35 * bevel);
-        let fill_alpha = smoothstep(0.02, 0.92, s_val) * 0.92;
+        let dark_fill = vec3<f32>(0.10, 0.135, 0.185) * (0.85 + 0.35 * bevel);
+        let light_fill = vec3<f32>(0.155, 0.165, 0.185) * (0.90 + 0.18 * bevel);
+        let fill = select(dark_fill, light_fill, is_light);
+        let fill_alpha = smoothstep(0.02, 0.92, s_val) * select(0.92, 0.96, is_light);
         col = mix(col, fill, fill_alpha);
 
-        // Crisp anti-aliased SDF edge highlight on active obstacles
         if count > 0u {
             let rim = 1.0 - smoothstep(px_uv * 0.7, px_uv * 2.0, abs(min_d));
             let rim_vis = smoothstep(0.05, 0.65, s_val);
-            col = mix(col, vec3<f32>(0.48, 0.62, 0.74), rim * rim_vis * 0.75);
+            let rim_col = select(vec3<f32>(0.48, 0.62, 0.74), vec3<f32>(0.04, 0.05, 0.07), is_light);
+            col = mix(col, rim_col, rim * rim_vis * select(0.75, 0.88, is_light));
         }
         if is_main && sel_d < 1e5 {
             let sel_rim = 1.0 - smoothstep(px_uv * 0.9, px_uv * 2.6, abs(sel_d));
-            col = mix(col, vec3<f32>(0.97, 0.98, 1.0), sel_rim * 0.92);
+            let sel_col = select(vec3<f32>(0.97, 0.98, 1.0), vec3<f32>(0.06, 0.56, 0.52), is_light);
+            col = mix(col, sel_col, sel_rim * 0.95);
         }
     }
 
-    // Live drag preview shape on main view
     if is_main && solid_cfg.preview.kind_flags.x != 0u {
         let d = shape_sdf(uv, solid_cfg.preview);
         let inside = 1.0 - smoothstep(-px_uv, px_uv, d);
         let outline = 1.0 - smoothstep(px_uv * 0.7, px_uv * 2.1, abs(d));
-        let preview_col = vec3<f32>(0.965, 0.741, 0.310);
+        let preview_col = select(vec3<f32>(0.965, 0.741, 0.310), vec3<f32>(0.76, 0.38, 0.04), is_light);
         col = mix(col, preview_col, inside * 0.16);
-        col = mix(col, preview_col, outline * 0.90);
+        col = mix(col, preview_col, outline * 0.92);
     }
     return col;
 }
 
-fn eval_chamber_bg_linear(uv: vec2<f32>) -> vec3<f32> {
-    var bg = mix(vec3<f32>(0.0028, 0.0052, 0.0095), vec3<f32>(0.0011, 0.0020, 0.0038), uv.y);
-    // Soft chamber ceiling beam for depth
-    let beam = exp(-dot(uv - vec2<f32>(0.32, 0.14), uv - vec2<f32>(0.32, 0.14)) * 3.2);
-    bg += vec3<f32>(0.004, 0.010, 0.013) * beam;
+struct RefractSample {
+    normal: vec3<f32>,
+    bg_uv: vec2<f32>,
+    smoke_uv: vec2<f32>,
+};
 
-    let grid = abs(fract(uv * 16.0 - 0.5) - 0.5) / 0.5;
-    let line = 1.0 - smoothstep(0.0, 0.045, min(grid.x, grid.y));
-    bg += vec3<f32>(0.022, 0.036, 0.050) * line;
-    return bg;
+fn compute_refraction(uv: vec2<f32>, refract_amt: f32) -> RefractSample {
+    if refract_amt <= 0.001 {
+        return RefractSample(vec3<f32>(0.0, 0.0, 1.0), uv, uv);
+    }
+    let eps_s = 1.5 / f32(panel.grid_dims.y);
+    let sx_r = sample_tracer(uv + vec2<f32>(eps_s, 0.0)).w;
+    let sx_l = sample_tracer(uv - vec2<f32>(eps_s, 0.0)).w;
+    let sy_d = sample_tracer(uv + vec2<f32>(0.0, eps_s)).w;
+    let sy_u = sample_tracer(uv - vec2<f32>(0.0, eps_s)).w;
+    let grad_s = vec2<f32>(sx_r - sx_l, sy_d - sy_u) * 3.0;
+
+    let eps_t = 1.5 / f32(panel.grid_dims.x);
+    let th_r = sample_cell_thermal(uv + vec2<f32>(eps_t, 0.0));
+    let th_l = sample_cell_thermal(uv - vec2<f32>(eps_t, 0.0));
+    let th_d = sample_cell_thermal(uv + vec2<f32>(0.0, eps_t));
+    let th_u = sample_cell_thermal(uv - vec2<f32>(0.0, eps_t));
+    let grad_t = vec2<f32>(
+        (th_r.x - th_l.x) + (th_r.y - th_l.y) * 0.35,
+        (th_d.x - th_u.x) + (th_d.y - th_u.y) * 0.35,
+    ) * 0.95;
+
+    let grad = (grad_s + grad_t) * (1.25 * refract_amt);
+    let normal = normalize(vec3<f32>(-grad.x, -grad.y, 1.0));
+    let bg_uv = clamp(uv + normal.xy * (0.038 * refract_amt), vec2<f32>(0.0), vec2<f32>(1.0));
+    let heat_shift = clamp(-grad_t * (0.014 * refract_amt), vec2<f32>(-0.022), vec2<f32>(0.022));
+    let smoke_uv = clamp(uv + heat_shift, vec2<f32>(0.0), vec2<f32>(1.0));
+    return RefractSample(normal, bg_uv, smoke_uv);
 }
 
 fn eval_tracer_hdr(uv: vec2<f32>, is_main: bool) -> vec3<f32> {
     let refract_amt = select(0.0, clamp(panel.refraction, 0.0, 1.0), is_main);
-
-    // Construct 2.5D pseudo-normal from smoke optical thickness + thermal heat-wave gradients.
-    var normal = vec3<f32>(0.0, 0.0, 1.0);
-    var bg_uv = uv;
-    var smoke_uv = uv;
-    if refract_amt > 0.001 {
-        let eps_s = 1.5 / f32(panel.grid_dims.y);
-        let sx_r = sample_tracer(uv + vec2<f32>(eps_s, 0.0)).w;
-        let sx_l = sample_tracer(uv - vec2<f32>(eps_s, 0.0)).w;
-        let sy_d = sample_tracer(uv + vec2<f32>(0.0, eps_s)).w;
-        let sy_u = sample_tracer(uv - vec2<f32>(0.0, eps_s)).w;
-        let grad_s = vec2<f32>(sx_r - sx_l, sy_d - sy_u) * 3.0;
-
-        let eps_t = 1.5 / f32(panel.grid_dims.x);
-        let th_r = sample_cell_thermal(uv + vec2<f32>(eps_t, 0.0));
-        let th_l = sample_cell_thermal(uv - vec2<f32>(eps_t, 0.0));
-        let th_d = sample_cell_thermal(uv + vec2<f32>(0.0, eps_t));
-        let th_u = sample_cell_thermal(uv - vec2<f32>(0.0, eps_t));
-        let grad_t = vec2<f32>((th_r.x - th_l.x) + (th_r.y - th_l.y) * 0.35, (th_d.x - th_u.x) + (th_d.y - th_u.y) * 0.35) * 0.95;
-
-        let grad = (grad_s + grad_t) * (1.25 * refract_amt);
-        normal = normalize(vec3<f32>(-grad.x, -grad.y, 1.0));
-        bg_uv = clamp(uv + normal.xy * (0.038 * refract_amt), vec2<f32>(0.0), vec2<f32>(1.0));
-
-        // Thermal shimmer also gently refracts existing smoke behind hot/cold plumes.
-        let heat_shift = clamp(-grad_t * (0.014 * refract_amt), vec2<f32>(-0.022), vec2<f32>(0.022));
-        smoke_uv = clamp(uv + heat_shift, vec2<f32>(0.0), vec2<f32>(1.0));
-    }
-
-    let tr = sample_tracer(smoke_uv);
+    let rf = compute_refraction(uv, refract_amt);
+    let tr = sample_tracer(rf.smoke_uv);
     let smoke = max(tr.w, 0.0);
-    let bg_lin = eval_chamber_bg_linear(bg_uv);
+    let bg_lin = eval_chamber_bg_dark_linear(rf.bg_uv);
     var hdr = bg_lin;
 
     if smoke > 1e-4 {
@@ -293,37 +229,27 @@ fn eval_tracer_hdr(uv: vec2<f32>, is_main: bool) -> vec3<f32> {
             clamp(tr.z * inv_s, -0.40, 0.40),
         );
         let base_lin = max(oklab_to_linear_srgb(lab), vec3<f32>(0.0));
-
-        // Stylized 2.5D lighting: wrap key light + subtle core depth + Fresnel rim sheen.
         let key_dir = normalize(vec3<f32>(-0.42, -0.62, 0.66));
-        let ndl = clamp(dot(normal, key_dir) * 0.5 + 0.5, 0.0, 1.0);
+        let ndl = clamp(dot(rf.normal, key_dir) * 0.5 + 0.5, 0.0, 1.0);
         let wrap_shade = mix(1.0, 0.68 + 0.54 * ndl, refract_amt);
         let core_ao = 1.0 - 0.16 * smoothstep(0.65, 1.5, smoke);
-
-        let fresnel = pow(1.0 - clamp(normal.z, 0.0, 1.0), 2.4) * refract_amt;
+        let fresnel = pow(1.0 - clamp(rf.normal.z, 0.0, 1.0), 2.4) * refract_amt;
         let half_v = normalize(key_dir + vec3<f32>(0.0, 0.0, 1.0));
-        let spec = pow(max(dot(normal, half_v), 0.0), 24.0) * 0.22 * refract_amt;
-
+        let spec = pow(max(dot(rf.normal, half_v), 0.0), 24.0) * 0.22 * refract_amt;
         let smoke_lit = base_lin * (wrap_shade * core_ao * 1.12)
             + (base_lin * 0.5 + vec3<f32>(0.5)) * (fresnel * 0.28 + spec);
-
-        // Beer-Lambert optical opacity
-        let opacity = 1.0 - exp(-2.4 * smoke);
-        hdr = mix(bg_lin, smoke_lit, opacity);
+        hdr = mix(bg_lin, smoke_lit, 1.0 - exp(-2.4 * smoke));
     }
 
-    // Subtle unburned fuel mist + emissive HDR blackbody flame front (incompressible)
-    // OR subtle optical Schlieren density-gradient overlay (compressible supersonic mode).
     let is_comp = (panel.flags & 128u) != 0u;
     if is_comp {
-        let sch = eval_schlieren_intensity(uv);
-        let sch_lin = vec3<f32>(0.55, 0.72, 0.92) * (sch * 0.42);
-        hdr = max(hdr, vec3<f32>(0.015, 0.022, 0.032)) + sch_lin;
+        let g = length(sample_density_grad(uv));
+        let sch = 1.0 - exp(-g * 0.075);
+        hdr = max(hdr, vec3<f32>(0.015, 0.022, 0.032)) + vec3<f32>(0.55, 0.72, 0.92) * (sch * 0.42);
     } else {
         let th = sample_cell_thermal(uv);
         if th.y > 0.005 {
-            let fuel_alpha = (1.0 - exp(-1.1 * th.y)) * 0.15;
-            hdr = mix(hdr, vec3<f32>(0.12, 0.42, 0.72), fuel_alpha);
+            hdr = mix(hdr, vec3<f32>(0.12, 0.42, 0.72), (1.0 - exp(-1.1 * th.y)) * 0.15);
         }
         if th.z > 0.02 {
             hdr += eval_fire_hdr(th.z) * exp(-0.55 * smoke);
@@ -332,7 +258,31 @@ fn eval_tracer_hdr(uv: vec2<f32>, is_main: bool) -> vec3<f32> {
     return hdr;
 }
 
-fn eval_tracer(uv: vec2<f32>, is_main: bool, tone_mode: u32) -> vec3<f32> {
+fn eval_tracer(uv: vec2<f32>, is_main: bool, tone_mode: u32, is_light: bool) -> vec3<f32> {
+    if is_light {
+        let refract_amt = select(0.0, clamp(panel.refraction, 0.0, 1.0), is_main);
+        let rf = compute_refraction(uv, refract_amt);
+        let tr = sample_tracer(rf.smoke_uv);
+        let smoke = max(tr.w, 0.0);
+        var base_lin = vec3<f32>(0.0);
+        if smoke > 1e-4 {
+            let inv_s = 1.0 / max(smoke, 1e-4);
+            let lab = vec3<f32>(
+                clamp(tr.x * inv_s, 0.0, 1.0),
+                clamp(tr.y * inv_s, -0.40, 0.40),
+                clamp(tr.z * inv_s, -0.40, 0.40),
+            );
+            base_lin = max(oklab_to_linear_srgb(lab), vec3<f32>(0.0));
+        }
+        let is_comp = (panel.flags & 128u) != 0u;
+        let dg = select(vec2<f32>(0.0), sample_density_grad(uv), is_comp);
+        let th = select(sample_cell_thermal(uv), vec4<f32>(0.0), is_comp);
+        let bg_srgb = eval_chamber_bg_paper_srgb(rf.bg_uv);
+        return eval_tracer_paper_srgb(
+            bg_srgb, base_lin, smoke, rf.normal, refract_amt, is_comp, dg.x, dg.y, th.y, th.z,
+        );
+    }
+
     var hdr = eval_tracer_hdr(uv, is_main);
     if is_main && panel.bloom > 0.001 {
         let bloom_rgb = textureSampleLevel(bloom_tex, bloom_sampler, uv, 0.0).rgb;
@@ -347,74 +297,12 @@ fn fs_tracer_hdr(in: VsOut) -> @location(0) vec4<f32> {
     return vec4<f32>(eval_tracer_hdr(uv, true), 1.0);
 }
 
-fn eval_schlieren_intensity(uv: vec2<f32>) -> f32 {
-    let eps = 1.0 / f32(panel.grid_dims.x);
-    let rl = sample_cell_thermal(vec2<f32>(max(uv.x - eps, 0.0), uv.y)).y;
-    let rr = sample_cell_thermal(vec2<f32>(min(uv.x + eps, 1.0), uv.y)).y;
-    let ru = sample_cell_thermal(vec2<f32>(uv.x, max(uv.y - eps, 0.0))).y;
-    let rd = sample_cell_thermal(vec2<f32>(uv.x, min(uv.y + eps, 1.0))).y;
-    let g = length(vec2<f32>(rr - rl, rd - ru)) / (2.0 * eps);
-    return 1.0 - exp(-g * 0.075);
-}
-
-fn eval_schlieren_view(uv: vec2<f32>) -> vec3<f32> {
-    let eps = 1.0 / f32(panel.grid_dims.x);
-    let rl = sample_cell_thermal(vec2<f32>(max(uv.x - eps, 0.0), uv.y)).y;
-    let rr = sample_cell_thermal(vec2<f32>(min(uv.x + eps, 1.0), uv.y)).y;
-    let ru = sample_cell_thermal(vec2<f32>(uv.x, max(uv.y - eps, 0.0))).y;
-    let rd = sample_cell_thermal(vec2<f32>(uv.x, min(uv.y + eps, 1.0))).y;
-    let gx = (rr - rl) / (2.0 * eps);
-    let gy = (rd - ru) / (2.0 * eps);
-    let knife = clamp(0.68 + 0.14 * tanh(gx * 0.09) - 0.58 * (1.0 - exp(-length(vec2<f32>(gx, gy)) * 0.085)), 0.03, 0.96);
-    return vec3<f32>(knife * 0.94, knife * 0.97, knife);
-}
-
-fn eval_mach(uv: vec2<f32>) -> vec3<f32> {
-    let m = sample_cell_thermal(uv).z;
-    let c0 = mix(vec3<f32>(0.03, 0.05, 0.11), vec3<f32>(0.10, 0.56, 0.84), clamp(m / 0.85, 0.0, 1.0));
-    let c1 = mix(c0, vec3<f32>(0.88, 0.96, 0.98), smoothstep(0.82, 1.02, m));
-    let c2 = mix(c1, vec3<f32>(0.97, 0.54, 0.16), smoothstep(1.02, 1.65, m));
-    return mix(c2, vec3<f32>(0.99, 0.92, 0.55), smoothstep(1.65, 2.6, m));
-}
-
-fn eval_velocity(uv: vec2<f32>) -> vec3<f32> {
-    if (panel.flags & 128u) != 0u {
-        return eval_mach(uv);
-    }
-    let v = sample_vel(uv);
-    let norm = max(stats.max_speed, 0.25);
-    let speed = clamp(length(v) / norm, 0.0, 1.0);
-    let low = mix(vec3<f32>(0.03, 0.04, 0.07), vec3<f32>(0.86, 0.17, 0.22), clamp(speed * 1.8, 0.0, 1.0));
-    return mix(low, vec3<f32>(0.98, 0.88, 0.30), smoothstep(0.48, 1.0, speed));
-}
-
-fn diverging_map(val: f32, norm: f32, mid: vec3<f32>, neg_c: vec3<f32>, pos_c: vec3<f32>) -> vec3<f32> {
-    let v = clamp(val / norm, -1.0, 1.0);
-    return select(mix(mid, pos_c, v), mix(mid, neg_c, -v), v < 0.0);
-}
-
-fn eval_pressure(uv: vec2<f32>) -> vec3<f32> {
-    return diverging_map(sample_cell_p(uv), max(stats.max_pressure, 0.05), vec3<f32>(0.04, 0.06, 0.09), vec3<f32>(0.24, 0.64, 0.96), vec3<f32>(0.96, 0.32, 0.42));
-}
-
-fn eval_vorticity(uv: vec2<f32>) -> vec3<f32> {
-    if (panel.flags & 128u) != 0u {
-        return eval_schlieren_view(uv);
-    }
-    return diverging_map(sample_cell_omega(uv), max(stats.max_vort, 1.0), vec3<f32>(0.04, 0.05, 0.08), vec3<f32>(0.64, 0.36, 0.94), vec3<f32>(0.96, 0.78, 0.28));
-}
-
-fn eval_temperature(uv: vec2<f32>) -> vec3<f32> {
-    return diverging_map(sample_cell_thermal(uv).x, max(max(abs(stats.min_temp), abs(stats.max_temp)), 0.5), vec3<f32>(0.04, 0.06, 0.09), vec3<f32>(0.34, 0.78, 0.98), vec3<f32>(0.98, 0.42, 0.48));
-}
-
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let local_px = in.pos.xy - panel.rect_px.xy;
     let size_px = max(panel.rect_px.zw, vec2<f32>(1.0));
     let half_size = size_px * 0.5;
-    let p_centered = local_px - half_size;
-    let sdf = rounded_box_sdf(p_centered, half_size, panel.corner_radius_px);
+    let sdf = rounded_box_sdf(local_px - half_size, half_size, panel.corner_radius_px);
     let alpha = 1.0 - smoothstep(-0.75, 0.75, sdf);
     if alpha <= 0.001 {
         discard;
@@ -422,19 +310,40 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 
     let is_main = (panel.flags & 4u) != 0u;
     let tone_mode = (panel.flags >> 3u) & 3u;
+    let is_comp = (panel.flags & 128u) != 0u;
+    let is_light = (panel.flags & 256u) != 0u;
 
     let uv = clamp(local_px / size_px, vec2<f32>(0.0), vec2<f32>(1.0));
     var color: vec3<f32>;
     switch panel.view_mode {
-        case 0u: { color = eval_tracer(uv, is_main, tone_mode); }
-        case 1u: { color = eval_velocity(uv); }
-        case 2u: { color = eval_pressure(uv); }
-        case 3u: { color = eval_vorticity(uv); }
-        default: { color = eval_temperature(uv); }
+        case 0u: { color = eval_tracer(uv, is_main, tone_mode, is_light); }
+        case 1u: {
+            if is_comp {
+                color = colormap_mach(sample_cell_thermal(uv).z, is_light);
+            } else {
+                let spd = clamp(length(sample_vel(uv)) / max(stats.max_speed, 0.25), 0.0, 1.0);
+                color = colormap_velocity(spd, is_light);
+            }
+        }
+        case 2u: {
+            color = colormap_pressure(sample_cell_p(uv), max(stats.max_pressure, 0.05), is_light);
+        }
+        case 3u: {
+            if is_comp {
+                let g = sample_density_grad(uv);
+                color = colormap_schlieren(g.x, g.y, is_light);
+            } else {
+                color = colormap_vorticity(sample_cell_omega(uv), max(stats.max_vort, 1.0), is_light);
+            }
+        }
+        default: {
+            let t_norm = max(max(abs(stats.min_temp), abs(stats.max_temp)), 0.5);
+            color = colormap_temperature(sample_cell_thermal(uv).x, t_norm, is_light);
+        }
     }
 
     let px_uv = 1.25 / max(size_px.x, 1.0);
-    color = overlay_solids(color, uv, px_uv, is_main);
+    color = overlay_solids(color, uv, px_uv, is_main, is_light);
 
     let bc_tool = (panel.flags & 32u) != 0u;
     let hide_brush = bc_tool || (panel.flags & 64u) != 0u;
@@ -443,43 +352,49 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         let r = max(panel.brush_radius_uv, 0.012);
         let ring = 1.0 - smoothstep(px_uv * 0.8, px_uv * 2.2, abs(dist - r));
         let pressed = (panel.flags & 3u) != 0u;
-        let ring_color = select(panel.accent_rgb, vec3<f32>(0.95, 0.98, 1.0), pressed);
-        color += ring_color * ring * select(0.55, 0.85, pressed);
+        if is_light {
+            let rc = select(vec3<f32>(0.06, 0.46, 0.43), vec3<f32>(0.08, 0.10, 0.14), pressed);
+            color = mix(color, rc, ring * select(0.75, 0.92, pressed));
+        } else {
+            let rc = select(panel.accent_rgb, vec3<f32>(0.95, 0.98, 1.0), pressed);
+            color += rc * ring * select(0.55, 0.85, pressed);
+        }
     }
 
     if is_main {
-        let v_dist = length((uv - vec2<f32>(0.5)) * vec2<f32>(1.2, 1.2));
-        color *= 1.0 - smoothstep(0.52, 1.08, v_dist) * 0.22;
-        color = overlay_boundary_edges(color, uv, bc_tool);
+        if !is_light {
+            let v_dist = length((uv - vec2<f32>(0.5)) * vec2<f32>(1.2, 1.2));
+            color *= 1.0 - smoothstep(0.52, 1.08, v_dist) * 0.22;
+        }
+        color = overlay_boundary_edges(color, uv, bc_tool, is_light);
     }
-
-    let border = 1.0 - smoothstep(0.0, 1.25, abs(sdf + 0.75));
-    color = mix(color, vec3<f32>(0.24, 0.30, 0.38), border * 0.38);
 
     return vec4<f32>(color, alpha);
 }
 
-fn edge_strip_col(col: vec3<f32>, edge: u32, dist: f32, t: f32, strip: f32, bc_tool: bool) -> vec3<f32> {
+fn edge_strip_col(col: vec3<f32>, edge: u32, dist: f32, t: f32, strip: f32, bc_tool: bool, is_light: bool) -> vec3<f32> {
     var out = col;
     let k = min(u32(floor(clamp(t, 0.0, 0.999999) * 64.0)), 63u);
     let val = bc.bins[k][edge];
-    let in_col = vec3<f32>(0.384, 0.918, 0.827);
-    let out_col = vec3<f32>(0.965, 0.741, 0.310);
+    let in_col = select(vec3<f32>(0.384, 0.918, 0.827), vec3<f32>(0.06, 0.50, 0.46), is_light);
+    let out_col = select(vec3<f32>(0.965, 0.741, 0.310), vec3<f32>(0.76, 0.38, 0.05), is_light);
     if val != 0.0 {
         let is_in = val > 0.0;
         let dash = select(step(0.42, fract(t * 22.0)), 1.0, is_in);
         let m = (1.0 - smoothstep(0.0, strip, dist)) * dash;
         let dim = select(1.0, select(0.45, 1.0, (bc.flags & 1u) != 0u), is_in);
-        out = mix(out, select(out_col, in_col, is_in), m * dim * select(0.68, 0.90, bc_tool));
+        out = mix(out, select(out_col, in_col, is_in), m * dim * select(0.72, 0.92, bc_tool));
     }
     if bc_tool {
         if (bc.selected_meta & 15u) == edge && t >= bc.overlay_ranges.z && t <= bc.overlay_ranges.w {
             let sel_m = 1.0 - smoothstep(strip * 0.85, strip * 1.35, dist);
-            out = mix(out, vec3<f32>(0.96, 0.98, 1.0), sel_m * 0.45);
+            let sel_c = select(vec3<f32>(0.96, 0.98, 1.0), vec3<f32>(0.08, 0.10, 0.14), is_light);
+            out = mix(out, sel_c, sel_m * 0.48);
         }
         if (bc.hover_meta & 15u) == edge && t >= bc.overlay_ranges.x && t <= bc.overlay_ranges.y {
             let h_kind = (bc.hover_meta >> 4u) & 3u;
-            let h_col = select(vec3<f32>(0.85, 0.90, 0.95), select(out_col, in_col, h_kind == 1u), h_kind != 0u);
+            let wall_c = select(vec3<f32>(0.85, 0.90, 0.95), vec3<f32>(0.25, 0.28, 0.34), is_light);
+            let h_col = select(wall_c, select(out_col, in_col, h_kind == 1u), h_kind != 0u);
             let h_m = 1.0 - smoothstep(0.0, strip * 1.45, dist);
             out = mix(out, h_col, h_m * 0.55);
         }
@@ -487,10 +402,10 @@ fn edge_strip_col(col: vec3<f32>, edge: u32, dist: f32, t: f32, strip: f32, bc_t
     return out;
 }
 
-fn overlay_boundary_edges(base: vec3<f32>, uv: vec2<f32>, bc_tool: bool) -> vec3<f32> {
+fn overlay_boundary_edges(base: vec3<f32>, uv: vec2<f32>, bc_tool: bool, is_light: bool) -> vec3<f32> {
     let s = select(0.012, 0.018, bc_tool);
-    var c = edge_strip_col(base, 0u, uv.x, uv.y, s, bc_tool);
-    c = edge_strip_col(c, 1u, 1.0 - uv.x, uv.y, s, bc_tool);
-    c = edge_strip_col(c, 2u, uv.y, uv.x, s, bc_tool);
-    return edge_strip_col(c, 3u, 1.0 - uv.y, uv.x, s, bc_tool);
+    var c = edge_strip_col(base, 0u, uv.x, uv.y, s, bc_tool, is_light);
+    c = edge_strip_col(c, 1u, 1.0 - uv.x, uv.y, s, bc_tool, is_light);
+    c = edge_strip_col(c, 2u, uv.y, uv.x, s, bc_tool, is_light);
+    return edge_strip_col(c, 3u, 1.0 - uv.y, uv.x, s, bc_tool, is_light);
 }

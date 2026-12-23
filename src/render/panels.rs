@@ -249,8 +249,9 @@ impl PanelRenderer {
         );
 
         let display_src = format!(
-            "{}\n{}",
+            "{}\n{}\n{}",
             crate::fluid::solid::SOLID_SDF_WGSL,
+            include_str!("shaders/display_colormaps.wgsl"),
             include_str!("shaders/display.wgsl")
         );
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {

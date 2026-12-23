@@ -136,6 +136,51 @@ fn headless_hdr_bloom_pipeline_executes_cleanly_on_gpu() {
             128,
         );
     }
+    // Also exercise Daylight Paper optical mode across all 5 view modes (including compressible Schlieren/Mach)
+    let mut light_panels = Vec::with_capacity(5);
+    for vm in 0..5u32 {
+        light_panels.push(PanelUniform {
+            rect_px: [0.0, 0.0, 128.0, 128.0],
+            grid_dims: [64, 64],
+            corner_radius_px: 4.0,
+            view_mode: vm,
+            pointer_uv: [0.5, 0.5],
+            brush_radius_uv: 0.05,
+            refraction: 0.45,
+            accent_rgb: [0.06, 0.46, 0.43],
+            flags: 4 | 128 | 256,
+            bloom: 0.0,
+            _pad: [0; 3],
+        });
+    }
+    panels.write_panels(&queue, &light_panels);
+    {
+        let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("test-daylight-pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &out_view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::WHITE),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        panels.render(
+            &mut pass,
+            &light_panels,
+            bloom.display_bind_group(false),
+            fluid.vel_swap_index(),
+            fluid.tracer_swap_index(),
+            128,
+            128,
+        );
+    }
     queue.submit(std::iter::once(enc.finish()));
     let _ = device.poll(wgpu::PollType::Wait {
         submission_index: None,

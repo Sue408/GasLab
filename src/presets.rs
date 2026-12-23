@@ -44,6 +44,10 @@ impl PresetId {
         )
     }
 
+    pub const fn prefers_dark_chamber(self) -> bool {
+        matches!(self, Self::BunsenBurner | Self::Afterburner)
+    }
+
     pub const fn title(self) -> &'static str {
         match self {
             Self::FreeChamber => "Free Chamber",
