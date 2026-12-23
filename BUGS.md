@@ -233,7 +233,7 @@
 - **现象**：4 处重复 adapter/device 创建代码，全部 `force_fallback_adapter: false` + HighPerformance + expect；无独显/CI/仅软件后端直接失败。
 - **修复方向**：合并到统一 testing helper，允许显式环境变量选择 fallback adapter；对 bit-exact 对称断言注明依赖。
 
-### [~] BENCH-01 Benchmark 未接 stats 回读，且未覆盖 Supersonic/边界/发射器
+### [x] BENCH-01 Benchmark 未接 stats 回读，且未覆盖 Supersonic/边界/发射器
 
 - **位置**：`src/bin/bench.rs:161-235, 389-429`；`docs/design.md:437-452`
 - **现象**：bench 从未调用 `schedule_stats_copy/begin_stats_map/poll_stats`，传给 UI 的 `cached_stats()` 始终为默认零值；只覆盖 Incompressible 5 组；未测 Supersonic、Boundary/Emitter/Fuel、窗口缩放、真实表面/vsync；文档表无原始日志/复现脚本。
@@ -253,7 +253,7 @@
 
 ## 文档与流程问题
 
-### [ ] DOC-01 `docs/design.md` 严重过期，与实现冲突
+### [~] DOC-01 `docs/design.md` 严重过期，与实现冲突
 
 - **位置**：`docs/design.md:3, 29, 50-72, 78, 83, 119-145, 160-170, 243, 320-364, 437-452`
 - **差异**：
@@ -266,7 +266,7 @@
   - benchmark 表是重构前数据，且 `3,100 倍` 统计口径需注明（mean 比约 3110，中位数比约 2332）。
 - **修复方向**：按 HEAD 重写设计文档状态与模块/字段/交互表，或明确标注旧内容已被后续里程碑覆盖。
 
-### [ ] DOC-02 `docs/ui-demo.html` 过期，却仍被文档指定为 UI 真源
+### [x] DOC-02 `docs/ui-demo.html` 过期，却仍被文档指定为 UI 真源
 
 - **位置**：`docs/design.md:11, 121`；`docs/ui-demo.html:946-983, 988-1024, 1039-1054, 1360, 1548`
 - **差异**：Demo 只有 4 工具、Circle 单行标签、无 Preset/Emitter/Boundary/Solver 模式/Fuel；整块主视图双击回 Tracer 与实现（仅徽标双击）不一致；缺少当前 6 工具/6 清除动作/5 形状/Presets/Supersonic 布局。
@@ -283,7 +283,7 @@
 - **证据**：`c544f2d` 同时包含双模式求解器解耦 + 5 种旋转 SDF + 可压缩 HLLC；`5803e6b` 包含 MG + Bloom + bench + 默认分辨率；`9e5f8bb` 含边界喷口 + 发射器；`3133cef` 含燃烧 + 三通道发射器 + HDR 火焰；`1201711` 含 4 个不相关修复；`c544f2d` message 126 字符单行无 body；仓库无 tag。
 - **修复方向**：后续按单一能力拆分提交并写 body（动机/决策/验证）；补里程碑 tag；M0–M4 之后的核心改写后加独立修复/验收提交。
 
-### [ ] PROC-02 `.gitignore` 仅排除 `/target`
+### [x] PROC-02 `.gitignore` 仅排除 `/target`
 
 - **位置**：`.gitignore:1`
 - **说明**：当前工作区干净，但日志/截图/临时脚本/bench 输出没有排除规则。

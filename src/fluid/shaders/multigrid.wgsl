@@ -226,7 +226,7 @@ fn mg_solve_coarsest(@builtin(local_invocation_id) lid: vec3<u32>) {
     let w = lvl.omega;
     let one_m_w = 1.0 - w;
 
-    for (var pair = 0u; pair < 256u; pair += 1u) {
+    for (var pair = 0u; pair < 128u; pair += 1u) {
         if diag < DIAG_EPS {
             sh_x1[idx] = 0.0;
         } else {
@@ -263,77 +263,58 @@ fn mg_solve_coarsest(@builtin(local_invocation_id) lid: vec3<u32>) {
     x_coarse_rw[idx] = sh_x0[idx];
 }
 
-// --- Group 0: Compute residual r = b - A*x ---
-@group(0) @binding(1) var<storage, read> x_res_in: array<f32>;
-@group(0) @binding(2) var<storage, read> rhs_res_in: array<f32>;
-@group(0) @binding(3) var<storage, read> faces_res_in: array<vec2<f32>>;
-@group(0) @binding(4) var<storage, read_write> res_out: array<f32>;
-@group(0) @binding(5) var<uniform> bc_res: BoundaryUniform;
+// --- Group 0: Fused residual + 2x2 restrict (writes coarse rhs and zeroes coarse guess) ---
+@group(0) @binding(1) var<storage, read> x_rr: array<f32>;
+@group(0) @binding(2) var<storage, read> rhs_rr: array<f32>;
+@group(0) @binding(3) var<storage, read> faces_rr: array<vec2<f32>>;
+@group(0) @binding(4) var<storage, read_write> rhs_coarse: array<f32>;
+@group(0) @binding(5) var<storage, read_write> x_coarse_zero: array<f32>;
+@group(0) @binding(6) var<uniform> bc_rr: BoundaryUniform;
 
-fn edge_open_frac_res(edge: u32, cell_idx: u32, n: u32) -> f32 {
+fn edge_open_frac_rr(edge: u32, cell_idx: u32, n: u32) -> f32 {
     if n >= 64u {
         let k = min((cell_idx * 64u) / n, 63u);
-        return select(0.0, 1.0, bc_res.bins[k][edge] < 0.0);
+        return select(0.0, 1.0, bc_rr.bins[k][edge] < 0.0);
     }
     let span = 64u / n;
     let k0 = cell_idx * span;
     var open = 0u;
     for (var d = 0u; d < span; d += 1u) {
-        if bc_res.bins[k0 + d][edge] < 0.0 {
+        if bc_rr.bins[k0 + d][edge] < 0.0 {
             open += 1u;
         }
     }
     return f32(open) / f32(span);
 }
 
-@compute @workgroup_size(8, 8)
-fn mg_compute_residual(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let n = lvl.n_fine;
-    let i = gid.x;
-    let j = gid.y;
-    if i >= n || j >= n {
-        return;
-    }
+fn residual_cell(i: u32, j: u32, n: u32) -> f32 {
     let idx = j * n + i;
-    let f_self = faces_res_in[idx];
+    let f_self = faces_rr[idx];
     let wr = f_self.x;
     let wd = f_self.y;
-    let wl = select(0.0, faces_res_in[idx - 1u].x, i > 0u);
-    let wu = select(0.0, faces_res_in[idx - n].y, j > 0u);
-    let interior_diag = (wl + wr) + (wu + wd);
+    let wl = select(0.0, faces_rr[idx - 1u].x, i > 0u);
+    let wu = select(0.0, faces_rr[idx - n].y, j > 0u);
     var extra = 0.0;
-    if (bc_res.flags & 1u) != 0u {
-        if i == 0u { extra += 2.0 * edge_open_frac_res(0u, j, n); }
-        if i + 1u == n { extra += 2.0 * edge_open_frac_res(1u, j, n); }
-        if j == 0u { extra += 2.0 * edge_open_frac_res(2u, i, n); }
-        if j + 1u == n { extra += 2.0 * edge_open_frac_res(3u, i, n); }
+    if (bc_rr.flags & 1u) != 0u {
+        if i == 0u { extra += 2.0 * edge_open_frac_rr(0u, j, n); }
+        if i + 1u == n { extra += 2.0 * edge_open_frac_rr(1u, j, n); }
+        if j == 0u { extra += 2.0 * edge_open_frac_rr(2u, i, n); }
+        if j + 1u == n { extra += 2.0 * edge_open_frac_rr(3u, i, n); }
     }
-    let diag = interior_diag + extra;
+    let diag = (wl + wr) + (wu + wd) + extra;
     if diag < DIAG_EPS {
-        res_out[idx] = 0.0;
-        return;
+        return 0.0;
     }
-
-    var xl = 0.0;
-    var xr = 0.0;
-    var xu = 0.0;
-    var xd = 0.0;
-    if wl > 0.0 { xl = wl * x_res_in[idx - 1u]; }
-    if wr > 0.0 { xr = wr * x_res_in[idx + 1u]; }
-    if wu > 0.0 { xu = wu * x_res_in[idx - n]; }
-    if wd > 0.0 { xd = wd * x_res_in[idx + n]; }
-    let sum_nb = (xl + xr) + (xu + xd);
-
-    res_out[idx] = rhs_res_in[idx] - (diag * x_res_in[idx] - sum_nb);
+    var sum_nb = 0.0;
+    if wl > 0.0 { sum_nb += wl * x_rr[idx - 1u]; }
+    if wr > 0.0 { sum_nb += wr * x_rr[idx + 1u]; }
+    if wu > 0.0 { sum_nb += wu * x_rr[idx - n]; }
+    if wd > 0.0 { sum_nb += wd * x_rr[idx + n]; }
+    return rhs_rr[idx] - (diag * x_rr[idx] - sum_nb);
 }
 
-// --- Group 0: Restrict residual (2x2 sum) and zero coarse guess x_coarse ---
-@group(0) @binding(1) var<storage, read> res_fine: array<f32>;
-@group(0) @binding(2) var<storage, read_write> rhs_coarse: array<f32>;
-@group(0) @binding(3) var<storage, read_write> x_coarse_zero: array<f32>;
-
 @compute @workgroup_size(8, 8)
-fn mg_restrict(@builtin(global_invocation_id) gid: vec3<u32>) {
+fn mg_residual_restrict(@builtin(global_invocation_id) gid: vec3<u32>) {
     let nc = lvl.n_coarse;
     let nf = lvl.n_fine;
     let ci = gid.x;
@@ -343,11 +324,10 @@ fn mg_restrict(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let fi = ci * 2u;
     let fj = cj * 2u;
-    let r00 = res_fine[fj * nf + fi];
-    let r10 = res_fine[fj * nf + fi + 1u];
-    let r01 = res_fine[(fj + 1u) * nf + fi];
-    let r11 = res_fine[(fj + 1u) * nf + fi + 1u];
-
+    let r00 = residual_cell(fi, fj, nf);
+    let r10 = residual_cell(fi + 1u, fj, nf);
+    let r01 = residual_cell(fi, fj + 1u, nf);
+    let r11 = residual_cell(fi + 1u, fj + 1u, nf);
     let c_idx = cj * nc + ci;
     rhs_coarse[c_idx] = (r00 + r10) + (r01 + r11);
     x_coarse_zero[c_idx] = 0.0;

@@ -7,8 +7,8 @@ use crate::fluid::pipelines::{
 use crate::gpu::buffers::create_zeroed_storage_buffer;
 
 pub const DEFAULT_MG_VCYCLES: u32 = 4;
-const PRE_SMOOTH_PAIRS: u32 = 2; // 2 ping-pong pairs = 4 symmetric Weighted-Jacobi sweeps
-const POST_SMOOTH_PAIRS: u32 = 2;
+const PRE_SMOOTH_PAIRS: u32 = 1; // one ping-pong pair = 2 symmetric Weighted-Jacobi sweeps
+const POST_SMOOTH_PAIRS: u32 = 2; // extra post-smoothing preserves M0 divergence accuracy at lower cost than 2/2
 const JACOBI_OMEGA: f32 = 0.8; // Optimal 2D Poisson smoother weight (4/5)
 const MIN_COARSE_N: u32 = 16;
 
@@ -42,9 +42,8 @@ struct MgLevel {
     smooth_fwd_bg: Option<wgpu::BindGroup>,
     smooth_bwd_bg: Option<wgpu::BindGroup>,
     coarsest_bg: Option<wgpu::BindGroup>,
-    residual_bg: Option<wgpu::BindGroup>,
+    res_restrict_bg: Option<wgpu::BindGroup>,
     coarsen_faces_bg: Option<wgpu::BindGroup>,
-    restrict_bg: Option<wgpu::BindGroup>,
     prolongate_bg: Option<wgpu::BindGroup>,
 }
 
@@ -53,8 +52,7 @@ pub struct MultigridSolver {
     coarsen_faces: wgpu::ComputePipeline,
     smooth_jacobi: wgpu::ComputePipeline,
     solve_coarsest: wgpu::ComputePipeline,
-    compute_residual: wgpu::ComputePipeline,
-    restrict: wgpu::ComputePipeline,
+    residual_restrict: wgpu::ComputePipeline,
     prolongate_add: wgpu::ComputePipeline,
     init_finest_bg: wgpu::BindGroup,
     levels: Vec<MgLevel>,
@@ -131,39 +129,27 @@ impl MultigridSolver {
             ],
         );
 
-        let res_bgl = make_bgl(
+        let rr_bgl = make_bgl(
             device,
-            "mg-res-bgl",
+            "mg-rr-bgl",
             &[
                 uniform_entry(0),
                 storage_entry(1, true),
                 storage_entry(2, true),
                 storage_entry(3, true),
                 storage_entry(4, false),
-                uniform_entry(5),
+                storage_entry(5, false),
+                uniform_entry(6),
             ],
         );
-        let res_pl = make_pl(device, "mg-res-pl", &[Some(&res_bgl)]);
-        let compute_residual = make_compute(
+        let rr_pl = make_pl(device, "mg-rr-pl", &[Some(&rr_bgl)]);
+        let residual_restrict = make_compute(
             device,
-            "mg-compute-residual",
-            &res_pl,
+            "mg-residual-restrict",
+            &rr_pl,
             &shader,
-            "mg_compute_residual",
+            "mg_residual_restrict",
         );
-
-        let restrict_bgl = make_bgl(
-            device,
-            "mg-restrict-bgl",
-            &[
-                uniform_entry(0),
-                storage_entry(1, true),
-                storage_entry(2, false),
-                storage_entry(3, false),
-            ],
-        );
-        let restrict_pl = make_pl(device, "mg-restrict-pl", &[Some(&restrict_bgl)]);
-        let restrict = make_compute(device, "mg-restrict", &restrict_pl, &shader, "mg_restrict");
 
         let prol_bgl = make_bgl(
             device,
@@ -221,10 +207,11 @@ impl MultigridSolver {
                 ))
             };
             let rhs_buf = create_zeroed_storage_buffer(device, "mg-rhs", cells * f32_bytes, empty);
+            // Idle scratch buffer used as the ping-pong destination during Weighted-Jacobi smoothing.
             let res_buf = if lvl_idx + 1 < num_levels {
                 Some(create_zeroed_storage_buffer(
                     device,
-                    "mg-res",
+                    "mg-scratch",
                     cells * f32_bytes,
                     empty,
                 ))
@@ -292,8 +279,10 @@ impl MultigridSolver {
                         _pad: 0,
                     },
                 );
-                let res_buf = res_bufs[lvl_idx].as_ref().expect("non-coarsest has res");
                 // Reuse idle res_buf as ping-pong scratch during Weighted-Jacobi smoothing.
+                let res_buf = res_bufs[lvl_idx]
+                    .as_ref()
+                    .expect("non-coarsest has smooth scratch");
                 let smooth_fwd_bg = make_bg(
                     device,
                     "mg-smooth-fwd-bg",
@@ -320,19 +309,7 @@ impl MultigridSolver {
                         buf_entry(5, bc_buf),
                     ],
                 );
-                let residual_bg = make_bg(
-                    device,
-                    "mg-res-bg",
-                    &res_bgl,
-                    &[
-                        buf_entry(0, &sp),
-                        buf_entry(1, x_cur),
-                        buf_entry(2, &rhs_bufs[lvl_idx]),
-                        buf_entry(3, &faces_bufs[lvl_idx]),
-                        buf_entry(4, res_buf),
-                        buf_entry(5, bc_buf),
-                    ],
-                );
+                let coarsest_x = level_x(lvl_idx + 1, &buffers.p, &x_bufs);
                 let coarsen_bg = make_bg(
                     device,
                     "mg-coarsen-bg",
@@ -343,15 +320,18 @@ impl MultigridSolver {
                         buf_entry(2, &faces_bufs[lvl_idx + 1]),
                     ],
                 );
-                let restrict_bg = make_bg(
+                let res_restrict_bg = make_bg(
                     device,
-                    "mg-restrict-bg",
-                    &restrict_bgl,
+                    "mg-rr-bg",
+                    &rr_bgl,
                     &[
                         buf_entry(0, &pp),
-                        buf_entry(1, res_buf),
-                        buf_entry(2, &rhs_bufs[lvl_idx + 1]),
-                        buf_entry(3, level_x(lvl_idx + 1, &buffers.p, &x_bufs)),
+                        buf_entry(1, x_cur),
+                        buf_entry(2, &rhs_bufs[lvl_idx]),
+                        buf_entry(3, &faces_bufs[lvl_idx]),
+                        buf_entry(4, &rhs_bufs[lvl_idx + 1]),
+                        buf_entry(5, coarsest_x),
+                        buf_entry(6, bc_buf),
                     ],
                 );
                 let prol_bg = make_bg(
@@ -361,7 +341,7 @@ impl MultigridSolver {
                     &[
                         buf_entry(0, &pp),
                         buf_entry(1, x_cur),
-                        buf_entry(2, level_x(lvl_idx + 1, &buffers.p, &x_bufs)),
+                        buf_entry(2, coarsest_x),
                         buf_entry(3, &faces_bufs[lvl_idx]),
                         buf_entry(4, &faces_bufs[lvl_idx + 1]),
                         buf_entry(5, bc_buf),
@@ -372,9 +352,8 @@ impl MultigridSolver {
                     smooth_fwd_bg: Some(smooth_fwd_bg),
                     smooth_bwd_bg: Some(smooth_bwd_bg),
                     coarsest_bg: None,
-                    residual_bg: Some(residual_bg),
+                    res_restrict_bg: Some(res_restrict_bg),
                     coarsen_faces_bg: Some(coarsen_bg),
-                    restrict_bg: Some(restrict_bg),
                     prolongate_bg: Some(prol_bg),
                 });
             } else {
@@ -395,9 +374,8 @@ impl MultigridSolver {
                     smooth_fwd_bg: None,
                     smooth_bwd_bg: None,
                     coarsest_bg: Some(coarsest_bg),
-                    residual_bg: None,
+                    res_restrict_bg: None,
                     coarsen_faces_bg: None,
-                    restrict_bg: None,
                     prolongate_bg: None,
                 });
             }
@@ -408,8 +386,7 @@ impl MultigridSolver {
             coarsen_faces,
             smooth_jacobi,
             solve_coarsest,
-            compute_residual,
-            restrict,
+            residual_restrict,
             prolongate_add,
             init_finest_bg,
             levels,
@@ -455,13 +432,9 @@ impl MultigridSolver {
                     pass.dispatch_workgroups(wg, wg, 1);
                 }
 
-                pass.set_pipeline(&self.compute_residual);
-                pass.set_bind_group(0, self.levels[l].residual_bg.as_ref().unwrap(), &[]);
-                pass.dispatch_workgroups(wg, wg, 1);
-
                 let wgc = self.levels[l + 1].n.div_ceil(8);
-                pass.set_pipeline(&self.restrict);
-                pass.set_bind_group(0, self.levels[l].restrict_bg.as_ref().unwrap(), &[]);
+                pass.set_pipeline(&self.residual_restrict);
+                pass.set_bind_group(0, self.levels[l].res_restrict_bg.as_ref().unwrap(), &[]);
                 pass.dispatch_workgroups(wgc, wgc, 1);
             }
 
