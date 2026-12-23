@@ -1,6 +1,6 @@
 use std::sync::{
     Arc,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicU8, Ordering},
 };
 
 use crate::fluid::fields::{FluidBuffers, SimStats};
@@ -8,10 +8,14 @@ use crate::fluid::pipelines::{
     buf_entry, make_bg, make_bgl, make_compute, make_pl, make_wgsl, storage_entry, uniform_entry,
 };
 
+const MAP_PENDING: u8 = 0;
+const MAP_OK: u8 = 1;
+const MAP_ERR: u8 = 2;
+
 enum ReadbackState {
     Idle,
     Copied,
-    Mapping(Arc<AtomicBool>),
+    Mapping(Arc<AtomicU8>),
 }
 
 pub struct StatsReadback {
@@ -50,36 +54,45 @@ impl StatsReadback {
 
     pub fn begin_map(&mut self) {
         if matches!(self.state, ReadbackState::Copied) {
-            let ready = Arc::new(AtomicBool::new(false));
-            let flag = ready.clone();
+            let status = Arc::new(AtomicU8::new(MAP_PENDING));
+            let flag = status.clone();
             self.staging
                 .slice(..)
                 .map_async(wgpu::MapMode::Read, move |res| {
-                    if res.is_ok() {
-                        flag.store(true, Ordering::Release);
-                    }
+                    flag.store(
+                        if res.is_ok() { MAP_OK } else { MAP_ERR },
+                        Ordering::Release,
+                    );
                 });
-            self.state = ReadbackState::Mapping(ready);
+            self.state = ReadbackState::Mapping(status);
         }
     }
 
     pub fn poll(&mut self, device: &wgpu::Device) {
         let _ = device.poll(wgpu::PollType::Poll);
-        let done = match &self.state {
-            ReadbackState::Mapping(flag) => flag.load(Ordering::Acquire),
-            _ => false,
+        let status = match &self.state {
+            ReadbackState::Mapping(status) => status.load(Ordering::Acquire),
+            _ => MAP_PENDING,
         };
-        if done {
-            {
-                let view = self
-                    .staging
-                    .slice(..)
-                    .get_mapped_range()
-                    .expect("failed to map stats staging range");
-                self.cached = *bytemuck::from_bytes::<SimStats>(&view);
+        match status {
+            MAP_OK => {
+                {
+                    let view = self
+                        .staging
+                        .slice(..)
+                        .get_mapped_range()
+                        .expect("failed to map stats staging range");
+                    self.cached = *bytemuck::from_bytes::<SimStats>(&view);
+                }
+                self.staging.unmap();
+                self.state = ReadbackState::Idle;
             }
-            self.staging.unmap();
-            self.state = ReadbackState::Idle;
+            MAP_ERR => {
+                self.state = ReadbackState::Idle;
+                panic!("SimStats staging map_async failed");
+            }
+            MAP_PENDING => {}
+            _ => unreachable!(),
         }
     }
 }

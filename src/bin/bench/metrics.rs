@@ -1,0 +1,286 @@
+use gaslab::config::SolverMode;
+use gaslab::fluid::GpuFluid;
+use gaslab::fluid::fields::{SimStats, TEMP_MAX};
+
+const FULL_SOLID: f32 = 0.98;
+const RHO_MIN: f32 = 0.03;
+const RHO_MAX: f32 = 12.0;
+const P_MIN: f32 = 0.015;
+const P_MAX: f32 = 25.0;
+const GAMMA: f32 = 1.4;
+const GM1: f32 = 0.4;
+
+#[derive(Debug, Clone, Default)]
+pub struct CompMetrics {
+    pub euler_substeps: u32,
+    pub dt_sub: f32,
+    pub max_wave_speed: f32,
+    pub max_cfl: f32,
+    pub mass: f64,
+    pub total_energy: f64,
+    pub rho_raw_min: f32,
+    pub rho_raw_max: f32,
+    pub p_raw_min: f32,
+    pub p_raw_max: f32,
+    pub rho_saturated_cells: usize,
+    pub p_saturated_cells: usize,
+    pub vel_saturated_cells: usize,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct SnapshotMetrics {
+    pub stats: SimStats,
+    pub solid_cells: usize,
+    pub fluid_cells: usize,
+    pub max_cell_speed: f32,
+    pub kinetic_energy: f64,
+    pub tracer_mass: f64,
+    pub div_max: f32,
+    pub div_rms: f64,
+    pub temp_saturated_cells: usize,
+    pub fuel_saturated_cells: usize,
+    pub smoke_saturated_cells: usize,
+    pub speed_saturated_faces: usize,
+    pub comp: Option<CompMetrics>,
+}
+
+fn readback_vec<T: bytemuck::Pod>(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    buffer: &wgpu::Buffer,
+    count: usize,
+) -> Vec<T> {
+    let byte_len = (count * std::mem::size_of::<T>()) as u64;
+    let staging = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("bench-readback-staging"),
+        size: byte_len,
+        usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        label: Some("bench-readback-encoder"),
+    });
+    enc.copy_buffer_to_buffer(buffer, 0, &staging, 0, byte_len);
+    queue.submit(std::iter::once(enc.finish()));
+    let slice = staging.slice(..);
+    let (tx, rx) = std::sync::mpsc::channel();
+    slice.map_async(wgpu::MapMode::Read, move |res| {
+        tx.send(res).expect("bench readback channel send failed");
+    });
+    let _ = device.poll(wgpu::PollType::Wait {
+        submission_index: None,
+        timeout: None,
+    });
+    rx.recv()
+        .expect("bench readback channel closed")
+        .expect("bench readback map failed");
+    let data = slice
+        .get_mapped_range()
+        .expect("bench readback mapped range");
+    let out = bytemuck::cast_slice::<u8, T>(&data).to_vec();
+    drop(data);
+    staging.unmap();
+    out
+}
+
+pub fn read_uv(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    fluid: &GpuFluid,
+) -> (Vec<f32>, Vec<f32>) {
+    let dims = fluid.dims();
+    let u = readback_vec::<f32>(device, queue, fluid.buffers.u.read(), dims.u_faces());
+    let v = readback_vec::<f32>(device, queue, fluid.buffers.v.read(), dims.v_faces());
+    (u, v)
+}
+
+fn comp_prim(u: [f32; 4]) -> [f32; 4] {
+    let rho = u[0].clamp(RHO_MIN, RHO_MAX);
+    let inv_r = 1.0 / rho;
+    let vx = (u[1] * inv_r).clamp(-8.0, 8.0);
+    let vy = (u[2] * inv_r).clamp(-8.0, 8.0);
+    let p = (GM1 * (u[3] - 0.5 * rho * (vx * vx + vy * vy))).clamp(P_MIN, P_MAX);
+    [rho, vx, vy, p]
+}
+
+pub fn snapshot(device: &wgpu::Device, queue: &wgpu::Queue, fluid: &GpuFluid) -> SnapshotMetrics {
+    let dims = fluid.dims();
+    let n = dims.vel_n as usize;
+    let dx = dims.dx();
+    let stats = fluid.cached_stats();
+    let solid = readback_vec::<f32>(
+        device,
+        queue,
+        &fluid.buffers.solid_fraction,
+        dims.vel_cells(),
+    );
+    let solid_cells = solid.iter().filter(|&&s| s >= FULL_SOLID).count();
+
+    let mut out = SnapshotMetrics {
+        stats,
+        solid_cells,
+        fluid_cells: dims.vel_cells().saturating_sub(solid_cells),
+        ..Default::default()
+    };
+
+    match fluid.solver_mode {
+        SolverMode::Incompressible => {
+            let u = readback_vec::<f32>(device, queue, fluid.buffers.u.read(), dims.u_faces());
+            let v = readback_vec::<f32>(device, queue, fluid.buffers.v.read(), dims.v_faces());
+            let temp = readback_vec::<[f32; 4]>(
+                device,
+                queue,
+                fluid.buffers.temperature.read(),
+                dims.vel_cells(),
+            );
+            let tracer = readback_vec::<[f32; 4]>(
+                device,
+                queue,
+                fluid.buffers.tracer.read(),
+                dims.tracer_cells(),
+            );
+
+            out.speed_saturated_faces = u
+                .iter()
+                .chain(v.iter())
+                .filter(|&&x| x.abs() >= 11.999)
+                .count();
+
+            let mut div_max = 0.0_f32;
+            let mut div_sum_sq = 0.0_f64;
+            let mut max_speed = 0.0_f32;
+            let mut kinetic = 0.0_f64;
+            let mut fluid_cells = 0usize;
+
+            for j in 0..n {
+                for i in 0..n {
+                    let idx = j * n + i;
+                    if solid[idx] >= FULL_SOLID {
+                        continue;
+                    }
+                    fluid_cells += 1;
+                    let uc = 0.5 * (u[j * (n + 1) + i] + u[j * (n + 1) + i + 1]);
+                    let vc = 0.5 * (v[j * n + i] + v[(j + 1) * n + i]);
+                    let speed = (uc * uc + vc * vc).sqrt();
+                    max_speed = max_speed.max(speed);
+                    kinetic += 0.5 * f64::from(uc * uc + vc * vc) * f64::from(dx) * f64::from(dx);
+                    let d = ((u[j * (n + 1) + i + 1] - u[j * (n + 1) + i])
+                        + (v[(j + 1) * n + i] - v[j * n + i]))
+                        / dx;
+                    // Raw post-step velocity divergence. For combustion cases this includes the
+                    // intended Low-Mach expansion source 2.6*burn_rate; compare only non-burning cases directly.
+                    div_max = div_max.max(d.abs());
+                    div_sum_sq += f64::from(d) * f64::from(d);
+                    let tp = temp[idx];
+                    if tp[0].abs() >= TEMP_MAX - 1e-4 {
+                        out.temp_saturated_cells += 1;
+                    }
+                    if tp[1] >= 1.5 - 1e-4 {
+                        out.fuel_saturated_cells += 1;
+                    }
+                }
+            }
+            if fluid_cells > 0 {
+                out.fluid_cells = fluid_cells;
+            }
+            out.max_cell_speed = max_speed;
+            out.kinetic_energy = kinetic;
+            out.div_max = div_max;
+            out.div_rms = (div_sum_sq / fluid_cells.max(1) as f64).sqrt();
+
+            let t_dx = 1.0 / dims.tracer_n as f64;
+            let cell_area = t_dx * t_dx;
+            let mut tracer_mass = 0.0_f64;
+            for p in &tracer {
+                let smoke = p[3];
+                if smoke.is_finite() {
+                    tracer_mass += f64::from(smoke) * cell_area;
+                    if smoke >= 1.5 - 1e-4 {
+                        out.smoke_saturated_cells += 1;
+                    }
+                }
+            }
+            out.tracer_mass = tracer_mass;
+        }
+        SolverMode::Compressible => {
+            let conserved = readback_vec::<[f32; 4]>(
+                device,
+                queue,
+                fluid
+                    .compressible_conserved()
+                    .expect("compressible solver must expose conserved buffer"),
+                dims.vel_cells(),
+            );
+            let (substeps, dt_sub) = fluid
+                .compressible_schedule()
+                .expect("compressible schedule must be available");
+            let mut cm = CompMetrics {
+                euler_substeps: substeps,
+                dt_sub,
+                rho_raw_min: f32::INFINITY,
+                rho_raw_max: f32::NEG_INFINITY,
+                p_raw_min: f32::INFINITY,
+                p_raw_max: f32::NEG_INFINITY,
+                ..Default::default()
+            };
+            let mut max_wave = 0.0_f32;
+            let mut mass = 0.0_f64;
+            let mut energy = 0.0_f64;
+            for (idx, u) in conserved.iter().enumerate() {
+                if solid.get(idx).copied().unwrap_or(0.0) >= FULL_SOLID {
+                    continue;
+                }
+                let raw_rho = u[0];
+                let inv_r = if raw_rho.abs() > 1e-12 {
+                    1.0 / raw_rho
+                } else {
+                    0.0
+                };
+                let raw_vx = u[1] * inv_r;
+                let raw_vy = u[2] * inv_r;
+                let raw_p = GM1 * (u[3] - 0.5 * raw_rho * (raw_vx * raw_vx + raw_vy * raw_vy));
+                if raw_rho.is_finite() {
+                    cm.rho_raw_min = cm.rho_raw_min.min(raw_rho);
+                    cm.rho_raw_max = cm.rho_raw_max.max(raw_rho);
+                }
+                if raw_p.is_finite() {
+                    cm.p_raw_min = cm.p_raw_min.min(raw_p);
+                    cm.p_raw_max = cm.p_raw_max.max(raw_p);
+                }
+                if raw_rho <= RHO_MIN + 1e-4 || raw_rho >= RHO_MAX - 1e-4 {
+                    cm.rho_saturated_cells += 1;
+                }
+                if raw_p <= P_MIN + 1e-4 || raw_p >= P_MAX - 1e-4 {
+                    cm.p_saturated_cells += 1;
+                }
+                if raw_vx.abs() >= 8.0 - 1e-3 || raw_vy.abs() >= 8.0 - 1e-3 {
+                    cm.vel_saturated_cells += 1;
+                }
+                if raw_rho.is_finite() {
+                    mass += f64::from(raw_rho) * f64::from(dx) * f64::from(dx);
+                }
+                if u[3].is_finite() {
+                    energy += f64::from(u[3]) * f64::from(dx) * f64::from(dx);
+                }
+                let w = comp_prim(*u);
+                let c = (GAMMA * w[3] / w[0]).max(0.0).sqrt();
+                max_wave = max_wave.max(w[1].abs().max(w[2].abs()) + c);
+            }
+            cm.max_wave_speed = max_wave;
+            cm.max_cfl = max_wave * dt_sub / dx;
+            cm.mass = mass;
+            cm.total_energy = energy;
+            if !cm.rho_raw_min.is_finite() {
+                cm.rho_raw_min = f32::NAN;
+                cm.rho_raw_max = f32::NAN;
+            }
+            if !cm.p_raw_min.is_finite() {
+                cm.p_raw_min = f32::NAN;
+                cm.p_raw_max = f32::NAN;
+            }
+            out.max_cell_speed = max_wave;
+            out.comp = Some(cm);
+        }
+    }
+    out
+}

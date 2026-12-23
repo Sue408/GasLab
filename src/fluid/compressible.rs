@@ -62,6 +62,7 @@ pub struct CompressibleSolver {
     initialized: bool,
     substeps: u32,
     vel_n: u32,
+    dt_sub: f32,
     rk2_pipe: wgpu::ComputePipeline,
     reset_pipe: wgpu::ComputePipeline,
     sources_pipe: wgpu::ComputePipeline,
@@ -291,6 +292,7 @@ impl CompressibleSolver {
             initialized: false,
             substeps,
             vel_n,
+            dt_sub,
             rk2_pipe,
             reset_pipe,
             sources_pipe,
@@ -303,6 +305,10 @@ impl CompressibleSolver {
             emitters_bgs,
             sync_bgs,
         }
+    }
+
+    pub fn schedule(&self) -> (u32, f32) {
+        (self.substeps, self.dt_sub)
     }
 
     pub fn encode_reset_ambient(&mut self, encoder: &mut wgpu::CommandEncoder) {

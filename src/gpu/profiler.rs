@@ -1,6 +1,9 @@
+use crate::config::SolverMode;
+
 pub const STEP_PASS_SLOTS: u32 = 13;
 pub const STEP_QUERIES: u32 = STEP_PASS_SLOTS * 2;
-pub const RENDER_PASS_SLOTS: u32 = 12; // 1 hdr + 5 down + 4 up + 1 panels + 1 egui
+// 0 = HDR, 1..=9 = Bloom down/up, 10 = main panel, 11 = egui, 12 = diagnostic panels
+pub const RENDER_PASS_SLOTS: u32 = 13;
 pub const RENDER_QUERIES: u32 = RENDER_PASS_SLOTS * 2;
 
 #[derive(Clone, Copy)]
@@ -45,9 +48,16 @@ pub struct FrameTimingsMs {
     pub advect_scalars: f64,
     pub cleanup_stats: f64,
     pub sim_total: f64,
+    pub euler_rk2: f64,
+    pub euler_sync: f64,
     pub render_panels_bloom: f64,
     pub ui_composite: f64,
     pub frame_total: f64,
+    pub render_hdr: f64,
+    pub render_bloom: f64,
+    pub render_main_panel: f64,
+    pub render_diag_panels: f64,
+    pub render_ui: f64,
 }
 
 pub struct GpuProfiler {
@@ -112,13 +122,16 @@ impl GpuProfiler {
         encoder.copy_buffer_to_buffer(&self.resolve_buf, 0, &self.staging_buf, 0, byte_size);
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn read_frame_sync(
         &self,
         device: &wgpu::Device,
         substeps: u32,
+        solver_mode: SolverMode,
         has_source: bool,
         has_buoyancy: bool,
         bloom_active: bool,
+        paused_reduce: bool,
     ) -> FrameTimingsMs {
         let slice = self.staging_buf.slice(..);
         let (tx, rx) = std::sync::mpsc::channel();
@@ -141,42 +154,75 @@ impl GpuProfiler {
         };
 
         let mut out = FrameTimingsMs::default();
+        if paused_reduce {
+            out.cleanup_stats = to_ms(0, 11);
+            out.sim_total = out.cleanup_stats;
+        }
         for s in 0..substeps {
             let b = s * STEP_QUERIES;
-            let advance_solid = to_ms(b, 0);
-            let sources = if has_source { to_ms(b, 1) } else { 0.0 };
-            let advect_vel = to_ms(b, 2);
-            let buoyancy = if has_buoyancy { to_ms(b, 3) } else { 0.0 };
-            let solid_drag = to_ms(b, 4);
-            let pre_project = to_ms(b, 5);
-            let pressure_solve = to_ms(b, 6);
-            let post_project = to_ms(b, 7);
-            let advect_temp = to_ms(b, 8);
-            let dye_bfecc = to_ms(b, 9);
-            let cleanup_solid = to_ms(b, 10);
-            let reduce_stats = to_ms(b, 11);
-            let subtract_mean = to_ms(b, 12);
+            match solver_mode {
+                SolverMode::Incompressible => {
+                    let advance_solid = to_ms(b, 0);
+                    let sources = if has_source { to_ms(b, 1) } else { 0.0 };
+                    let advect_vel = to_ms(b, 2);
+                    let buoyancy = if has_buoyancy { to_ms(b, 3) } else { 0.0 };
+                    let solid_drag = to_ms(b, 4);
+                    let pre_project = to_ms(b, 5);
+                    let pressure_solve = to_ms(b, 6);
+                    let post_project = to_ms(b, 7);
+                    let advect_temp = to_ms(b, 8);
+                    let dye_bfecc = to_ms(b, 9);
+                    let cleanup_solid = to_ms(b, 10);
+                    let reduce_stats = to_ms(b, 11);
+                    let subtract_mean = to_ms(b, 12);
 
-            out.advect_vel += advect_vel;
-            out.forces_solid += advance_solid + sources + buoyancy + solid_drag + pre_project;
-            out.pressure += pressure_solve + post_project + subtract_mean;
-            out.advect_scalars += advect_temp + dye_bfecc;
-            out.cleanup_stats += cleanup_solid + reduce_stats;
+                    out.advect_vel += advect_vel;
+                    out.forces_solid +=
+                        advance_solid + sources + buoyancy + solid_drag + pre_project;
+                    out.pressure += pressure_solve + post_project + subtract_mean;
+                    out.advect_scalars += advect_temp + dye_bfecc;
+                    out.cleanup_stats += cleanup_solid + reduce_stats;
+                }
+                SolverMode::Compressible => {
+                    // Slots 2,3,4,5,8,12 are not written by the compressible path;
+                    // they are deliberately skipped instead of subtracting stale timestamps.
+                    let advance_solid = to_ms(b, 0);
+                    let sources = if has_source { to_ms(b, 1) } else { 0.0 };
+                    let euler_rk2 = to_ms(b, 6);
+                    let euler_sync = to_ms(b, 7);
+                    let dye_bfecc = to_ms(b, 9);
+                    let cleanup_solid = to_ms(b, 10);
+                    let reduce_stats = to_ms(b, 11);
+
+                    out.forces_solid += advance_solid + sources;
+                    out.euler_rk2 += euler_rk2;
+                    out.euler_sync += euler_sync;
+                    out.advect_scalars += dye_bfecc;
+                    out.cleanup_stats += cleanup_solid + reduce_stats;
+                }
+            }
         }
         out.sim_total = out.advect_vel
             + out.forces_solid
             + out.pressure
             + out.advect_scalars
-            + out.cleanup_stats;
+            + out.cleanup_stats
+            + out.euler_rk2
+            + out.euler_sync;
 
         let rb = self.max_substeps * STEP_QUERIES;
         if bloom_active {
-            for slot in 0..10 {
-                out.render_panels_bloom += to_ms(rb, slot);
+            out.render_hdr = to_ms(rb, 0);
+            for slot in 1..=9 {
+                out.render_bloom += to_ms(rb, slot);
             }
         }
-        out.render_panels_bloom += to_ms(rb, 10);
+        out.render_main_panel = to_ms(rb, 10);
         out.ui_composite = to_ms(rb, 11);
+        out.render_ui = out.ui_composite;
+        out.render_diag_panels = to_ms(rb, 12);
+        out.render_panels_bloom =
+            out.render_hdr + out.render_bloom + out.render_main_panel + out.render_diag_panels;
         out.frame_total = out.sim_total + out.render_panels_bloom + out.ui_composite;
 
         drop(data);

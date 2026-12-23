@@ -156,7 +156,67 @@ impl Renderer {
             self.egui
                 .update_buffers(device, queue, encoder, &paint_jobs, &screen_desc);
 
-        {
+        if ts.is_some() {
+            {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("main-panel-render-pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: target_view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(clear_color),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: ts.map(|w| w.render_writes(10)),
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                let main_end = usize::from(!panel_uniforms.is_empty());
+                self.panels.render_range(
+                    &mut pass,
+                    panel_uniforms,
+                    0,
+                    main_end,
+                    bloom_bg,
+                    vel_swap,
+                    tracer_swap,
+                    surface_w,
+                    surface_h,
+                );
+            }
+            {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("diag-panels-render-pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: target_view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: ts.map(|w| w.render_writes(12)),
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                self.panels.render_range(
+                    &mut pass,
+                    panel_uniforms,
+                    1,
+                    panel_uniforms.len(),
+                    bloom_bg,
+                    vel_swap,
+                    tracer_swap,
+                    surface_w,
+                    surface_h,
+                );
+            }
+        } else {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("panels-render-pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -169,11 +229,10 @@ impl Renderer {
                     },
                 })],
                 depth_stencil_attachment: None,
-                timestamp_writes: ts.map(|w| w.render_writes(10)),
+                timestamp_writes: None,
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-
             self.panels.render(
                 &mut pass,
                 panel_uniforms,

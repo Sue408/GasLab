@@ -122,6 +122,10 @@ impl IncompressibleSolver {
         self.multigrid.vcycles
     }
 
+    pub fn set_mg_vcycles(&mut self, cycles: u32) {
+        self.multigrid.vcycles = cycles;
+    }
+
     pub fn clear_channel(
         &self,
         encoder: &mut wgpu::CommandEncoder,

@@ -386,10 +386,37 @@ impl PanelRenderer {
         surface_w: u32,
         surface_h: u32,
     ) {
+        self.render_range(
+            pass,
+            panels,
+            0,
+            panels.len(),
+            bloom_bg,
+            vel_swap,
+            tracer_swap,
+            surface_w,
+            surface_h,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_range<'a>(
+        &'a self,
+        pass: &mut wgpu::RenderPass<'a>,
+        panels: &[PanelUniform],
+        start: usize,
+        end: usize,
+        bloom_bg: &'a wgpu::BindGroup,
+        vel_swap: usize,
+        tracer_swap: usize,
+        surface_w: u32,
+        surface_h: u32,
+    ) {
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(1, &self.field_bgs[vel_swap][tracer_swap], &[]);
         pass.set_bind_group(2, bloom_bg, &[]);
-        for (i, panel) in panels.iter().enumerate() {
+        let end = end.min(panels.len());
+        for (i, panel) in panels.iter().enumerate().take(end).skip(start) {
             let x = (panel.rect_px[0].floor().max(0.0) as u32).min(surface_w);
             let y = (panel.rect_px[1].floor().max(0.0) as u32).min(surface_h);
             let max_w = surface_w.saturating_sub(x);
@@ -412,6 +439,7 @@ impl PanelRenderer {
 mod tests {
     use super::*;
     use crate::fluid::fields::GridDims;
+    use crate::test_support::create_headless_device;
 
     #[test]
     fn panel_uniform_matches_wgsl_layout() {
@@ -421,25 +449,7 @@ mod tests {
 
     #[test]
     fn headless_panel_pipeline_builds_on_gpu() {
-        let instance =
-            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            compatible_surface: None,
-            force_fallback_adapter: false,
-            ..Default::default()
-        }))
-        .expect("headless GPU adapter must be available");
-
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            label: Some("gaslab-test-device"),
-            required_features: wgpu::Features::empty(),
-            required_limits: wgpu::Limits::default(),
-            experimental_features: wgpu::ExperimentalFeatures::disabled(),
-            memory_hints: wgpu::MemoryHints::Performance,
-            trace: wgpu::Trace::Off,
-        }))
-        .expect("headless GPU device creation failed");
+        let (device, queue) = create_headless_device();
 
         let buffers = FluidBuffers::new(&device, GridDims::new(64, 64));
         let solid_buf = device.create_buffer(&wgpu::BufferDescriptor {

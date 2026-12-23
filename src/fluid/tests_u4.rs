@@ -3,27 +3,7 @@ use crate::fluid::GpuFluid;
 use crate::fluid::boundary::BoundaryConfig;
 use crate::fluid::emitter::EmitterGpu;
 use crate::fluid::fields::{GridDims, SourceUniform};
-
-fn headless_gpu() -> (wgpu::Device, wgpu::Queue) {
-    let instance =
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
-    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-        power_preference: wgpu::PowerPreference::HighPerformance,
-        compatible_surface: None,
-        force_fallback_adapter: false,
-        ..Default::default()
-    }))
-    .expect("headless GPU adapter must be available");
-    pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-        label: Some("gaslab-u4-test"),
-        required_features: wgpu::Features::empty(),
-        required_limits: wgpu::Limits::default(),
-        experimental_features: wgpu::ExperimentalFeatures::disabled(),
-        memory_hints: wgpu::MemoryHints::Performance,
-        trace: wgpu::Trace::Off,
-    }))
-    .expect("headless GPU device creation failed")
-}
+use crate::test_support::{create_headless_device, readback_vec};
 
 fn readback_f32(
     device: &wgpu::Device,
@@ -31,32 +11,12 @@ fn readback_f32(
     buf: &wgpu::Buffer,
     count: usize,
 ) -> Vec<f32> {
-    let bytes = (count * std::mem::size_of::<f32>()) as u64;
-    let staging = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("u4-readback"),
-        size: bytes,
-        usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    });
-    let mut enc = device.create_command_encoder(&Default::default());
-    enc.copy_buffer_to_buffer(buf, 0, &staging, 0, bytes);
-    queue.submit(std::iter::once(enc.finish()));
-    let slice = staging.slice(..);
-    slice.map_async(wgpu::MapMode::Read, |_| {});
-    let _ = device.poll(wgpu::PollType::Wait {
-        submission_index: None,
-        timeout: None,
-    });
-    let data = slice.get_mapped_range().expect("map readback");
-    let out = bytemuck::cast_slice::<u8, f32>(&data).to_vec();
-    drop(data);
-    staging.unmap();
-    out
+    readback_vec(device, queue, buf, count)
 }
 
 #[test]
 fn implicit_viscosity_damps_velocity_cleanly_and_stays_stable() {
-    let (device, queue) = headless_gpu();
+    let (device, queue) = create_headless_device();
     let dims = GridDims::new(64, 64);
 
     let run_peak_speed = |nu: f32| {
@@ -112,7 +72,7 @@ fn implicit_viscosity_damps_velocity_cleanly_and_stays_stable() {
 
 #[test]
 fn implicit_viscosity_preserves_mirror_symmetry() {
-    let (device, queue) = headless_gpu();
+    let (device, queue) = create_headless_device();
     let dims = GridDims::new(64, 64);
     let mut fluid = GpuFluid::new(&device, dims);
     fluid.viscosity = 0.0025;
@@ -151,7 +111,7 @@ fn implicit_viscosity_preserves_mirror_symmetry() {
 
 #[test]
 fn live_cursor_probe_reports_local_velocity_and_mach() {
-    let (device, queue) = headless_gpu();
+    let (device, queue) = create_headless_device();
     let dims = GridDims::new(64, 64);
     let mut fluid = GpuFluid::new(&device, dims);
     fluid.solver_mode = SolverMode::Compressible;

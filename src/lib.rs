@@ -11,6 +11,8 @@ pub mod project;
 pub mod render;
 pub mod scene;
 pub mod session;
+#[cfg(test)]
+mod test_support;
 pub mod tool;
 pub mod ui;
 pub mod units;

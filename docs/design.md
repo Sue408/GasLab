@@ -1,5 +1,7 @@
 # GasLab 设计文档（草稿）
 
+> **注意（M0 基线阶段）**：本文档部分内容已过期，以当前 HEAD 实现与 `ADJUSTMENT_PLAN.md` 为准；M0 基线报告仅保存在本地 `bench-results/`（已 gitignore），不作为项目交付文档。
+>
 > 状态：M0 / M1 / M2 / M3 / M4 已完成（v1 核心闭环验收通过；GUI 与交互以 [`ui-demo.html`](./ui-demo.html) 为准）  
 > 日期：2026-12-22  
 > 项目目录：`F:\Projects\GasLab`
@@ -434,9 +436,11 @@ GUI 与交互已按 [`ui-demo.html`](./ui-demo.html) 确定：5 视图（主视�
 
 当前无阻塞待确认项。实现过程中若 OKLab 混色观感不佳，再按 4.5 的备选路径做小原型对比，而不是直接换回 RGB 相加。
 
-## 9. M4 GPU Timestamp 性能实测记录
+## 9. 历史 GPU Timestamp 性能实测记录（已过期，勿作为当前基线）
 
-- **基准命令**：`cargo run --release --bin bench`（可重复运行，固定场景含圆形障碍物 + 持续喷烟 + Boussinesq 浮力 + 涡量约束 + 2.5D 伪折射 + HDR Bloom `0.20` + 5 视图 + 完整 `egui` UI 合成）
+> **M0 说明**：下表是早期里程碑的历史记录，已与当前实现/测试设备状态不一致；不再作为当前基线。新的多轮基线测量由 `cargo run --release --bin bench` 生成，报告与原始日志仅保存在本地 `bench-results/`（已 gitignore）。
+
+- **基准命令**：`cargo run --release --bin bench`（历史记录；当前 bench 已扩展为多轮、stats 回读、分数槽位与帧时分布输出）
 - **硬件与后端**：`NVIDIA GeForce RTX 4070 Laptop GPU (Vulkan, DiscreteGpu)`
 - **离屏渲染目标**：`1240x880 Bgra8Unorm`，`FIXED_DT = 1/120 s (0.00833s)`
 - **采样设置**：`Warmup = 30` 帧，`Samples = 120` 帧（GPU `TIMESTAMP_QUERY` 分段计数）

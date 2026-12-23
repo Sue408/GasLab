@@ -424,24 +424,7 @@ mod tests {
 
     #[test]
     fn all_presets_step_cleanly_on_gpu() {
-        let instance =
-            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            compatible_surface: None,
-            force_fallback_adapter: false,
-            ..Default::default()
-        }))
-        .expect("headless GPU adapter must be available");
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            label: Some("gaslab-preset-test"),
-            required_features: wgpu::Features::empty(),
-            required_limits: wgpu::Limits::default(),
-            experimental_features: wgpu::ExperimentalFeatures::disabled(),
-            memory_hints: wgpu::MemoryHints::Performance,
-            trace: wgpu::Trace::Off,
-        }))
-        .expect("headless GPU device creation failed");
+        let (device, queue) = crate::test_support::create_headless_device();
 
         let dims = crate::fluid::fields::GridDims::new(64, 64);
         let mut fluid = GpuFluid::new(&device, dims);

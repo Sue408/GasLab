@@ -135,6 +135,18 @@ impl GpuFluid {
         self.incompressible.mg_vcycles()
     }
 
+    pub fn set_mg_vcycles(&mut self, cycles: u32) {
+        self.incompressible.set_mg_vcycles(cycles);
+    }
+
+    pub fn compressible_conserved(&self) -> Option<&wgpu::Buffer> {
+        (self.solver_mode == SolverMode::Compressible).then(|| self.compressible.conserved.read())
+    }
+
+    pub fn compressible_schedule(&self) -> Option<(u32, f32)> {
+        (self.solver_mode == SolverMode::Compressible).then(|| self.compressible.schedule())
+    }
+
     pub fn dims(&self) -> GridDims {
         self.buffers.dims
     }
@@ -377,6 +389,14 @@ impl GpuFluid {
 
     pub fn encode_reduce(&self, encoder: &mut wgpu::CommandEncoder) {
         self.encode_reduce_with_ts(encoder, None);
+    }
+
+    pub fn encode_reduce_profiled(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        ts: Option<StepTsWriter<'_>>,
+    ) {
+        self.encode_reduce_with_ts(encoder, ts.map(|t| t.compute_writes(11)));
     }
 
     fn encode_reduce_with_ts(
