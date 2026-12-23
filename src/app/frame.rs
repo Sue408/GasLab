@@ -46,11 +46,7 @@ impl App {
         );
 
         if let Some(pt) = self.s.canvas_input.pointer_pt {
-            self.s.canvas_input.pointer_uv = if self.s.pointer_over_ui {
-                None
-            } else {
-                rt.layout.map_pointer_to_sim(pt)
-            };
+            self.s.canvas_input.pointer_uv = rt.layout.map_pointer_to_sim(pt);
         }
 
         self.s
@@ -97,6 +93,8 @@ impl App {
             if self.s.pointer_over_ui {
                 self.s.canvas_input.pointer_uv = None;
                 self.s.prev_sim_uv = None;
+            } else if let Some(pt) = self.s.canvas_input.pointer_pt {
+                self.s.canvas_input.pointer_uv = rt.layout.map_pointer_to_sim(pt);
             }
         }
         self.s
@@ -143,7 +141,6 @@ impl App {
         rt.fluid.boundary = self.s.scene.boundary.clone();
         rt.fluid.domain_m = self.s.projects.active.domain_length_m;
         rt.fluid.tracer_single_pass = self.s.sim.approx_tracer_single_pass;
-        let frame_step_dt = rt.fluid.step_dt();
 
         let frame = match rt.gpu.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(tex)
@@ -159,17 +156,6 @@ impl App {
             }
         };
 
-        let mut substeps = 0u32;
-        if !self.s.sim.paused {
-            rt.sim_accumulator = (rt.sim_accumulator + dt).min(FIXED_DT * MAX_SUBSTEPS as f32);
-            while rt.sim_accumulator >= FIXED_DT && substeps < MAX_SUBSTEPS {
-                rt.sim_accumulator -= FIXED_DT;
-                substeps += 1;
-            }
-            self.s.sim_time += frame_step_dt * substeps as f32;
-        }
-        self.s.scene.tick_rainbow_emitters(self.s.sim_time);
-
         let view = frame
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
@@ -179,22 +165,6 @@ impl App {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("gaslab-frame-encoder"),
             });
-
-        let mut pending_input = self.s.canvas_input.clone();
-        let mut pending_prev_sim_uv = self.s.prev_sim_uv;
-        pending_input.update_solid_drag_velocities(&mut self.s.scene, substeps);
-        let dims = rt.fluid.dims();
-        let source_step = (substeps > 0).then(|| {
-            pending_input.build_source_uniform(
-                &self.s.tool,
-                &mut pending_prev_sim_uv,
-                dims,
-                sim_side_pt,
-                substeps,
-                self.s.sim_time,
-                self.s.sim.solver_mode,
-            )
-        });
 
         if let Some(recipe) = self.s.pending_recipe.take() {
             recipe.apply(
@@ -218,6 +188,43 @@ impl App {
                 .pending
                 .apply(&mut rt.fluid, &mut self.s.scene, &mut encoder);
         }
+        rt.fluid.solver_mode = self.s.sim.solver_mode;
+        rt.fluid.pressure_solver = self.s.sim.pressure_solver;
+        rt.fluid.viscosity = self.s.sim.viscosity;
+        rt.fluid.boundary = self.s.scene.boundary.clone();
+        rt.fluid.domain_m = self.s.projects.active.domain_length_m;
+        rt.fluid.tracer_single_pass = self.s.sim.approx_tracer_single_pass;
+        let frame_step_dt = rt.fluid.step_dt();
+
+        let mut substeps = 0u32;
+        if !self.s.sim.paused {
+            rt.sim_accumulator = (rt.sim_accumulator + dt).min(FIXED_DT * MAX_SUBSTEPS as f32);
+            while rt.sim_accumulator >= FIXED_DT && substeps < MAX_SUBSTEPS {
+                rt.sim_accumulator -= FIXED_DT;
+                substeps += 1;
+            }
+            self.s.sim_time += frame_step_dt * substeps as f32;
+        }
+        self.s.scene.tick_rainbow_emitters(self.s.sim_time);
+
+        let mut pending_input = self.s.canvas_input.clone();
+        if self.s.sim.paused {
+            pending_input.pending_clicks.clear();
+        }
+        let mut pending_prev_sim_uv = self.s.prev_sim_uv;
+        pending_input.update_solid_drag_velocities(&mut self.s.scene, substeps);
+        let dims = rt.fluid.dims();
+        let source_step = (substeps > 0).then(|| {
+            pending_input.build_source_uniform(
+                &self.s.tool,
+                &mut pending_prev_sim_uv,
+                dims,
+                sim_side_pt,
+                substeps,
+                self.s.sim_time,
+                self.s.sim.solver_mode,
+            )
+        });
         if !self.s.canvas_input.is_dragging() {
             self.s.history.commit_if_changed(&self.s.scene);
         }

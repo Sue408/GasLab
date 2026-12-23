@@ -8,7 +8,7 @@ use crate::gpu::buffers::create_zeroed_storage_buffer;
 
 pub const DEFAULT_MG_VCYCLES: u32 = 4;
 const PRE_SMOOTH_PAIRS: u32 = 1; // one ping-pong pair = 2 symmetric Weighted-Jacobi sweeps
-const POST_SMOOTH_PAIRS: u32 = 2; // extra post-smoothing preserves M0 divergence accuracy at lower cost than 2/2
+const POST_SMOOTH_PAIRS: u32 = 2; // 1/2 smoothing trades div_rms 3.5e-5 -> 6.5e-5 for lower pressure cost
 const JACOBI_OMEGA: f32 = 0.8; // Optimal 2D Poisson smoother weight (4/5)
 const MIN_COARSE_N: u32 = 16;
 
@@ -438,7 +438,7 @@ impl MultigridSolver {
                 pass.dispatch_workgroups(wgc, wgc, 1);
             }
 
-            // Coarsest level solve (4x4 grid, 48 symmetric Weighted-Jacobi sweeps in shared memory)
+            // Coarsest level solve (16x16 grid, 128 pairs = 256 symmetric Weighted-Jacobi sweeps in shared memory)
             pass.set_bind_group(0, self.levels[coarsest].coarsest_bg.as_ref().unwrap(), &[]);
             pass.set_pipeline(&self.solve_coarsest);
             pass.dispatch_workgroups(1, 1, 1);

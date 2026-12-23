@@ -330,7 +330,6 @@ impl CompressibleSolver {
     }
 
     #[allow(clippy::too_many_arguments)]
-    #[allow(clippy::too_many_arguments)]
     pub fn encode_flow_step(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,

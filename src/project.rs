@@ -397,7 +397,25 @@ impl ProjectStore {
             return;
         }
         let Some(baseline) = &self.live_baseline else {
-            self.capture_live_baseline(sim, views, scene);
+            let recipe_scene = SceneObjects {
+                boundary: self.active.boundary.clone(),
+                shapes: self.active.shapes.clone(),
+                emitters: self.active.emitters.clone(),
+                ..Default::default()
+            };
+            let mut expected =
+                LiveBaseline::capture(sim, views, self.active.domain_length_m, &recipe_scene);
+            expected.sim.solver_mode = self.active.solver_mode;
+            expected.sim.buoyancy = self.active.buoyancy;
+            expected.sim.vorticity = self.active.vorticity;
+            expected.sim.temp_relax = self.active.temp_relax;
+            expected.sim.viscosity = self.active.viscosity;
+            expected.domain_m = self.active.domain_length_m;
+            if expected.matches_live(sim, views, self.active.domain_length_m, scene) {
+                self.live_baseline = Some(expected);
+            } else {
+                self.invalidate_active();
+            }
             return;
         };
         if !baseline.matches_live(sim, views, self.active.domain_length_m, scene) {

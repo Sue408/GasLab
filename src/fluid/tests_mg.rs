@@ -431,3 +431,44 @@ fn symmetric_vertical_jet_preserves_mirror_symmetry() {
         "symmetric Bunsen flame drifted after 120 steps: u={u120:.3e}, v={v120:.3e}, p={p120:.3e}, t={t120:.3e}"
     );
 }
+#[test]
+fn horizontal_impulse_preserves_y_mirror_symmetry() {
+    let (device, queue) = create_headless_device();
+    let dims = GridDims::new(64, 64);
+    let mut fluid = GpuFluid::new(&device, dims);
+    fluid.pressure_solver = PressureSolverKind::Multigrid;
+    fluid.write_solid_uniform(&queue, FIXED_DT, 0.02, &[], None);
+    let src = SourceUniform {
+        pos_uv: [0.60, 0.50],
+        prev_uv: [0.40, 0.50],
+        delta_uv: [0.20, 0.0],
+        radius_uv: 0.12,
+        strength: 0.8,
+        mode: 3,
+        dt: FIXED_DT,
+        ..Default::default()
+    };
+    fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.0, 0.0, src);
+    let mut enc = device.create_command_encoder(&Default::default());
+    fluid.encode_step(&mut enc, 0.0, 0.0, true);
+    queue.submit(std::iter::once(enc.finish()));
+
+    let n = dims.vel_n as usize;
+    let u: Vec<f32> = readback_vec(&device, &queue, fluid.buffers.u.read(), dims.u_faces());
+    let p: Vec<f32> = readback_vec(&device, &queue, &fluid.buffers.p, dims.vel_cells());
+    let mut mu = 0.0_f32;
+    let mut mp = 0.0_f32;
+    for j in 0..n {
+        let mj = n - 1 - j;
+        for i in 0..=n {
+            mu = mu.max((u[j * (n + 1) + i] - u[mj * (n + 1) + i]).abs());
+        }
+        for i in 0..n {
+            mp = mp.max((p[j * n + i] - p[mj * n + i]).abs());
+        }
+    }
+    assert!(
+        mu < 1e-7 && mp < 1e-7,
+        "horizontal mirror broken: u={mu:.3e}, p={mp:.3e}"
+    );
+}

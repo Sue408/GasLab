@@ -305,11 +305,15 @@ fn residual_cell(i: u32, j: u32, n: u32) -> f32 {
     if diag < DIAG_EPS {
         return 0.0;
     }
-    var sum_nb = 0.0;
-    if wl > 0.0 { sum_nb += wl * x_rr[idx - 1u]; }
-    if wr > 0.0 { sum_nb += wr * x_rr[idx + 1u]; }
-    if wu > 0.0 { sum_nb += wu * x_rr[idx - n]; }
-    if wd > 0.0 { sum_nb += wd * x_rr[idx + n]; }
+    var xl = 0.0;
+    var xr = 0.0;
+    var xu = 0.0;
+    var xd = 0.0;
+    if wl > 0.0 { xl = wl * x_rr[idx - 1u]; }
+    if wr > 0.0 { xr = wr * x_rr[idx + 1u]; }
+    if wu > 0.0 { xu = wu * x_rr[idx - n]; }
+    if wd > 0.0 { xd = wd * x_rr[idx + n]; }
+    let sum_nb = (xl + xr) + (xu + xd);
     return rhs_rr[idx] - (diag * x_rr[idx] - sum_nb);
 }
 
