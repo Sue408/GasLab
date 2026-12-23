@@ -2,25 +2,38 @@ use crate::config::PressureSolverKind;
 use crate::fluid::emitter::EmitterPipelines;
 use crate::fluid::fields::FluidBuffers;
 use crate::fluid::multigrid::MultigridSolver;
-use crate::fluid::pipelines::FluidPipelines;
+use crate::fluid::pipelines::{
+    FluidPipelines, buf_entry, make_bg, make_bgl, make_compute, make_pl, make_wgsl, storage_entry,
+    uniform_entry,
+};
 use crate::fluid::solid::SolidPipelines;
 use crate::fluid::thermal::ThermalPipelines;
+use crate::gpu::buffers::create_zeroed_storage_buffer;
 use crate::gpu::profiler::StepTsWriter;
+
+const DIFFUSE_PAIRS: u32 = 4;
 
 pub struct IncompressibleStepArgs {
     pub pressure_solver: PressureSolverKind,
     pub rbgs_iters: u32,
     pub vorticity_eps: f32,
     pub buoyancy: f32,
+    pub viscosity: f32,
     pub has_source: bool,
     pub has_emitters: bool,
 }
 
-/// Complete incompressible MAC-grid solver (RK2 semi-Lagrangian advection, Boussinesq buoyancy,
-/// vorticity confinement, symmetric Multigrid/RBGS projection, Low-Mach fuel combustion).
+/// Complete incompressible MAC-grid solver (RK2 semi-Lagrangian advection, implicit symmetric
+/// viscous diffusion, Boussinesq buoyancy, vorticity confinement, symmetric Multigrid/RBGS
+/// projection, Low-Mach fuel combustion).
 pub struct IncompressibleSolver {
     multigrid: MultigridSolver,
     thermal: ThermalPipelines,
+    diffuse_u: wgpu::ComputePipeline,
+    diffuse_v: wgpu::ComputePipeline,
+    diffuse_bgs: [wgpu::BindGroup; 2],
+    u_rhs: wgpu::Buffer,
+    v_rhs: wgpu::Buffer,
     rbgs_flip: bool,
 }
 
@@ -31,9 +44,72 @@ impl IncompressibleSolver {
         params_buf: &wgpu::Buffer,
         bc_buf: &wgpu::Buffer,
     ) -> Self {
+        let f32_bytes = std::mem::size_of::<f32>() as u64;
+        let u_rhs = create_zeroed_storage_buffer(
+            device,
+            "diffuse-u-rhs",
+            buffers.dims.u_faces() as u64 * f32_bytes,
+            wgpu::BufferUsages::COPY_DST,
+        );
+        let v_rhs = create_zeroed_storage_buffer(
+            device,
+            "diffuse-v-rhs",
+            buffers.dims.v_faces() as u64 * f32_bytes,
+            wgpu::BufferUsages::COPY_DST,
+        );
+
+        let diff_mod = make_wgsl(
+            device,
+            "diffuse-vel-shader",
+            include_str!("shaders/diffuse_vel.wgsl"),
+        );
+        let diff_bgl = make_bgl(
+            device,
+            "diffuse-vel-bgl",
+            &[
+                uniform_entry(0),
+                uniform_entry(1),
+                storage_entry(2, true),
+                storage_entry(3, true),
+                storage_entry(4, false),
+                storage_entry(5, true),
+                storage_entry(6, true),
+                storage_entry(7, false),
+            ],
+        );
+        let diff_pl = make_pl(device, "diffuse-vel-pl", &[Some(&diff_bgl)]);
+        let diffuse_u = make_compute(device, "diffuse-u", &diff_pl, &diff_mod, "diffuse_u");
+        let diffuse_v = make_compute(device, "diffuse-v", &diff_pl, &diff_mod, "diffuse_v");
+
+        let u_pair = [&buffers.u.a, &buffers.u.b];
+        let v_pair = [&buffers.v.a, &buffers.v.b];
+        let diffuse_bgs = std::array::from_fn(|vs| {
+            let dst = 1 - vs;
+            make_bg(
+                device,
+                "diffuse-vel-bg",
+                &diff_bgl,
+                &[
+                    buf_entry(0, params_buf),
+                    buf_entry(1, bc_buf),
+                    buf_entry(2, u_pair[vs]),
+                    buf_entry(3, &u_rhs),
+                    buf_entry(4, u_pair[dst]),
+                    buf_entry(5, v_pair[vs]),
+                    buf_entry(6, &v_rhs),
+                    buf_entry(7, v_pair[dst]),
+                ],
+            )
+        });
+
         Self {
             multigrid: MultigridSolver::new(device, buffers, params_buf, bc_buf),
             thermal: ThermalPipelines::new(device, buffers, params_buf, bc_buf),
+            diffuse_u,
+            diffuse_v,
+            diffuse_bgs,
+            u_rhs,
+            v_rhs,
             rbgs_flip: false,
         }
     }
@@ -117,6 +193,45 @@ impl IncompressibleSolver {
         }
         buffers.u.swap();
         buffers.v.swap();
+
+        // 2b. Optional symmetric implicit viscous diffusion: (I - nu*dt*lap) u^{n+1} = u*
+        if args.viscosity > 1e-7 {
+            let f32_bytes = std::mem::size_of::<f32>() as u64;
+            encoder.copy_buffer_to_buffer(
+                buffers.u.read(),
+                0,
+                &self.u_rhs,
+                0,
+                dims.u_faces() as u64 * f32_bytes,
+            );
+            encoder.copy_buffer_to_buffer(
+                buffers.v.read(),
+                0,
+                &self.v_rhs,
+                0,
+                dims.v_faces() as u64 * f32_bytes,
+            );
+            let vs0 = usize::from(buffers.u.is_swapped());
+            let vs1 = 1 - vs0;
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("diffuse-vel-pass"),
+                timestamp_writes: None,
+            });
+            // Even number of ping-pong sweeps preserves buffer swap parity and exact symmetry.
+            for _ in 0..DIFFUSE_PAIRS {
+                pass.set_bind_group(0, &self.diffuse_bgs[vs0], &[]);
+                pass.set_pipeline(&self.diffuse_u);
+                pass.dispatch_workgroups(wg_vel_faces, wg_vel, 1);
+                pass.set_pipeline(&self.diffuse_v);
+                pass.dispatch_workgroups(wg_vel, wg_vel_faces, 1);
+
+                pass.set_bind_group(0, &self.diffuse_bgs[vs1], &[]);
+                pass.set_pipeline(&self.diffuse_u);
+                pass.dispatch_workgroups(wg_vel_faces, wg_vel, 1);
+                pass.set_pipeline(&self.diffuse_v);
+                pass.dispatch_workgroups(wg_vel, wg_vel_faces, 1);
+            }
+        }
 
         // 3. Boussinesq buoyancy + implicit soft-solid drag on advected velocity
         if args.buoyancy > 0.0 {

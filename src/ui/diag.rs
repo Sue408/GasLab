@@ -6,24 +6,46 @@ use egui::{
 use crate::config::{SimConfig, SolverMode, ViewKind, ViewLayoutState};
 use crate::fluid::fields::SimStats;
 use crate::layout::WorkspaceLayout;
+use crate::scene::SceneObjects;
 use crate::ui::state::{RightTab, UiAction, UiState};
 use crate::ui::theme::Palette;
 use crate::ui::tune;
+use crate::units::{comp_pressure_kpa, comp_temp_k, low_mach_dp_pa, low_mach_temp_c};
 
-fn format_metric(view: ViewKind, mode: SolverMode, stats: SimStats) -> (&'static str, String) {
+fn format_metric(
+    view: ViewKind,
+    mode: SolverMode,
+    stats: SimStats,
+    domain_m: f32,
+) -> (&'static str, String) {
     match (mode, view) {
         (SolverMode::Compressible, ViewKind::Velocity) => {
-            ("max", format!("{:.2} c₀", stats.max_speed))
+            ("max", format!("{:.2} Ma", stats.max_speed))
         }
-        (SolverMode::Compressible, ViewKind::Vorticity) => ("ω", format!("{:.1}", stats.max_vort)),
+        (SolverMode::Compressible, ViewKind::Pressure) => {
+            let p_hi = comp_pressure_kpa(stats.max_pressure);
+            ("peak", format!("{p_hi:.0} kPa"))
+        }
+        (SolverMode::Compressible, ViewKind::Vorticity) => {
+            ("|∇ρ|", format!("{:.0}", stats.max_vort))
+        }
+        (SolverMode::Compressible, ViewKind::Temperature) => {
+            let t_lo = comp_temp_k(stats.min_temp);
+            let t_hi = comp_temp_k(stats.max_temp);
+            ("T", format!("{t_lo:.0}…{t_hi:.0} K"))
+        }
         (_, ViewKind::Tracer) => ("smoke", format!("{:.2}", stats.max_smoke)),
-        (_, ViewKind::Velocity) => ("max", format!("{:.2} u/s", stats.max_speed)),
-        (_, ViewKind::Pressure) => ("Δp", format!("{:.3}", stats.max_pressure)),
-        (_, ViewKind::Vorticity) => ("peak", format!("{:.1} ω", stats.max_vort)),
-        (_, ViewKind::Temperature) => (
-            "range",
-            format!("{:+.1} … {:+.1}", stats.min_temp, stats.max_temp),
+        (_, ViewKind::Velocity) => ("max", format!("{:.2} m/s", stats.max_speed * domain_m)),
+        (_, ViewKind::Pressure) => (
+            "Δp",
+            format!("{:.2} Pa", low_mach_dp_pa(stats.max_pressure, domain_m)),
         ),
+        (_, ViewKind::Vorticity) => ("peak", format!("{:.0} s⁻¹", stats.max_vort)),
+        (_, ViewKind::Temperature) => {
+            let t_lo = low_mach_temp_c(stats.min_temp);
+            let t_hi = low_mach_temp_c(stats.max_temp);
+            ("T", format!("{t_lo:.0}…{t_hi:.0} °C"))
+        }
     }
 }
 
@@ -33,8 +55,10 @@ pub fn draw_right_pane(
     layout: &WorkspaceLayout,
     sim: &mut SimConfig,
     views: &ViewLayoutState,
+    scene: &SceneObjects,
     ui_state: &UiState,
     stats: SimStats,
+    domain_m: f32,
     pal: Palette,
     actions: &mut Vec<UiAction>,
 ) {
@@ -146,7 +170,16 @@ pub fn draw_right_pane(
             // 3. Body content by active tab
             match ui_state.right_tab {
                 RightTab::Lenses => {
-                    draw_lenses_overlays(ui, layout, views, sim.solver_mode, stats, pal, actions);
+                    draw_lenses_overlays(
+                        ui,
+                        layout,
+                        views,
+                        sim.solver_mode,
+                        stats,
+                        domain_m,
+                        pal,
+                        actions,
+                    );
                 }
                 RightTab::Tune => {
                     let body = Rect::from_min_max(
@@ -160,7 +193,9 @@ pub fn draw_right_pane(
                                 ScrollArea::vertical()
                                     .auto_shrink([false, false])
                                     .show(ui, |ui| {
-                                        tune::draw_tune_contents(ui, pal, sim);
+                                        tune::draw_tune_contents(
+                                            ui, pal, sim, scene, stats, domain_m,
+                                        );
                                     });
                             });
                     });
@@ -198,12 +233,14 @@ fn paint_lenses_backdrop(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_lenses_overlays(
     ui: &mut egui::Ui,
     layout: &WorkspaceLayout,
     views: &ViewLayoutState,
     solver_mode: SolverMode,
     stats: SimStats,
+    domain_m: f32,
     pal: Palette,
     actions: &mut Vec<UiAction>,
 ) {
@@ -245,7 +282,7 @@ fn draw_lenses_overlays(
             Color32::from_rgb(244, 244, 245),
         );
 
-        let (metric_k, metric_v) = format_metric(view, solver_mode, stats);
+        let (metric_k, metric_v) = format_metric(view, solver_mode, stats, domain_m);
         painter.text(
             pos2(card_rect.min.x + 7.0, card_rect.max.y - 11.0),
             Align2::LEFT_CENTER,

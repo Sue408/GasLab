@@ -1,23 +1,97 @@
-use egui::{CornerRadius, Frame, Margin, RichText, Ui, vec2};
+use egui::{CornerRadius, Frame, Margin, RichText, Stroke, Ui, vec2};
 
 use crate::config::{PressureSolverKind, SimConfig, SolverMode, ToneMapKind};
+use crate::fluid::fields::SimStats;
+use crate::scene::SceneObjects;
 use crate::ui::theme::Palette;
 use crate::ui::widgets::{
     label_row, section_title, seg_btn, segmented_pair, segmented_triple, slider_row,
 };
+use crate::units::{FlowDiagnostics, MAX_SIM_VISCOSITY, format_nu_cm2s};
 
 /// Modeless Tune inspector embedded directly in the right split pane (no scrim overlay).
-pub fn draw_tune_contents(ui: &mut Ui, pal: Palette, sim: &mut SimConfig) {
+pub fn draw_tune_contents(
+    ui: &mut Ui,
+    pal: Palette,
+    sim: &mut SimConfig,
+    scene: &SceneObjects,
+    stats: SimStats,
+    domain_m: f32,
+) {
     let is_comp = sim.solver_mode == SolverMode::Compressible;
     ui.spacing_mut().item_spacing.y = 6.0;
 
+    // Live dimensionless scientific readout box
+    let diag = FlowDiagnostics::compute(sim, scene, stats, domain_m);
+    Frame::NONE
+        .fill(pal.pane_alt)
+        .stroke(Stroke::new(1.0, pal.hairline))
+        .corner_radius(CornerRadius::same(4))
+        .inner_margin(Margin::symmetric(8, 6))
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            if is_comp {
+                label_row(ui, pal, "Specific heat γ", "1.40 (Air)");
+                label_row(ui, pal, "Sound speed c₀", "343 m/s");
+                label_row(ui, pal, "Ambient p∞", "101.3 kPa");
+                label_row(ui, pal, "Peak Mach", &format!("{:.2} Ma", stats.max_speed));
+            } else {
+                let re_txt = match diag.reynolds {
+                    Some(re) if diag.grid_limited => format!("{re:.0} (grid-lim)"),
+                    Some(re) => format!("{re:.0}"),
+                    None => "Inviscid".to_owned(),
+                };
+                label_row(ui, pal, "Reynolds Re", &re_txt);
+                label_row(
+                    ui,
+                    pal,
+                    "Char. speed U",
+                    &format!("{:.2} m/s", diag.char_u_ms),
+                );
+                label_row(
+                    ui,
+                    pal,
+                    "Char. length D",
+                    &format!("{:.1} cm", diag.char_d_m * 100.0),
+                );
+                label_row(ui, pal, "Richardson Ri", &format!("{:.2}", diag.richardson));
+            }
+        });
+
     section_title(ui, pal, "PHYSICS");
     ui.add_enabled_ui(!is_comp, |ui| {
+        // Real implicit kinematic viscosity + inverse Target Re slider
+        let mut nu_scaled = sim.viscosity * 1000.0;
+        let old_nu = nu_scaled;
+        slider_row(
+            ui,
+            pal,
+            "Viscosity ν",
+            format_nu_cm2s(sim.viscosity, domain_m),
+            &mut nu_scaled,
+            0.0..=(MAX_SIM_VISCOSITY * 1000.0),
+        );
+        if (nu_scaled - old_nu).abs() > 1e-6 {
+            sim.viscosity = (nu_scaled / 1000.0).clamp(0.0, MAX_SIM_VISCOSITY);
+        }
+
+        let mut target_re = diag.reynolds.unwrap_or(1200.0).clamp(15.0, 1200.0);
+        let old_re = target_re;
+        let re_lbl = if sim.viscosity <= 1e-7 {
+            "∞ (drag)".to_owned()
+        } else {
+            format!("Re {target_re:.0}")
+        };
+        slider_row(ui, pal, "Target Re", re_lbl, &mut target_re, 15.0..=1200.0);
+        if (target_re - old_re).abs() > 0.5 {
+            sim.viscosity = diag.sim_viscosity_for_re(target_re);
+        }
+
         slider_row(
             ui,
             pal,
             "Buoyancy",
-            format!("{:.2}", sim.buoyancy),
+            format!("{:.1} m/s²", sim.buoyancy * 9.81),
             &mut sim.buoyancy,
             0.0..=2.0,
         );
@@ -32,20 +106,10 @@ pub fn draw_tune_contents(ui: &mut Ui, pal: Palette, sim: &mut SimConfig) {
         slider_row(
             ui,
             pal,
-            "Vorticity",
+            "Vorticity ε",
             format!("{:.2}", sim.vorticity),
             &mut sim.vorticity,
             0.0..=2.0,
-        );
-    });
-    ui.add_enabled_ui(false, |ui| {
-        slider_row(
-            ui,
-            pal,
-            "Viscosity [U4]",
-            format!("{:.1}", sim.viscosity),
-            &mut sim.viscosity,
-            0.0..=1.0,
         );
     });
     if is_comp {
@@ -55,9 +119,11 @@ pub fn draw_tune_contents(ui: &mut Ui, pal: Palette, sim: &mut SimConfig) {
             .inner_margin(Margin::symmetric(8, 6))
             .show(ui, |ui| {
                 ui.label(
-                    RichText::new("Supersonic Euler mode: buoyancy & vorticity confinement apply only to Low-Mach.")
-                        .size(10.5)
-                        .color(pal.mach),
+                    RichText::new(
+                        "Supersonic Euler solves inviscid compressible flow; viscosity & buoyancy apply to Low-Mach.",
+                    )
+                    .size(10.5)
+                    .color(pal.mach),
                 );
             });
     }

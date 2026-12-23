@@ -1,5 +1,6 @@
 use egui::{Button, Color32, CornerRadius, RichText, Sense, Stroke, vec2};
 
+use crate::config::SolverMode;
 use crate::fluid::boundary::BoundaryKind;
 use crate::fluid::emitter::{
     MAX_HEAT_POWER, MAX_JET_POWER, MAX_MATTER_RATE, MatterKind, ThermalMode,
@@ -9,6 +10,7 @@ use crate::scene::{SceneObjects, Selection};
 use crate::tool::{TRACER_SWATCHES, ToolState};
 use crate::ui::theme::Palette;
 use crate::ui::widgets::{label_row, seg_btn, slider_row};
+use crate::units::format_inflow_setting;
 
 pub fn draw_swatch_picker(ui: &mut egui::Ui, pal: Palette, swatch_idx: &mut usize) {
     ui.horizontal(|ui| {
@@ -43,7 +45,12 @@ fn compact_action_btn(ui: &mut egui::Ui, pal: Palette, label: &str, w: f32, dang
     ui.add(btn).clicked()
 }
 
-pub fn draw_selected_solid(ui: &mut egui::Ui, pal: Palette, scene: &mut SceneObjects) {
+pub fn draw_selected_solid(
+    ui: &mut egui::Ui,
+    pal: Palette,
+    scene: &mut SceneObjects,
+    domain_m: f32,
+) {
     let Some(idx) = scene.selected_solid_idx() else {
         return;
     };
@@ -54,11 +61,12 @@ pub fn draw_selected_solid(ui: &mut egui::Ui, pal: Palette, scene: &mut SceneObj
 
     if shape.is_circle() {
         let mut r_pct = shape.geom[2] * 100.0;
+        let diam_cm = r_pct * 2.0 * domain_m;
         slider_row(
             ui,
             pal,
-            "Radius",
-            format!("{r_pct:.1}%"),
+            "Diameter D",
+            format!("{diam_cm:.1} cm"),
             &mut r_pct,
             1.2..=45.0,
         );
@@ -70,7 +78,7 @@ pub fn draw_selected_solid(ui: &mut egui::Ui, pal: Palette, scene: &mut SceneObj
             ui,
             pal,
             "Length",
-            format!("{w_pct:.0}%"),
+            format!("{:.1} cm", w_pct * domain_m),
             &mut w_pct,
             1.6..=96.0,
         );
@@ -78,7 +86,7 @@ pub fn draw_selected_solid(ui: &mut egui::Ui, pal: Palette, scene: &mut SceneObj
             ui,
             pal,
             "Thickness",
-            format!("{h_pct:.0}%"),
+            format!("{:.1} cm", h_pct * domain_m),
             &mut h_pct,
             1.6..=96.0,
         );
@@ -88,7 +96,7 @@ pub fn draw_selected_solid(ui: &mut egui::Ui, pal: Palette, scene: &mut SceneObj
         slider_row(
             ui,
             pal,
-            "Angle",
+            "Angle α",
             format!("{deg:.0}°"),
             &mut deg,
             -180.0..=180.0,
@@ -105,6 +113,8 @@ pub fn draw_selected_solid(ui: &mut egui::Ui, pal: Palette, scene: &mut SceneObj
 pub fn draw_selected_boundary(
     ui: &mut egui::Ui,
     pal: Palette,
+    solver_mode: SolverMode,
+    domain_m: f32,
     tool: &mut ToolState,
     scene: &mut SceneObjects,
 ) {
@@ -148,7 +158,19 @@ pub fn draw_selected_boundary(
 
     if port.kind == BoundaryKind::Inflow {
         let mut spd = port.speed;
-        slider_row(ui, pal, "Speed", format!("{spd:.2}"), &mut spd, 0.10..=2.50);
+        let lbl = if solver_mode == SolverMode::Compressible {
+            "Inlet"
+        } else {
+            "Speed"
+        };
+        slider_row(
+            ui,
+            pal,
+            lbl,
+            format_inflow_setting(spd, solver_mode, domain_m),
+            &mut spd,
+            0.10..=2.50,
+        );
         scene.boundary.set_port_speed(idx, spd);
         tool.boundary_brush_speed = spd;
     }

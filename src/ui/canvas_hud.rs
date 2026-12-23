@@ -9,6 +9,9 @@ use crate::layout::WorkspaceLayout;
 use crate::ui::icons;
 use crate::ui::state::{ChamberOpticalMode, UiAction};
 use crate::ui::theme::Palette;
+use crate::units::{
+    comp_pressure_kpa, comp_temp_k, format_live_probe, low_mach_dp_pa, low_mach_temp_c,
+};
 
 #[allow(clippy::too_many_arguments)]
 pub fn draw_canvas_hud(
@@ -21,6 +24,7 @@ pub fn draw_canvas_hud(
     note_open: bool,
     toast_msg: Option<&str>,
     stats: SimStats,
+    domain_m: f32,
     pal: Palette,
     actions: &mut Vec<UiAction>,
 ) {
@@ -197,12 +201,46 @@ pub fn draw_canvas_hud(
             );
         });
 
+    // Bottom-left: live scientific cursor physics probe (when pointer is inside sim domain)
+    if let Some(probe_txt) = format_live_probe(stats, solver_mode, domain_m) {
+        Area::new(Id::unique("live_physics_probe"))
+            .fixed_pos(pos2(sim.min.x + 10.0, sim.max.y - 10.0))
+            .pivot(Align2::LEFT_BOTTOM)
+            .order(Order::Middle)
+            .interactable(false)
+            .show(ctx, |ui| {
+                Frame::NONE
+                    .fill(pal.overlay_bg)
+                    .stroke(Stroke::new(1.0, pal.overlay_stroke))
+                    .corner_radius(CornerRadius::same(4))
+                    .inner_margin(Margin::symmetric(8, 4))
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new(probe_txt)
+                                .monospace()
+                                .size(10.5)
+                                .color(pal.overlay_text),
+                        );
+                    });
+            });
+    }
+
     // Bottom-right: compact scientific Colorbar on diagnostic views
     if views.main != ViewKind::Tracer && sim.width() >= 220.0 {
-        draw_colorbar(ctx, sim, views.main, solver_mode, is_light, stats, pal);
+        draw_colorbar(
+            ctx,
+            sim,
+            views.main,
+            solver_mode,
+            is_light,
+            stats,
+            domain_m,
+            pal,
+        );
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_colorbar(
     ctx: &Context,
     sim: Rect,
@@ -210,9 +248,10 @@ fn draw_colorbar(
     mode: SolverMode,
     is_light: bool,
     stats: SimStats,
+    domain_m: f32,
     pal: Palette,
 ) {
-    let (min_lbl, mid_lbl, max_lbl, mark_t) = colorbar_ticks(view, mode, stats);
+    let (min_lbl, mid_lbl, max_lbl, mark_t) = colorbar_ticks(view, mode, stats, domain_m);
 
     Area::new(Id::unique("scientific_colorbar"))
         .fixed_pos(pos2(sim.max.x - 10.0, sim.max.y - 10.0))
@@ -290,34 +329,58 @@ fn colorbar_ticks(
     view: ViewKind,
     mode: SolverMode,
     stats: SimStats,
+    domain_m: f32,
 ) -> (String, String, String, Option<f32>) {
     match (mode, view) {
         (SolverMode::Compressible, ViewKind::Velocity) => {
             ("0.0".into(), "Ma 1.0".into(), "2.6".into(), Some(1.0 / 2.6))
         }
+        (SolverMode::Compressible, ViewKind::Pressure) => {
+            let p = stats.max_pressure.max(0.05);
+            (
+                format!("{:.0}", comp_pressure_kpa(-p)),
+                "101".into(),
+                format!("{:.0} kPa", comp_pressure_kpa(p)),
+                None,
+            )
+        }
         (SolverMode::Compressible, ViewKind::Vorticity) => {
             ("−∇ρ".into(), "0".into(), "+∇ρ".into(), None)
         }
+        (SolverMode::Compressible, ViewKind::Temperature) => {
+            let t = stats.min_temp.abs().max(stats.max_temp.abs()).max(0.25);
+            (
+                format!("{:.0}", comp_temp_k(-t)),
+                "293".into(),
+                format!("{:.0} K", comp_temp_k(t)),
+                None,
+            )
+        }
         (_, ViewKind::Velocity) => {
-            let max_s = stats.max_speed.max(0.25);
+            let max_s = stats.max_speed.max(0.25) * domain_m;
             (
                 "0".into(),
                 format!("{:.2}", max_s * 0.5),
-                format!("{max_s:.2}"),
+                format!("{max_s:.2} m/s"),
                 None,
             )
         }
         (_, ViewKind::Pressure) => {
-            let p = stats.max_pressure.max(0.05);
-            (format!("-{p:.2}"), "0".into(), format!("+{p:.2}"), None)
+            let p = low_mach_dp_pa(stats.max_pressure.max(0.05), domain_m);
+            (format!("-{p:.2}"), "0".into(), format!("+{p:.2} Pa"), None)
         }
         (_, ViewKind::Vorticity) => {
             let w = stats.max_vort.max(1.0);
-            (format!("-{w:.0}"), "0".into(), format!("+{w:.0} ω"), None)
+            (format!("-{w:.0}"), "0".into(), format!("+{w:.0} s⁻¹"), None)
         }
         (_, ViewKind::Temperature) => {
             let t = stats.min_temp.abs().max(stats.max_temp.abs()).max(0.5);
-            (format!("-{t:.1}"), "T₀".into(), format!("+{t:.1}"), None)
+            (
+                format!("{:.0}", low_mach_temp_c(-t)),
+                "20".into(),
+                format!("{:.0} °C", low_mach_temp_c(t)),
+                None,
+            )
         }
         (_, ViewKind::Tracer) => ("".into(), "".into(), "".into(), None),
     }

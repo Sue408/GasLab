@@ -1,6 +1,8 @@
 use crate::fluid::emitter::{EmitterGpu, MatterKind, ThermalMode};
+use crate::fluid::solid::ShapeGpu;
+use crate::input::solid_rot_handle_uv;
 use crate::layout::WorkspaceLayout;
-use egui::{Area, Color32, Context, Id, Order, Painter, Stroke, pos2, vec2};
+use egui::{Align2, Area, Color32, Context, FontId, Id, Order, Painter, Stroke, pos2, vec2};
 
 fn oklab_to_srgb_u8(lab: [f32; 3]) -> [u8; 3] {
     let l_ = lab[0] + 0.396_337_78 * lab[1] + 0.215_803_76 * lab[2];
@@ -185,5 +187,57 @@ pub fn draw_emitter_overlays(
             if let Some(p) = preview {
                 draw_single_emitter(&painter, sim, p, true, false, false, true);
             }
+        });
+}
+
+/// Draws a direct-manipulation rotation stem & knob on the currently selected non-circle obstacle.
+pub fn draw_selected_solid_handle(
+    ctx: &Context,
+    layout: &WorkspaceLayout,
+    shape: Option<ShapeGpu>,
+    solid_tool_active: bool,
+    is_light_chamber: bool,
+) {
+    let Some(s) = shape else { return };
+    if !solid_tool_active {
+        return;
+    }
+    let sim = layout.sim_viewport.to_egui();
+    let Some(h_uv) = solid_rot_handle_uv(&s, sim.width()) else {
+        return;
+    };
+    let c_uv = s.center();
+    let c = pos2(
+        sim.min.x + c_uv[0] * sim.width(),
+        sim.min.y + c_uv[1] * sim.height(),
+    );
+    let h = pos2(
+        sim.min.x + h_uv[0] * sim.width(),
+        sim.min.y + h_uv[1] * sim.height(),
+    );
+    let accent = if is_light_chamber {
+        Color32::from_rgb(15, 118, 110)
+    } else {
+        Color32::from_rgb(94, 234, 212)
+    };
+
+    Area::new(Id::unique("solid_rot_handle"))
+        .fixed_pos(sim.min)
+        .order(Order::Middle)
+        .interactable(false)
+        .show(ctx, |ui| {
+            ui.set_min_size(sim.size());
+            ui.set_max_size(sim.size());
+            let painter = ui.painter().with_clip_rect(sim);
+            painter.line_segment([c, h], Stroke::new(1.5, accent));
+            painter.circle_filled(h, 5.5, Color32::WHITE);
+            painter.circle_stroke(h, 5.5, Stroke::new(1.8, accent));
+            painter.text(
+                h + vec2(9.0, -9.0),
+                Align2::LEFT_CENTER,
+                format!("{:.0}°", s.angle_deg()),
+                FontId::monospace(10.5),
+                accent,
+            );
         });
 }

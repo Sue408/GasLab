@@ -9,8 +9,10 @@ struct SimParams {
     temp_max: f32,
     vel_blocks: u32,
     tracer_blocks: u32,
+    viscosity: f32,
     _pad0: u32,
-    _pad1: u32,
+    probe_uv: vec2<f32>,
+    _pad1: vec2<u32>,
 };
 
 struct BoundaryUniform {
@@ -30,7 +32,15 @@ struct SimStats {
     min_temp: f32,
     max_temp: f32,
     max_smoke: f32,
-    _pad: f32,
+    probe_valid: f32,
+    probe_u: f32,
+    probe_v: f32,
+    probe_p: f32,
+    probe_vort: f32,
+    probe_temp: f32,
+    probe_aux1: f32,
+    probe_aux2: f32,
+    probe_solid: f32,
 };
 
 const FULL_SOLID: f32 = 0.98;

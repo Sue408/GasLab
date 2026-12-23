@@ -9,8 +9,10 @@ struct SimParams {
     temp_max: f32,
     vel_blocks: u32,
     tracer_blocks: u32,
+    viscosity: f32,
     _pad0: u32,
-    _pad1: u32,
+    probe_uv: vec2<f32>,
+    _pad1: vec2<u32>,
 };
 
 struct VelPartialBlock {
@@ -32,7 +34,15 @@ struct SimStats {
     min_temp: f32,
     max_temp: f32,
     max_smoke: f32,
-    _pad: f32,
+    probe_valid: f32,
+    probe_u: f32,
+    probe_v: f32,
+    probe_p: f32,
+    probe_vort: f32,
+    probe_temp: f32,
+    probe_aux1: f32,
+    probe_aux2: f32,
+    probe_solid: f32,
 };
 
 const FULL_SOLID: f32 = 0.98;
@@ -131,6 +141,33 @@ fn reduce_vel_pass1(
             sh_max_t[0],
             sh_fluid[0],
         );
+    }
+
+    // Thread 0 samples the live cursor probe cell into the extra tail slot (vel_partials[vel_blocks]).
+    if idx == 0u {
+        let puv = params.probe_uv;
+        if puv.x >= 0.0 && puv.x <= 1.0 && puv.y >= 0.0 && puv.y <= 1.0 {
+            let fn_ = f32(n);
+            let pi = min(u32(floor(clamp(puv.x * fn_, 0.0, fn_ - 1.0))), n - 1u);
+            let pj = min(u32(floor(clamp(puv.y * fn_, 0.0, fn_ - 1.0))), n - 1u);
+            let pidx = pj * n + pi;
+            let u_stride = n + 1u;
+            let pu = 0.5 * (u_field[pj * u_stride + pi] + u_field[pj * u_stride + pi + 1u]);
+            let pv = 0.5 * (v_field[pj * n + pi] + v_field[(pj + 1u) * n + pi]);
+            let th = temp_field[pidx];
+            vel_partials[params.vel_blocks] = VelPartialBlock(
+                pu,
+                pv,
+                p_field[pidx],
+                omega_field[pidx],
+                th.x,
+                th.y,
+                th.z,
+                solid_fraction[pidx],
+            );
+        } else {
+            vel_partials[params.vel_blocks] = VelPartialBlock(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.0);
+        }
     }
 }
 
@@ -233,6 +270,8 @@ fn reduce_finalize(@builtin(local_invocation_id) lid: vec3<u32>) {
         );
         let clean_min_t = select(0.0, sh_min_t[0], sh_min_t[0] < 1e20);
         let clean_max_t = select(0.0, sh_max_t[0], sh_max_t[0] > -1e20);
+        let pr = vel_partials_ro[params.vel_blocks];
+        let valid = select(0.0, 1.0, pr.fluid_count >= -0.5);
         stats_out = SimStats(
             sh_speed[0],
             max_pressure,
@@ -241,7 +280,15 @@ fn reduce_finalize(@builtin(local_invocation_id) lid: vec3<u32>) {
             clean_min_t,
             clean_max_t,
             sh_smoke[0],
-            0.0,
+            valid,
+            pr.max_speed,
+            pr.min_p,
+            pr.max_p - mean_p,
+            pr.sum_p,
+            pr.max_vort,
+            pr.min_temp,
+            pr.max_temp,
+            max(pr.fluid_count, 0.0),
         );
     }
 }

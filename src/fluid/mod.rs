@@ -21,6 +21,8 @@ mod tests_extra;
 mod tests_mg;
 #[cfg(test)]
 mod tests_solid;
+#[cfg(test)]
+mod tests_u4;
 mod thermal;
 
 use crate::config::{PressureSolverKind, SolverMode};
@@ -56,6 +58,8 @@ pub struct GpuFluid {
     pub solver_mode: SolverMode,
     pub pressure_solver: PressureSolverKind,
     pub rbgs_iters: u32,
+    pub viscosity: f32,
+    pub probe_uv: [f32; 2],
     pub boundary: BoundaryConfig,
 }
 
@@ -117,6 +121,8 @@ impl GpuFluid {
             solver_mode: SolverMode::Incompressible,
             pressure_solver: PressureSolverKind::Multigrid,
             rbgs_iters: DEFAULT_RBGS_ITERS,
+            viscosity: 0.0,
+            probe_uv: [-1.0, -1.0],
             boundary: BoundaryConfig::closed(),
         }
     }
@@ -239,8 +245,10 @@ impl GpuFluid {
             temp_max: TEMP_MAX,
             vel_blocks: self.buffers.vel_blocks,
             tracer_blocks: self.buffers.tracer_blocks,
+            viscosity: self.viscosity.max(0.0),
             _pad0: 0,
-            _pad1: 0,
+            probe_uv: self.probe_uv,
+            _pad1: [0; 2],
         };
         queue.write_buffer(&self.params_buf, 0, bytemuck::bytes_of(&params));
         queue.write_buffer(&self.source_buf, 0, bytemuck::bytes_of(&source));
@@ -301,6 +309,7 @@ impl GpuFluid {
                         rbgs_iters: self.rbgs_iters,
                         vorticity_eps,
                         buoyancy,
+                        viscosity: self.viscosity.max(0.0),
                         has_source,
                         has_emitters: self.emitter_count > 0,
                     },

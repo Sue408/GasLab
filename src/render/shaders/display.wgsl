@@ -34,7 +34,15 @@ struct SimStats {
     min_temp: f32,
     max_temp: f32,
     max_smoke: f32,
-    _pad: f32,
+    probe_valid: f32,
+    probe_u: f32,
+    probe_v: f32,
+    probe_p: f32,
+    probe_vort: f32,
+    probe_temp: f32,
+    probe_aux1: f32,
+    probe_aux2: f32,
+    probe_solid: f32,
 };
 
 @group(0) @binding(0) var<uniform> panel: PanelUniform;

@@ -17,11 +17,14 @@ use crate::ui::inspector::{
 use crate::ui::state::UiAction;
 use crate::ui::theme::Palette;
 use crate::ui::widgets::{label_row, seg_btn, segmented_pair, slider_row, status_pill};
+use crate::units::format_inflow_setting;
 
+#[allow(clippy::too_many_arguments)]
 pub fn draw_left_pane(
     ctx: &Context,
     layout: &WorkspaceLayout,
     solver_mode: SolverMode,
+    domain_m: f32,
     tool: &mut ToolState,
     scene: &mut SceneObjects,
     pal: Palette,
@@ -124,22 +127,35 @@ pub fn draw_left_pane(
                             .auto_shrink([false, false])
                             .show(ui, |ui| {
                                 ui.spacing_mut().item_spacing.y = 6.0;
-                                draw_tool_body(ui, pal, is_comp, tool, scene, sim.width(), actions);
+                                draw_tool_body(
+                                    ui,
+                                    pal,
+                                    solver_mode,
+                                    domain_m,
+                                    tool,
+                                    scene,
+                                    sim.width(),
+                                    actions,
+                                );
                             });
                     });
             });
         });
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_tool_body(
     ui: &mut egui::Ui,
     pal: Palette,
-    is_comp: bool,
+    solver_mode: SolverMode,
+    domain_m: f32,
     tool: &mut ToolState,
     scene: &mut SceneObjects,
     sim_width: f32,
     actions: &mut Vec<UiAction>,
 ) {
+    let is_comp = solver_mode == SolverMode::Compressible;
+    let px_to_cm = |px: f32| (px / sim_width.max(1.0)) * domain_m * 100.0;
     match tool.active {
         ToolKind::Tracer => {
             if !is_comp {
@@ -197,7 +213,7 @@ fn draw_tool_body(
                 ui,
                 pal,
                 "Radius",
-                format!("{:.0} px", tool.tracer_radius_px),
+                format!("{:.1} cm", px_to_cm(tool.tracer_radius_px)),
                 &mut tool.tracer_radius_px,
                 6.0..=42.0,
             );
@@ -206,8 +222,8 @@ fn draw_tool_body(
             slider_row(
                 ui,
                 pal,
-                "Strength",
-                format!("{:.2}", tool.stir_strength),
+                "Force",
+                format!("{:.2} m/s²", tool.stir_strength * domain_m),
                 &mut tool.stir_strength,
                 0.0..=2.0,
             );
@@ -215,7 +231,7 @@ fn draw_tool_body(
                 ui,
                 pal,
                 "Radius",
-                format!("{:.0} px", tool.stir_radius_px),
+                format!("{:.1} cm", px_to_cm(tool.stir_radius_px)),
                 &mut tool.stir_radius_px,
                 8.0..=52.0,
             );
@@ -232,19 +248,17 @@ fn draw_tool_body(
                 status_pill(ui, pal, l_lbl, pal.danger, vec2(w, 24.0));
                 status_pill(ui, pal, r_lbl, pal.accent, vec2(w, 24.0));
             });
-            slider_row(
-                ui,
-                pal,
-                "Power",
-                format!("{:.2}", tool.temp_power),
-                &mut tool.temp_power,
-                0.0..=2.5,
-            );
+            let (p_lbl, p_val) = if is_comp {
+                ("Pulse Δp", format!("+{:.0} kPa", tool.temp_power * 120.0))
+            } else {
+                ("Heat rate", format!("{:.0} K/s", tool.temp_power * 100.0))
+            };
+            slider_row(ui, pal, p_lbl, p_val, &mut tool.temp_power, 0.0..=2.5);
             slider_row(
                 ui,
                 pal,
                 "Radius",
-                format!("{:.0} px", tool.temp_radius_px),
+                format!("{:.1} cm", px_to_cm(tool.temp_radius_px)),
                 &mut tool.temp_radius_px,
                 8.0..=48.0,
             );
@@ -281,27 +295,19 @@ fn draw_tool_body(
                 &mut tool.solid_soft_landing_ms,
                 20.0..=300.0,
             );
-            draw_selected_solid(ui, pal, scene);
+            draw_selected_solid(ui, pal, scene, domain_m);
         }
         ToolKind::Boundary => {
             label_row(ui, pal, "Quick layout", "");
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 let w = (ui.available_width() - 8.0) / 3.0;
-                let ports = &scene.boundary.ports;
-                let is_closed = ports.is_empty();
-                let is_wind = ports.len() == 2
-                    && ports[0].kind == BoundaryKind::Inflow
-                    && ports[0].b0 == 0
-                    && ports[0].b1 == 64
-                    && ports[1].kind == BoundaryKind::Outflow
-                    && ports[1].b0 == 0
-                    && ports[1].b1 == 64;
-                let is_open = ports.len() == 1
-                    && ports[0].kind == BoundaryKind::Outflow
-                    && ports[0].b0 == 0
-                    && ports[0].b1 == 64;
-                if seg_btn(ui, pal, "Closed", is_closed, vec2(w, 24.0)) {
+                let p = &scene.boundary.ports;
+                let full = |i: usize, k| p[i].kind == k && p[i].b0 == 0 && p[i].b1 == 64;
+                let is_wind =
+                    p.len() == 2 && full(0, BoundaryKind::Inflow) && full(1, BoundaryKind::Outflow);
+                let is_open = p.len() == 1 && full(0, BoundaryKind::Outflow);
+                if seg_btn(ui, pal, "Closed", p.is_empty(), vec2(w, 24.0)) {
                     scene.reset_boundaries();
                 }
                 if seg_btn(ui, pal, "Wind", is_wind, vec2(w, 24.0)) {
@@ -325,23 +331,19 @@ fn draw_tool_body(
                 ui,
                 pal,
                 "Span width",
-                format!("{:.0}%", tool.boundary_brush_pct),
+                format!("{:.0} cm", tool.boundary_brush_pct * domain_m),
                 &mut tool.boundary_brush_pct,
                 5.0..=100.0,
             );
             if scene.selected_boundary_port().is_some() {
-                draw_selected_boundary(ui, pal, tool, scene);
+                draw_selected_boundary(ui, pal, solver_mode, domain_m, tool, scene);
             } else {
-                let lbl = if is_comp {
-                    "Inlet Ma / p0"
-                } else {
-                    "Inflow speed"
-                };
+                let lbl = if is_comp { "Inlet" } else { "Inflow" };
                 slider_row(
                     ui,
                     pal,
                     lbl,
-                    format!("{:.2}", tool.boundary_brush_speed),
+                    format_inflow_setting(tool.boundary_brush_speed, solver_mode, domain_m),
                     &mut tool.boundary_brush_speed,
                     0.10..=2.50,
                 );
@@ -365,49 +367,46 @@ fn draw_tool_body(
                     "Quick fill",
                     &format!("{emitter_count} / {MAX_EMITTERS}"),
                 );
+                let (em_m, em_t) = (tool.emitter_matter, tool.emitter_thermal);
                 let w4 = (ui.available_width() - 12.0) / 4.0;
+                let tmpls = [
+                    (
+                        "Smoke",
+                        MatterKind::Smoke,
+                        ThermalMode::Off,
+                        0.0,
+                        em_m == MatterKind::Smoke && em_t == ThermalMode::Off,
+                    ),
+                    (
+                        "Fuel",
+                        MatterKind::Fuel,
+                        ThermalMode::Off,
+                        0.65,
+                        em_m == MatterKind::Fuel && em_t == ThermalMode::Off,
+                    ),
+                    (
+                        "Fan",
+                        MatterKind::None,
+                        ThermalMode::Off,
+                        0.90,
+                        em_m == MatterKind::None
+                            && em_t == ThermalMode::Off
+                            && tool.emitter_jet_power > 0.0,
+                    ),
+                    (
+                        "Heat",
+                        MatterKind::None,
+                        ThermalMode::Heat,
+                        0.0,
+                        em_m == MatterKind::None && em_t != ThermalMode::Off,
+                    ),
+                ];
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
-                    if seg_btn(
-                        ui,
-                        pal,
-                        "Smoke",
-                        tool.emitter_matter == MatterKind::Smoke
-                            && tool.emitter_thermal == ThermalMode::Off,
-                        vec2(w4, 22.0),
-                    ) {
-                        tool.apply_emitter_template(MatterKind::Smoke, ThermalMode::Off, 0.0);
-                    }
-                    if seg_btn(
-                        ui,
-                        pal,
-                        "Fuel",
-                        tool.emitter_matter == MatterKind::Fuel
-                            && tool.emitter_thermal == ThermalMode::Off,
-                        vec2(w4, 22.0),
-                    ) {
-                        tool.apply_emitter_template(MatterKind::Fuel, ThermalMode::Off, 0.65);
-                    }
-                    if seg_btn(
-                        ui,
-                        pal,
-                        "Fan",
-                        tool.emitter_matter == MatterKind::None
-                            && tool.emitter_thermal == ThermalMode::Off
-                            && tool.emitter_jet_power > 0.0,
-                        vec2(w4, 22.0),
-                    ) {
-                        tool.apply_emitter_template(MatterKind::None, ThermalMode::Off, 0.90);
-                    }
-                    if seg_btn(
-                        ui,
-                        pal,
-                        "Heat",
-                        tool.emitter_matter == MatterKind::None
-                            && tool.emitter_thermal != ThermalMode::Off,
-                        vec2(w4, 22.0),
-                    ) {
-                        tool.apply_emitter_template(MatterKind::None, ThermalMode::Heat, 0.0);
+                    for (lbl, m, th, jet, act) in tmpls {
+                        if seg_btn(ui, pal, lbl, act, vec2(w4, 22.0)) {
+                            tool.apply_emitter_template(m, th, jet);
+                        }
                     }
                 });
                 label_row(ui, pal, "Matter", tool.emitter_matter.label());

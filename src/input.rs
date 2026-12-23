@@ -20,6 +20,9 @@ pub enum DragMode {
         offset: [f32; 2],
         prev_center: [f32; 2],
     },
+    RotateSolid {
+        idx: usize,
+    },
     CreateEmitter {
         origin: [f32; 2],
     },
@@ -36,6 +39,18 @@ pub enum DragMode {
     },
     PaintBoundary,
     EraseBoundary,
+}
+
+/// Returns the UV position of the direct-manipulation rotation handle for a non-circle obstacle.
+pub fn solid_rot_handle_uv(shape: &ShapeGpu, sim_side_pt: f32) -> Option<[f32; 2]> {
+    if shape.is_circle() || shape.meta[0] == 0 {
+        return None;
+    }
+    let c = shape.center();
+    let cs = shape.xform[0];
+    let sn = shape.xform[1];
+    let stem = shape.geom[2].max(0.03) + 18.0 / sim_side_pt.max(120.0);
+    Some([c[0] + cs * stem, c[1] + sn * stem])
 }
 
 #[derive(Debug, Default, Clone)]
@@ -144,6 +159,16 @@ impl CanvasInputState {
             DragMode::MoveSolid { idx, offset, .. } => {
                 if let Some(shape) = scene.shapes.get_mut(idx) {
                     shape.set_center([pos[0] - offset[0], pos[1] - offset[1]]);
+                }
+            }
+            DragMode::RotateSolid { idx } => {
+                if let Some(shape) = scene.shapes.get_mut(idx) {
+                    let c = shape.center();
+                    let dx = pos[0] - c[0];
+                    let dy = pos[1] - c[1];
+                    if dx * dx + dy * dy > 1e-6 {
+                        shape.set_angle_deg(dy.atan2(dx).to_degrees());
+                    }
                 }
             }
             DragMode::MoveEmitter { idx, offset } => {
@@ -284,6 +309,17 @@ impl CanvasInputState {
         let Some(pos) = self.pointer_uv else { return };
         match tool.active {
             ToolKind::Solid => {
+                if let Some(sel) = scene.selected_solid_idx()
+                    && let Some(h) = solid_rot_handle_uv(&scene.shapes[sel], sim_side_pt)
+                {
+                    let hit_r = 12.0 / sim_side_pt.max(120.0);
+                    let dx = pos[0] - h[0];
+                    let dy = pos[1] - h[1];
+                    if dx * dx + dy * dy <= hit_r * hit_r {
+                        self.drag = DragMode::RotateSolid { idx: sel };
+                        return;
+                    }
+                }
                 if let Some(idx) = scene.shapes.iter().rposition(|s| s.contains(pos)) {
                     scene.selection = Some(Selection::Solid(idx));
                     let c = scene.shapes[idx].center();

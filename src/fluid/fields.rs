@@ -49,8 +49,10 @@ pub struct SimParamsUniform {
     pub temp_max: f32,
     pub vel_blocks: u32,
     pub tracer_blocks: u32,
+    pub viscosity: f32,
     pub _pad0: u32,
-    pub _pad1: u32,
+    pub probe_uv: [f32; 2],
+    pub _pad1: [u32; 2],
 }
 
 #[repr(C)]
@@ -97,7 +99,15 @@ pub struct SimStats {
     pub min_temp: f32,
     pub max_temp: f32,
     pub max_smoke: f32,
-    pub _pad: f32,
+    pub probe_valid: f32,
+    pub probe_u: f32,
+    pub probe_v: f32,
+    pub probe_p: f32,
+    pub probe_vort: f32,
+    pub probe_temp: f32,
+    pub probe_aux1: f32,
+    pub probe_aux2: f32,
+    pub probe_solid: f32,
 }
 
 #[repr(C)]
@@ -174,7 +184,7 @@ impl FluidBuffers {
             vel_partials: create_zeroed_storage_buffer(
                 device,
                 "vel-reduce-partials",
-                u64::from(vel_blocks) * std::mem::size_of::<VelPartialBlock>() as u64,
+                u64::from(vel_blocks + 1) * std::mem::size_of::<VelPartialBlock>() as u64,
                 empty,
             ),
             tracer_partials: create_zeroed_storage_buffer(
@@ -263,9 +273,9 @@ mod tests {
 
     #[test]
     fn uniform_and_stats_layouts_match_wgsl() {
-        assert_eq!(std::mem::size_of::<SimParamsUniform>(), 48);
+        assert_eq!(std::mem::size_of::<SimParamsUniform>(), 64);
         assert_eq!(std::mem::size_of::<SourceUniform>(), 64);
-        assert_eq!(std::mem::size_of::<SimStats>(), 32);
+        assert_eq!(std::mem::size_of::<SimStats>(), 64);
         assert_eq!(std::mem::size_of::<VelPartialBlock>(), 32);
     }
 

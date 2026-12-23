@@ -76,6 +76,7 @@ impl App {
         let mode_changed = rt.fluid.solver_mode != self.s.sim.solver_mode;
         rt.fluid.solver_mode = self.s.sim.solver_mode;
         rt.fluid.pressure_solver = self.s.sim.pressure_solver;
+        rt.fluid.viscosity = self.s.sim.viscosity;
         rt.fluid.boundary = self.s.scene.boundary.clone();
 
         let now = Instant::now();
@@ -238,6 +239,7 @@ impl App {
         rt.fluid
             .write_boundary_uniform(&rt.gpu.queue, bc_hover, bc_sel);
 
+        rt.fluid.probe_uv = self.s.canvas_input.pointer_uv.unwrap_or([-1.0, -1.0]);
         if let Some((src_uniform, has_source)) = source_step {
             rt.fluid.write_step_uniforms(
                 &rt.gpu.queue,
@@ -255,6 +257,20 @@ impl App {
                     has_source,
                 );
             }
+            rt.fluid.schedule_stats_copy(&mut encoder);
+        } else {
+            // Even when paused, refresh the 64B live physics probe under the cursor.
+            rt.fluid.write_step_uniforms(
+                &rt.gpu.queue,
+                FIXED_DT,
+                self.s.sim.vorticity,
+                self.s.sim.buoyancy,
+                self.s.sim.temp_relax,
+                crate::fluid::fields::SourceUniform::default(),
+            );
+            rt.fluid
+                .write_boundary_uniform(&rt.gpu.queue, bc_hover, bc_sel);
+            rt.fluid.encode_reduce(&mut encoder);
             rt.fluid.schedule_stats_copy(&mut encoder);
         }
 

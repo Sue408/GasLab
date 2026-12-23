@@ -26,6 +26,7 @@ use crate::tool::{ToolKind, ToolState};
 use crate::ui::state::{RightTab, UiState, UiTheme};
 use crate::ui::theme::Palette;
 use crate::ui::widgets::icon_btn;
+use crate::units::format_topbar_science;
 
 pub use crate::ui::state::UiAction;
 
@@ -51,6 +52,7 @@ pub fn build_ui(
     fps: f32,
 ) -> UiOutput {
     let pal = Palette::for_theme(ui_state.theme);
+    let domain_m = projects.active.domain_length_m;
     let mut actions = Vec::new();
 
     overlays::draw_emitter_overlays(
@@ -62,10 +64,27 @@ pub fn build_ui(
         hovered_emitter,
         tool.active == ToolKind::Emitter,
     );
+    overlays::draw_selected_solid_handle(
+        ctx,
+        layout,
+        scene.selected_solid_idx().map(|i| scene.shapes[i]),
+        tool.active == ToolKind::Solid,
+        ui_state.chamber_mode.is_light(),
+    );
 
     draw_chamber_border(ctx, layout, pal);
-    let (preset_anchor_x, regime_anchor_x) =
-        draw_topbar(ctx, layout, sim, ui_state, projects, fps, pal, &mut actions);
+    let (preset_anchor_x, regime_anchor_x) = draw_topbar(
+        ctx,
+        layout,
+        sim,
+        scene,
+        ui_state,
+        projects,
+        stats,
+        fps,
+        pal,
+        &mut actions,
+    );
     canvas_hud::draw_canvas_hud(
         ctx,
         layout,
@@ -76,11 +95,32 @@ pub fn build_ui(
         ui_state.note_open,
         ui_state.toast_msg.as_deref(),
         stats,
+        domain_m,
         pal,
         &mut actions,
     );
-    panels::draw_left_pane(ctx, layout, sim.solver_mode, tool, scene, pal, &mut actions);
-    diag::draw_right_pane(ctx, layout, sim, views, ui_state, stats, pal, &mut actions);
+    panels::draw_left_pane(
+        ctx,
+        layout,
+        sim.solver_mode,
+        domain_m,
+        tool,
+        scene,
+        pal,
+        &mut actions,
+    );
+    diag::draw_right_pane(
+        ctx,
+        layout,
+        sim,
+        views,
+        scene,
+        ui_state,
+        stats,
+        domain_m,
+        pal,
+        &mut actions,
+    );
     dock::draw_floating_dock(
         ctx,
         layout,
@@ -144,8 +184,10 @@ fn draw_topbar(
     ctx: &Context,
     layout: &WorkspaceLayout,
     sim: &SimConfig,
+    scene: &SceneObjects,
     ui_state: &UiState,
     projects: &ProjectStore,
+    stats: SimStats,
     fps: f32,
     pal: Palette,
     actions: &mut Vec<UiAction>,
@@ -293,6 +335,23 @@ fn draw_topbar(
                             {
                                 actions.push(UiAction::SaveCurrentProject);
                             }
+                        }
+
+                        // Subtle center dimensionless science strip on wide windows
+                        if layout.screen_pt[0] >= 1080.0 {
+                            let sci = format_topbar_science(
+                                sim,
+                                scene,
+                                stats,
+                                projects.active.domain_length_m,
+                            );
+                            ui.painter().text(
+                                rect.center(),
+                                Align2::CENTER_CENTER,
+                                sci,
+                                FontId::monospace(10.5),
+                                pal.muted,
+                            );
                         }
 
                         // Right-aligned controls
