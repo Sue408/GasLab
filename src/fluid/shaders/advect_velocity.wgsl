@@ -9,8 +9,15 @@ struct SimParams {
     temp_max: f32,
     vel_blocks: u32,
     tracer_blocks: u32,
-    _pad0: u32,
-    _pad1: u32,
+    viscosity: f32,
+    fuel_max: f32,
+    burn_expansion: f32,
+    full_solid: f32,
+    probe_uv: vec2<f32>,
+    thermal_diff: f32,
+    fuel_diff: f32,
+    solver_mode: u32,
+    diff_substeps: u32,
 };
 
 struct BoundaryUniform {
@@ -22,7 +29,6 @@ struct BoundaryUniform {
     bins: array<vec4<f32>, 64>,
 };
 
-const FULL_SOLID: f32 = 0.98;
 
 @group(0) @binding(0) var<uniform> params: SimParams;
 @group(0) @binding(1) var<storage, read> u_in: array<f32>;
@@ -84,7 +90,7 @@ fn edge_bin_rel(edge: u32, rel_t: f32) -> f32 {
 }
 
 fn is_solid_cell(i: u32, j: u32) -> bool {
-    return solid_fraction[j * params.vel_n + i] >= FULL_SOLID;
+    return solid_fraction[j * params.vel_n + i] >= params.full_solid;
 }
 
 fn is_solid_rel(rel: vec2<f32>) -> bool {

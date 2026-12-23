@@ -338,7 +338,13 @@ impl SolidUniform {
         shapes: &[ShapeGpu],
         preview: Option<ShapeGpu>,
     ) -> Self {
-        let has_moving = shapes.iter().take(MAX_SOLID_SHAPES).any(|s| {
+        assert!(
+            shapes.len() <= MAX_SOLID_SHAPES,
+            "shape count {} exceeds MAX_SOLID_SHAPES {}",
+            shapes.len(),
+            MAX_SOLID_SHAPES
+        );
+        let has_moving = shapes.iter().any(|s| {
             let v = s.velocity();
             v[0] * v[0] + v[1] * v[1] > 1e-6
         });
@@ -349,7 +355,7 @@ impl SolidUniform {
             dx: 1.0 / vel_n as f32,
             tau_land: tau_land_sec.clamp(0.02, 0.30),
             tau_drag: DEFAULT_DRAG_TAU_SEC,
-            shape_count: shapes.len().min(MAX_SOLID_SHAPES) as u32,
+            shape_count: shapes.len() as u32,
             moving_flag: u32::from(has_moving),
             preview: preview.unwrap_or_else(ShapeGpu::none),
             shapes: [ShapeGpu::none(); MAX_SOLID_SHAPES],

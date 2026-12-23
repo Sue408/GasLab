@@ -64,10 +64,9 @@ fn wind_tunnel_uniform_flow_converges_for_mg_and_rbsor() {
         fluid.pressure_solver = solver;
         fluid.rbgs_iters = iters;
         fluid.boundary = BoundaryConfig::wind_tunnel(inflow_u);
+        fluid.write_boundary_uniform(&queue, None, None);
 
         let idle = SourceUniform {
-            vel_n: dims.vel_n,
-            tracer_n: dims.tracer_n,
             ..Default::default()
         };
         fluid.write_solid_uniform(&queue, FIXED_DT, 0.02, &[], None);
@@ -101,9 +100,8 @@ fn wind_tunnel_with_cylinder_conserves_flux_and_stays_divergence_free() {
 
     let mut fluid = GpuFluid::new(&device, dims);
     fluid.boundary = BoundaryConfig::wind_tunnel(inflow_u);
+    fluid.write_boundary_uniform(&queue, None, None);
     let idle = SourceUniform {
-        vel_n: dims.vel_n,
-        tracer_n: dims.tracer_n,
         ..Default::default()
     };
 
@@ -132,6 +130,7 @@ fn outflow_boundary_flushes_tracer_cleanly_without_edge_sticking() {
     let dims = GridDims::new(64, 64);
     let mut fluid = GpuFluid::new(&device, dims);
     fluid.boundary = BoundaryConfig::wind_tunnel(1.8);
+    fluid.write_boundary_uniform(&queue, None, None);
 
     let cyan = srgb_to_oklab([98.0 / 255.0, 234.0 / 255.0, 211.0 / 255.0]);
     let puff = SourceUniform {
@@ -142,8 +141,6 @@ fn outflow_boundary_flushes_tracer_cleanly_without_edge_sticking() {
         color_oklab: cyan,
         mode: 1,
         dt: FIXED_DT * 4.0,
-        vel_n: dims.vel_n,
-        tracer_n: dims.tracer_n,
         ..Default::default()
     };
     fluid.write_solid_uniform(&queue, FIXED_DT, 0.02, &[], None);
@@ -165,8 +162,6 @@ fn outflow_boundary_flushes_tracer_cleanly_without_edge_sticking() {
     );
 
     let idle = SourceUniform {
-        vel_n: dims.vel_n,
-        tracer_n: dims.tracer_n,
         ..Default::default()
     };
     fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.0, 0.0, idle);
@@ -205,10 +200,9 @@ fn partial_wall_nozzle_and_vent_conserve_flux_and_stay_divergence_free() {
     fluid
         .boundary
         .paint_span(BoundaryEdge::Top, 40, 56, BoundaryKind::Outflow, 0.0, None);
+    fluid.write_boundary_uniform(&queue, None, None);
 
     let idle = SourceUniform {
-        vel_n: dims.vel_n,
-        tracer_n: dims.tracer_n,
         ..Default::default()
     };
     fluid.write_solid_uniform(&queue, FIXED_DT, 0.02, &[], None);
@@ -256,10 +250,9 @@ fn covering_inflow_with_outflow_on_same_edge_stays_stable_without_oscillation() 
     let dims = GridDims::new(512, 512);
     let mut fluid = GpuFluid::new(&device, dims);
     fluid.boundary = BoundaryConfig::wind_tunnel(0.85);
+    fluid.write_boundary_uniform(&queue, None, None);
 
     let idle = SourceUniform {
-        vel_n: dims.vel_n,
-        tracer_n: dims.tracer_n,
         ..Default::default()
     };
     fluid.write_solid_uniform(&queue, FIXED_DT, 0.02, &[], None);

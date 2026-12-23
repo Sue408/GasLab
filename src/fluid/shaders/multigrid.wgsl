@@ -9,8 +9,15 @@ struct SimParams {
     temp_max: f32,
     vel_blocks: u32,
     tracer_blocks: u32,
-    _pad0: u32,
-    _pad1: u32,
+    viscosity: f32,
+    fuel_max: f32,
+    burn_expansion: f32,
+    full_solid: f32,
+    probe_uv: vec2<f32>,
+    thermal_diff: f32,
+    fuel_diff: f32,
+    solver_mode: u32,
+    diff_substeps: u32,
 };
 
 struct MgLevelParams {
@@ -29,7 +36,6 @@ struct BoundaryUniform {
     bins: array<vec4<f32>, 64>,
 };
 
-const FULL_SOLID: f32 = 0.98;
 const DIAG_EPS: f32 = 1e-6;
 
 // --- Group 0: Init finest level from div + solid_fraction ---
@@ -40,7 +46,7 @@ const DIAG_EPS: f32 = 1e-6;
 @group(0) @binding(4) var<storage, read_write> faces_finest: array<vec2<f32>>;
 
 fn is_solid_fine(i: u32, j: u32, n: u32) -> bool {
-    return solid_fraction[j * n + i] >= FULL_SOLID;
+    return solid_fraction[j * n + i] >= sim_params.full_solid;
 }
 
 @compute @workgroup_size(8, 8)
@@ -84,10 +90,7 @@ fn mg_coarsen_faces(@builtin(global_invocation_id) gid: vec3<u32>) {
     let fi = ci * 2u;
     let fj = cj * 2u;
 
-    // Average boundary face conductances of the 2x2 block:
-    // - Keeps 1-cell narrow slits open (0.5 > 0)
-    // - Seals any 1-cell thin wall (both sides zero -> 0.0)
-    // - Preserves exact 2D Laplacian scaling with sum-restriction R
+    // Average boundary face conductances of the 2x2 block.
     let wx = select(
         0.0,
         0.5 * (faces_in[fj * nf + (fi + 1u)].x + faces_in[(fj + 1u) * nf + (fi + 1u)].x),
@@ -152,11 +155,11 @@ fn mg_smooth_jacobi(@builtin(global_invocation_id) gid: vec3<u32>) {
     let wl = select(0.0, faces_lvl[idx - 1u].x, i > 0u);
     let wu = select(0.0, faces_lvl[idx - n].y, j > 0u);
     let interior_diag = (wl + wr) + (wu + wd);
-    if interior_diag < DIAG_EPS {
+    let diag = interior_diag + open_diag_smooth(i, j, n);
+    if diag < DIAG_EPS {
         x_lvl_out[idx] = 0.0;
         return;
     }
-    let diag = interior_diag + open_diag_smooth(i, j, n);
 
     var xl = 0.0;
     var xr = 0.0;
@@ -173,34 +176,33 @@ fn mg_smooth_jacobi(@builtin(global_invocation_id) gid: vec3<u32>) {
     x_lvl_out[idx] = cur * (1.0 - lvl.omega) + jac * lvl.omega;
 }
 
-// --- Group 0: Symmetric coarsest 4x4 solver (in-place read_write x_coarse) ---
+// --- Group 0: Symmetric coarsest 16x16 solver (single workgroup, shared memory) ---
 @group(0) @binding(1) var<storage, read_write> x_coarse_rw: array<f32>;
 @group(0) @binding(2) var<storage, read> rhs_coarse_in: array<f32>;
 @group(0) @binding(3) var<storage, read> faces_coarse_in: array<vec2<f32>>;
 @group(0) @binding(4) var<uniform> bc_coarse: BoundaryUniform;
 
 fn edge_open_frac_coarse(edge: u32, cell_idx: u32) -> f32 {
-    let k0 = cell_idx * 16u;
+    let k0 = cell_idx * 4u;
     var open = 0u;
-    for (var d = 0u; d < 16u; d += 1u) {
+    for (var d = 0u; d < 4u; d += 1u) {
         if bc_coarse.bins[k0 + d][edge] < 0.0 {
             open += 1u;
         }
     }
-    return f32(open) / 16.0;
+    return f32(open) / 4.0;
 }
 
-var<workgroup> sh_x0: array<f32, 16>;
-var<workgroup> sh_x1: array<f32, 16>;
-var<workgroup> sh_rhs: array<f32, 16>;
-var<workgroup> sh_faces: array<vec2<f32>, 16>;
+var<workgroup> sh_x0: array<f32, 256>;
+var<workgroup> sh_x1: array<f32, 256>;
+var<workgroup> sh_rhs: array<f32, 256>;
+var<workgroup> sh_faces: array<vec2<f32>, 256>;
 
-// Solves the 4x4 coarsest grid in a single workgroup dispatch using symmetric Weighted Jacobi.
-@compute @workgroup_size(4, 4)
+@compute @workgroup_size(16, 16)
 fn mg_solve_coarsest(@builtin(local_invocation_id) lid: vec3<u32>) {
     let i = lid.x;
     let j = lid.y;
-    let idx = j * 4u + i;
+    let idx = j * 16u + i;
     sh_x0[idx] = x_coarse_rw[idx];
     sh_rhs[idx] = rhs_coarse_in[idx];
     sh_faces[idx] = faces_coarse_in[idx];
@@ -210,20 +212,21 @@ fn mg_solve_coarsest(@builtin(local_invocation_id) lid: vec3<u32>) {
     let wr = f_self.x;
     let wd = f_self.y;
     let wl = select(0.0, sh_faces[idx - 1u].x, i > 0u);
-    let wu = select(0.0, sh_faces[idx - 4u].y, j > 0u);
+    let wu = select(0.0, sh_faces[idx - 16u].y, j > 0u);
     let interior_diag = (wl + wr) + (wu + wd);
     var extra = 0.0;
     if (bc_coarse.flags & 1u) != 0u {
         if i == 0u { extra += 2.0 * edge_open_frac_coarse(0u, j); }
-        if i == 3u { extra += 2.0 * edge_open_frac_coarse(1u, j); }
+        if i == 15u { extra += 2.0 * edge_open_frac_coarse(1u, j); }
         if j == 0u { extra += 2.0 * edge_open_frac_coarse(2u, i); }
-        if j == 3u { extra += 2.0 * edge_open_frac_coarse(3u, i); }
+        if j == 15u { extra += 2.0 * edge_open_frac_coarse(3u, i); }
     }
-    let diag = select(0.0, interior_diag + extra, interior_diag >= DIAG_EPS);
+    let total_diag = interior_diag + extra;
+    let diag = select(0.0, total_diag, total_diag >= DIAG_EPS);
     let w = lvl.omega;
     let one_m_w = 1.0 - w;
 
-    for (var pair = 0u; pair < 24u; pair += 1u) {
+    for (var pair = 0u; pair < 256u; pair += 1u) {
         if diag < DIAG_EPS {
             sh_x1[idx] = 0.0;
         } else {
@@ -233,8 +236,8 @@ fn mg_solve_coarsest(@builtin(local_invocation_id) lid: vec3<u32>) {
             var xd = 0.0;
             if wl > 0.0 { xl = wl * sh_x0[idx - 1u]; }
             if wr > 0.0 { xr = wr * sh_x0[idx + 1u]; }
-            if wu > 0.0 { xu = wu * sh_x0[idx - 4u]; }
-            if wd > 0.0 { xd = wd * sh_x0[idx + 4u]; }
+            if wu > 0.0 { xu = wu * sh_x0[idx - 16u]; }
+            if wd > 0.0 { xd = wd * sh_x0[idx + 16u]; }
             let jac = (((xl + xr) + (xu + xd)) + sh_rhs[idx]) / diag;
             sh_x1[idx] = sh_x0[idx] * one_m_w + jac * w;
         }
@@ -249,8 +252,8 @@ fn mg_solve_coarsest(@builtin(local_invocation_id) lid: vec3<u32>) {
             var xd = 0.0;
             if wl > 0.0 { xl = wl * sh_x1[idx - 1u]; }
             if wr > 0.0 { xr = wr * sh_x1[idx + 1u]; }
-            if wu > 0.0 { xu = wu * sh_x1[idx - 4u]; }
-            if wd > 0.0 { xd = wd * sh_x1[idx + 4u]; }
+            if wu > 0.0 { xu = wu * sh_x1[idx - 16u]; }
+            if wd > 0.0 { xd = wd * sh_x1[idx + 16u]; }
             let jac = (((xl + xr) + (xu + xd)) + sh_rhs[idx]) / diag;
             sh_x0[idx] = sh_x1[idx] * one_m_w + jac * w;
         }
@@ -298,10 +301,6 @@ fn mg_compute_residual(@builtin(global_invocation_id) gid: vec3<u32>) {
     let wl = select(0.0, faces_res_in[idx - 1u].x, i > 0u);
     let wu = select(0.0, faces_res_in[idx - n].y, j > 0u);
     let interior_diag = (wl + wr) + (wu + wd);
-    if interior_diag < DIAG_EPS {
-        res_out[idx] = 0.0;
-        return;
-    }
     var extra = 0.0;
     if (bc_res.flags & 1u) != 0u {
         if i == 0u { extra += 2.0 * edge_open_frac_res(0u, j, n); }
@@ -310,6 +309,10 @@ fn mg_compute_residual(@builtin(global_invocation_id) gid: vec3<u32>) {
         if j + 1u == n { extra += 2.0 * edge_open_frac_res(3u, i, n); }
     }
     let diag = interior_diag + extra;
+    if diag < DIAG_EPS {
+        res_out[idx] = 0.0;
+        return;
+    }
 
     var xl = 0.0;
     var xr = 0.0;
@@ -391,7 +394,11 @@ fn mg_prolongate_add(@builtin(global_invocation_id) gid: vec3<u32>) {
     let f_diag = f_self.x
         + f_self.y
         + select(0.0, faces_fine_prol[f_idx - 1u].x, fi > 0u)
-        + select(0.0, faces_fine_prol[f_idx - nf].y, fj > 0u);
+        + select(0.0, faces_fine_prol[f_idx - nf].y, fj > 0u)
+        + select(0.0, 2.0 * edge_open_frac_prol(0u, fj, nf), fi == 0u)
+        + select(0.0, 2.0 * edge_open_frac_prol(1u, fj, nf), fi + 1u == nf)
+        + select(0.0, 2.0 * edge_open_frac_prol(2u, fi, nf), fj == 0u)
+        + select(0.0, 2.0 * edge_open_frac_prol(3u, fi, nf), fj + 1u == nf);
     if f_diag < DIAG_EPS {
         x_fine_prol[f_idx] = 0.0;
         return;

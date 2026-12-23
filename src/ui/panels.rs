@@ -4,8 +4,9 @@ use egui::{
 };
 
 use crate::config::SolverMode;
-use crate::fluid::boundary::{BoundaryConfig, BoundaryKind};
+use crate::fluid::boundary::{BoundaryConfig, BoundaryKind, InflowMode};
 use crate::layout::WorkspaceLayout;
+use crate::scales::{DT_SCALE_K, HEAT_SOURCE_RATE_SIM, format_inflow_setting_explicit};
 use crate::scene::{SceneObjects, Selection};
 use crate::tool::{SolidShapeKind, ToolKind, ToolState, TracerBrushMode};
 use crate::ui::color_picker::draw_smoke_color_picker;
@@ -16,7 +17,6 @@ use crate::ui::inspector::{
 use crate::ui::state::UiAction;
 use crate::ui::theme::{Palette, font_semibold};
 use crate::ui::widgets::{action_btn, seg_btn, segmented_pair, slider_row, surface_card};
-use crate::units::format_inflow_setting;
 
 #[allow(clippy::too_many_arguments)]
 pub fn draw_left_pane(
@@ -252,8 +252,8 @@ fn draw_tool_body(
                 slider_row(
                     ui,
                     pal,
-                    "Force",
-                    format!("{:.2} m/s²", tool.stir_strength * domain_m),
+                    "Impulse gain",
+                    format!("{:.2}×", tool.stir_strength),
                     &mut tool.stir_strength,
                     0.0..=2.0,
                 );
@@ -274,9 +274,10 @@ fn draw_tool_body(
                 "Thermal Brush"
             };
             let (p_lbl, p_val) = if is_comp {
-                ("Pulse Δp", format!("+{:.0} kPa", tool.temp_power * 120.0))
+                ("Pulse strength", format!("{:.2}×", tool.temp_power))
             } else {
-                ("Heat rate", format!("{:.0} K/s", tool.temp_power * 100.0))
+                let rate = tool.temp_power * HEAT_SOURCE_RATE_SIM * DT_SCALE_K;
+                ("Heat rate", format!("{rate:.0} K/s"))
             };
             surface_card(ui, pal, title, None, |ui| {
                 slider_row(ui, pal, p_lbl, p_val, &mut tool.temp_power, 0.0..=2.5);
@@ -346,7 +347,10 @@ fn draw_tool_body(
                         scene.reset_boundaries();
                     }
                     if seg_btn(ui, pal, "Wind", is_wind, vec2(w, 28.0)) {
-                        scene.boundary = BoundaryConfig::wind_tunnel(tool.boundary_brush_speed);
+                        scene.boundary = BoundaryConfig::wind_tunnel_mode(
+                            tool.boundary_brush_speed,
+                            tool.boundary_brush_mode,
+                        );
                         scene.selection = Some(Selection::Boundary(0));
                     }
                     if seg_btn(ui, pal, "Open", is_open, vec2(w, 28.0)) {
@@ -377,15 +381,36 @@ fn draw_tool_body(
                         &mut tool.boundary_brush_pct,
                         5.0..=100.0,
                     );
+                    if is_comp {
+                        segmented_pair(
+                            ui,
+                            pal,
+                            ("Plenum", InflowMode::TotalPressurePlenum),
+                            ("Mach", InflowMode::MachFreestream),
+                            &mut tool.boundary_brush_mode,
+                        );
+                    }
                     if scene.selected_boundary_port().is_none() {
                         let lbl = if is_comp { "Inlet" } else { "Inflow" };
+                        let speed_max = if is_comp
+                            && tool.boundary_brush_mode == InflowMode::TotalPressurePlenum
+                        {
+                            1.15
+                        } else {
+                            2.50
+                        };
                         slider_row(
                             ui,
                             pal,
                             lbl,
-                            format_inflow_setting(tool.boundary_brush_speed, solver_mode, domain_m),
+                            format_inflow_setting_explicit(
+                                tool.boundary_brush_speed,
+                                solver_mode,
+                                tool.boundary_brush_mode,
+                                domain_m,
+                            ),
                             &mut tool.boundary_brush_speed,
-                            0.10..=2.50,
+                            0.10..=speed_max,
                         );
                     }
                     if scene.boundary.inflow_blocked_by_no_outflow() {
@@ -403,9 +428,9 @@ fn draw_tool_body(
         ToolKind::Emitter => {
             let emitter_count = scene.emitters.len();
             if scene.selected_emitter_idx().is_some() {
-                draw_selected_emitter(ui, pal, scene, sim_width, time_sec);
+                draw_selected_emitter(ui, pal, solver_mode, scene, sim_width, time_sec);
             } else {
-                draw_emitter_create_cards(ui, pal, tool, emitter_count, time_sec);
+                draw_emitter_create_cards(ui, pal, solver_mode, tool, emitter_count, time_sec);
             }
 
             if emitter_count > 0

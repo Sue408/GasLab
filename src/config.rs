@@ -162,7 +162,7 @@ impl Default for SimConfig {
             vel_grid: 512,
             tracer_grid: 1024,
             pressure_solver: PressureSolverKind::Multigrid,
-            buoyancy: 1.0,
+            buoyancy: 1.7,
             temp_relax: 0.15,
             vorticity: 0.60,
             viscosity: 0.0,

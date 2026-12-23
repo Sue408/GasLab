@@ -1,18 +1,18 @@
 use egui::vec2;
 
 use crate::config::SolverMode;
-use crate::fluid::boundary::BoundaryKind;
+use crate::fluid::boundary::{BoundaryKind, InflowMode};
 use crate::fluid::emitter::{
     MAX_EMITTERS, MAX_HEAT_POWER, MAX_JET_POWER, MAX_MATTER_RATE, MatterKind, ThermalMode,
 };
 use crate::fluid::fields::srgb_to_oklab;
+use crate::scales::format_inflow_setting_explicit;
 use crate::scene::{SceneObjects, Selection};
 use crate::tool::{SmokeColorConfig, ToolState, rgb_u8_to_f32};
 use crate::ui::color_picker::draw_smoke_color_picker;
 use crate::ui::icons::Icon;
 use crate::ui::theme::Palette;
 use crate::ui::widgets::{action_btn, label_row, seg_btn, slider_row, surface_card};
-use crate::units::format_inflow_setting;
 
 pub fn draw_selected_solid(
     ui: &mut egui::Ui,
@@ -123,22 +123,60 @@ pub fn draw_selected_boundary(
         }
 
         if port.kind == BoundaryKind::Inflow {
-            let mut spd = port.speed;
+            if solver_mode == SolverMode::Compressible {
+                let mut mode = port.inflow_mode;
+                let old_mode = mode;
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    let w = (ui.available_width() - 6.0) * 0.5;
+                    if seg_btn(
+                        ui,
+                        pal,
+                        "Total pressure",
+                        mode == InflowMode::TotalPressurePlenum,
+                        vec2(w, 26.0),
+                    ) {
+                        mode = InflowMode::TotalPressurePlenum;
+                    }
+                    if seg_btn(
+                        ui,
+                        pal,
+                        "Mach freestream",
+                        mode == InflowMode::MachFreestream,
+                        vec2(w, 26.0),
+                    ) {
+                        mode = InflowMode::MachFreestream;
+                    }
+                });
+                if mode != old_mode {
+                    scene.boundary.set_port_inflow_mode(idx, mode);
+                }
+            }
+            let active_mode = scene.boundary.ports[idx].inflow_mode;
             let lbl = if solver_mode == SolverMode::Compressible {
                 "Inlet"
             } else {
                 "Speed"
             };
+            let speed_max = if solver_mode == SolverMode::Compressible
+                && active_mode == InflowMode::TotalPressurePlenum
+            {
+                1.15
+            } else {
+                2.50
+            };
+            let mut spd = scene.boundary.ports[idx].speed;
             slider_row(
                 ui,
                 pal,
                 lbl,
-                format_inflow_setting(spd, solver_mode, domain_m),
+                format_inflow_setting_explicit(spd, solver_mode, active_mode, domain_m),
                 &mut spd,
-                0.10..=2.50,
+                0.10..=speed_max,
             );
             scene.boundary.set_port_speed(idx, spd);
             tool.boundary_brush_speed = spd;
+            tool.boundary_brush_mode = active_mode;
         }
 
         ui.horizontal(|ui| {
@@ -165,10 +203,12 @@ pub fn draw_selected_boundary(
 pub fn draw_emitter_create_cards(
     ui: &mut egui::Ui,
     pal: Palette,
+    solver_mode: SolverMode,
     tool: &mut ToolState,
     emitter_count: usize,
     time_sec: f32,
 ) {
+    let is_comp = solver_mode == SolverMode::Compressible;
     let count_badge = format!("{emitter_count} / {MAX_EMITTERS}");
     surface_card(ui, pal, "Quick Presets", Some(&count_badge), |ui| {
         let (em_m, em_t) = (tool.emitter_matter, tool.emitter_thermal);
@@ -208,11 +248,23 @@ pub fn draw_emitter_create_cards(
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             for (lbl, m, th, jet, act) in tmpls {
-                if seg_btn(ui, pal, lbl, act, vec2(w4, 28.0)) {
-                    tool.apply_emitter_template(m, th, jet);
-                }
+                let enabled = !(is_comp && m == MatterKind::Fuel);
+                ui.add_enabled_ui(enabled, |ui| {
+                    if seg_btn(ui, pal, lbl, act, vec2(w4, 28.0)) {
+                        tool.apply_emitter_template(m, th, jet);
+                    }
+                })
+                .response
+                .on_disabled_hover_text("Fuel combustion is available in Low-Mach mode only");
             }
         });
+        if is_comp {
+            ui.label(
+                egui::RichText::new("Supersonic mode: smoke, thermal and jet channels only.")
+                    .size(11.5)
+                    .color(pal.mach),
+            );
+        }
     });
 
     surface_card(ui, pal, "Matter", Some(tool.emitter_matter.label()), |ui| {
@@ -220,9 +272,14 @@ pub fn draw_emitter_create_cards(
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             for m in [MatterKind::None, MatterKind::Smoke, MatterKind::Fuel] {
-                if seg_btn(ui, pal, m.label(), tool.emitter_matter == m, vec2(w3, 28.0)) {
-                    tool.emitter_matter = m;
-                }
+                let enabled = !(is_comp && m == MatterKind::Fuel);
+                ui.add_enabled_ui(enabled, |ui| {
+                    if seg_btn(ui, pal, m.label(), tool.emitter_matter == m, vec2(w3, 28.0)) {
+                        tool.emitter_matter = m;
+                    }
+                })
+                .response
+                .on_disabled_hover_text("Fuel combustion is available in Low-Mach mode only");
             }
         });
         if tool.emitter_matter == MatterKind::Smoke {
@@ -294,10 +351,12 @@ pub fn draw_emitter_create_cards(
 pub fn draw_selected_emitter(
     ui: &mut egui::Ui,
     pal: Palette,
+    solver_mode: SolverMode,
     scene: &mut SceneObjects,
     sim_side_pt: f32,
     time_sec: f32,
 ) {
+    let is_comp = solver_mode == SolverMode::Compressible;
     let Some(idx) = scene.selected_emitter_idx() else {
         return;
     };
@@ -314,9 +373,14 @@ pub fn draw_selected_emitter(
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             for m in [MatterKind::None, MatterKind::Smoke, MatterKind::Fuel] {
-                if seg_btn(ui, pal, m.label(), matter == m, vec2(w3, 28.0)) {
-                    scene.emitters[idx].set_matter(m, 0.80);
-                }
+                let enabled = !(is_comp && m == MatterKind::Fuel);
+                ui.add_enabled_ui(enabled, |ui| {
+                    if seg_btn(ui, pal, m.label(), matter == m, vec2(w3, 28.0)) {
+                        scene.emitters[idx].set_matter(m, 0.80);
+                    }
+                })
+                .response
+                .on_disabled_hover_text("Fuel combustion is available in Low-Mach mode only");
             }
         });
 

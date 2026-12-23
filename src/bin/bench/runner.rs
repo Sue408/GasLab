@@ -84,13 +84,10 @@ fn apply_scenario(
     queue: &wgpu::Queue,
     scenario: Scenario,
     frame: usize,
-    dims: GridDims,
     sim: &SimConfig,
 ) -> bool {
     let (vort_eps, buoyancy, temp_relax) = scenario_params(scenario, sim);
     let idle = SourceUniform {
-        vel_n: dims.vel_n,
-        tracer_n: dims.tracer_n,
         ..Default::default()
     };
     match scenario {
@@ -105,8 +102,6 @@ fn apply_scenario(
                 color_oklab: cyan,
                 mode: 1,
                 dt: FIXED_DT,
-                vel_n: dims.vel_n,
-                tracer_n: dims.tracer_n,
                 ..Default::default()
             };
             let shapes = [ShapeGpu::circle(0.62, 0.48, 0.09)];
@@ -144,8 +139,6 @@ fn apply_scenario(
                     strength: 2.0,
                     mode: 4,
                     dt: FIXED_DT * 4.0,
-                    vel_n: dims.vel_n,
-                    tracer_n: dims.tracer_n,
                     ..Default::default()
                 }
             } else {
@@ -197,6 +190,7 @@ pub fn run_case(
         fluid.set_mg_vcycles(vcycles);
     }
     fluid.boundary = scenario_boundary(case.scenario);
+    fluid.write_boundary_uniform(queue, None, None);
 
     let mut renderer = Renderer::new(
         device,
@@ -263,6 +257,7 @@ pub fn run_case(
                 timeout: None,
             });
             fluid.boundary = scenario_boundary(case.scenario);
+            fluid.write_boundary_uniform(queue, None, None);
         }
 
         let mut round_frames = Vec::with_capacity(sample_frames);
@@ -292,7 +287,7 @@ pub fn run_case(
             let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("bench-frame-encoder"),
             });
-            let source_active = apply_scenario(&mut fluid, queue, case.scenario, frame, dims, &sim);
+            let source_active = apply_scenario(&mut fluid, queue, case.scenario, frame, &sim);
             if case.scenario == Scenario::Paused {
                 let ts = sampling.then(|| profiler.step_writer(0));
                 fluid.encode_reduce_profiled(&mut encoder, ts);

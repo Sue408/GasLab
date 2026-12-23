@@ -406,11 +406,17 @@ impl Default for EmitterUniform {
 
 impl EmitterUniform {
     pub fn from_emitters(vel_n: u32, tracer_n: u32, dt: f32, emitters: &[EmitterGpu]) -> Self {
+        assert!(
+            emitters.len() <= MAX_EMITTERS,
+            "emitter count {} exceeds MAX_EMITTERS {}",
+            emitters.len(),
+            MAX_EMITTERS
+        );
         let mut out = Self {
             vel_n,
             tracer_n,
             dt,
-            count: emitters.len().min(MAX_EMITTERS) as u32,
+            count: emitters.len() as u32,
             emitters: [EmitterGpu::none(); MAX_EMITTERS],
         };
         for (dst, &src) in out.emitters.iter_mut().zip(emitters.iter()) {
@@ -431,6 +437,7 @@ impl EmitterPipelines {
     pub fn new(
         device: &wgpu::Device,
         buffers: &FluidBuffers,
+        params_buf: &wgpu::Buffer,
         emitter_uniform_buf: &wgpu::Buffer,
     ) -> Self {
         let bgl = make_bgl(
@@ -442,6 +449,7 @@ impl EmitterPipelines {
                 storage_entry(2, false),
                 storage_entry(3, false),
                 storage_entry(4, false),
+                uniform_entry(5),
             ],
         );
         let module = make_wgsl(
@@ -478,6 +486,7 @@ impl EmitterPipelines {
                         buf_entry(2, v_pair[vs]),
                         buf_entry(3, t_pair[ts]),
                         buf_entry(4, temp_pair[vs]),
+                        buf_entry(5, params_buf),
                     ],
                 )
             })

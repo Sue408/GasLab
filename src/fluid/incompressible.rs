@@ -21,6 +21,7 @@ pub struct IncompressibleStepArgs {
     pub viscosity: f32,
     pub has_source: bool,
     pub has_emitters: bool,
+    pub diff_substeps: u32,
 }
 
 /// Complete incompressible MAC-grid solver (RK2 semi-Lagrangian advection, implicit symmetric
@@ -336,6 +337,16 @@ impl IncompressibleSolver {
             pass.dispatch_workgroups(wg_vel, wg_vel, 1);
             pass.set_pipeline(&self.thermal.temp_combine);
             pass.dispatch_workgroups(wg_vel, wg_vel, 1);
+
+            // Diffusion acts on the corrected advected field; pairs ping-pong temp_out <-> temp_hat.
+            pass.set_pipeline(&self.thermal.temp_diffuse);
+            let pairs = args.diff_substeps.max(2) / 2;
+            for _ in 0..pairs {
+                pass.set_bind_group(0, &self.thermal.diff_bgs[vs][0], &[]);
+                pass.dispatch_workgroups(wg_vel, wg_vel, 1);
+                pass.set_bind_group(0, &self.thermal.diff_bgs[vs][1], &[]);
+                pass.dispatch_workgroups(wg_vel, wg_vel, 1);
+            }
         }
         buffers.temperature.swap();
     }

@@ -30,8 +30,6 @@ fn implicit_viscosity_damps_velocity_cleanly_and_stays_stable() {
             strength: 1.4,
             mode: 3,
             dt: FIXED_DT,
-            vel_n: dims.vel_n,
-            tracer_n: dims.tracer_n,
             ..Default::default()
         };
         fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.0, 0.0, stir);
@@ -77,6 +75,7 @@ fn implicit_viscosity_preserves_mirror_symmetry() {
     let mut fluid = GpuFluid::new(&device, dims);
     fluid.viscosity = 0.0025;
     fluid.boundary = BoundaryConfig::open_top();
+    fluid.write_boundary_uniform(&queue, None, None);
     let emitters = [EmitterGpu::fuel_jet(
         [0.5, 0.82],
         [0.0, -1.0],
@@ -116,11 +115,10 @@ fn live_cursor_probe_reports_local_velocity_and_mach() {
     let mut fluid = GpuFluid::new(&device, dims);
     fluid.solver_mode = SolverMode::Compressible;
     fluid.boundary = BoundaryConfig::wind_tunnel(1.8);
+    fluid.write_boundary_uniform(&queue, None, None);
     // Probe upstream of the rightward-propagating starting shock to sample the Ma 1.8 freestream.
     fluid.probe_uv = [0.08, 0.50];
     let idle = SourceUniform {
-        vel_n: dims.vel_n,
-        tracer_n: dims.tracer_n,
         ..Default::default()
     };
     fluid.write_solid_uniform(&queue, FIXED_DT, 1e-4, &[], None);

@@ -35,6 +35,9 @@ impl GridDims {
 }
 
 pub const TEMP_MAX: f32 = 8.0;
+pub const FUEL_MAX: f32 = 1.5;
+pub const BURN_EXPANSION: f32 = 2.6;
+pub const FULL_SOLID: f32 = 0.98;
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
@@ -50,9 +53,14 @@ pub struct SimParamsUniform {
     pub vel_blocks: u32,
     pub tracer_blocks: u32,
     pub viscosity: f32,
-    pub _pad0: u32,
+    pub fuel_max: f32,
+    pub burn_expansion: f32,
+    pub full_solid: f32,
     pub probe_uv: [f32; 2],
-    pub _pad1: [u32; 2],
+    pub thermal_diff: f32,
+    pub fuel_diff: f32,
+    pub solver_mode: u32,
+    pub diff_substeps: u32,
 }
 
 #[repr(C)]
@@ -64,11 +72,11 @@ pub struct SourceUniform {
     pub radius_uv: f32,
     pub strength: f32,
     pub color_oklab: [f32; 3],
-    pub mode: u32, // 0=none, 1=tracer_add, 2=tracer_erase, 3=stir, 4=heat, 5=cool, 6=vel_damp
+    pub mode: u32, // 0=none, 1=tracer_add, 2=tracer_erase, 3=stir, 4=heat, 5=cool, 6=vel_damp, 7=fuel_add, 8=ignite
     pub dt: f32,
-    pub vel_n: u32,
-    pub tracer_n: u32,
-    pub _pad: u32,
+    pub _pad0: u32,
+    pub _pad1: u32,
+    pub _pad2: u32,
 }
 
 impl Default for SourceUniform {
@@ -82,9 +90,9 @@ impl Default for SourceUniform {
             color_oklab: [0.85, -0.11, 0.02],
             mode: 0,
             dt: 1.0 / 120.0,
-            vel_n: 256,
-            tracer_n: 256,
-            _pad: 0,
+            _pad0: 0,
+            _pad1: 0,
+            _pad2: 0,
         }
     }
 }
@@ -293,8 +301,19 @@ mod tests {
 
     #[test]
     fn uniform_and_stats_layouts_match_wgsl() {
-        assert_eq!(std::mem::size_of::<SimParamsUniform>(), 64);
+        assert_eq!(std::mem::size_of::<SimParamsUniform>(), 80);
+        assert_eq!(std::mem::offset_of!(SimParamsUniform, viscosity), 40);
+        assert_eq!(std::mem::offset_of!(SimParamsUniform, fuel_max), 44);
+        assert_eq!(std::mem::offset_of!(SimParamsUniform, burn_expansion), 48);
+        assert_eq!(std::mem::offset_of!(SimParamsUniform, full_solid), 52);
+        assert_eq!(std::mem::offset_of!(SimParamsUniform, probe_uv), 56);
+        assert_eq!(std::mem::offset_of!(SimParamsUniform, thermal_diff), 64);
+        assert_eq!(std::mem::offset_of!(SimParamsUniform, solver_mode), 72);
+        assert_eq!(std::mem::offset_of!(SimParamsUniform, diff_substeps), 76);
         assert_eq!(std::mem::size_of::<SourceUniform>(), 64);
+        assert_eq!(std::mem::offset_of!(SourceUniform, color_oklab), 32);
+        assert_eq!(std::mem::offset_of!(SourceUniform, mode), 44);
+        assert_eq!(std::mem::offset_of!(SourceUniform, dt), 48);
         assert_eq!(std::mem::size_of::<SimStats>(), 64);
         assert_eq!(std::mem::size_of::<VelPartialBlock>(), 32);
     }

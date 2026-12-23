@@ -19,8 +19,6 @@ fn soft_solid_transitions_monotonically_and_zeros_interior_velocity() {
         strength: 1.0,
         mode: 3,
         dt: FIXED_DT,
-        vel_n: dims.vel_n,
-        tracer_n: dims.tracer_n,
         ..Default::default()
     };
     fluid.write_solid_uniform(&queue, FIXED_DT, 0.08, &[], None);
@@ -32,8 +30,6 @@ fn soft_solid_transitions_monotonically_and_zeros_interior_velocity() {
     // Place a circle obstacle right in the center (tau_land = 0.08s => ~10 steps at 1/120s)
     let shapes = [ShapeGpu::circle(0.50, 0.50, 0.12)];
     let idle = SourceUniform {
-        vel_n: dims.vel_n,
-        tracer_n: dims.tracer_n,
         ..Default::default()
     };
     let center_idx = 32 * 64 + 32;
@@ -102,8 +98,6 @@ fn deleting_soft_solid_returns_to_divergence_free_fluid() {
     let shapes = [ShapeGpu::rect_from_corners([0.38, 0.38], [0.62, 0.62])];
     let cyan = srgb_to_oklab([98.0 / 255.0, 234.0 / 255.0, 211.0 / 255.0]);
     let idle = SourceUniform {
-        vel_n: dims.vel_n,
-        tracer_n: dims.tracer_n,
         ..Default::default()
     };
 
@@ -126,8 +120,6 @@ fn deleting_soft_solid_returns_to_divergence_free_fluid() {
         color_oklab: cyan,
         mode: 1,
         dt: FIXED_DT * 3.0,
-        vel_n: dims.vel_n,
-        tracer_n: dims.tracer_n,
         ..Default::default()
     };
     fluid.write_solid_uniform(&queue, FIXED_DT, 0.08, &shapes, None);
@@ -195,8 +187,6 @@ fn moving_soft_solid_stirs_surrounding_gas_and_stays_divergence_free() {
     let dims = GridDims::new(64, 64);
     let mut fluid = GpuFluid::new(&device, dims);
     let idle = SourceUniform {
-        vel_n: dims.vel_n,
-        tracer_n: dims.tracer_n,
         ..Default::default()
     };
 

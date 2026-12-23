@@ -18,6 +18,8 @@ mod tests_emitter;
 #[cfg(test)]
 mod tests_extra;
 #[cfg(test)]
+mod tests_m1;
+#[cfg(test)]
 mod tests_mg;
 #[cfg(test)]
 mod tests_solid;
@@ -25,13 +27,17 @@ mod tests_solid;
 mod tests_u4;
 mod thermal;
 
-use crate::config::{PressureSolverKind, SolverMode};
+use crate::config::{FIXED_DT, PressureSolverKind, SolverMode};
 use crate::gpu::profiler::StepTsWriter;
+use crate::scales::Scales;
 use boundary::{BoundaryConfig, BoundaryEdge, BoundaryKind, BoundaryUniform};
 use compressible::CompressibleSolver;
 use diagnostics::{DiagnosticsPipelines, StatsReadback};
 use emitter::{EmitterGpu, EmitterPipelines, EmitterUniform};
-use fields::{FluidBuffers, GridDims, SimParamsUniform, SimStats, SourceUniform, TEMP_MAX};
+use fields::{
+    BURN_EXPANSION, FUEL_MAX, FULL_SOLID, FluidBuffers, GridDims, SimParamsUniform, SimStats,
+    SourceUniform, TEMP_MAX,
+};
 use incompressible::{IncompressibleSolver, IncompressibleStepArgs};
 use pipelines::FluidPipelines;
 use solid::{ShapeGpu, SolidPipelines, SolidUniform};
@@ -61,13 +67,17 @@ pub struct GpuFluid {
     pub viscosity: f32,
     pub probe_uv: [f32; 2],
     pub boundary: BoundaryConfig,
+    pub domain_m: f32,
+    pub diff_substeps: u32,
 }
 
 fn make_uniform_buf<T>(device: &wgpu::Device, label: &str) -> wgpu::Buffer {
     device.create_buffer(&wgpu::BufferDescriptor {
         label: Some(label),
         size: std::mem::size_of::<T>() as u64,
-        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        usage: wgpu::BufferUsages::UNIFORM
+            | wgpu::BufferUsages::COPY_DST
+            | wgpu::BufferUsages::COPY_SRC,
         mapped_at_creation: false,
     })
 }
@@ -101,7 +111,7 @@ impl GpuFluid {
         );
         let diagnostics = DiagnosticsPipelines::new(device, &buffers, &params_buf);
         let solid = SolidPipelines::new(device, &buffers, &solid_uniform_buf);
-        let emitters = EmitterPipelines::new(device, &buffers, &emitter_uniform_buf);
+        let emitters = EmitterPipelines::new(device, &buffers, &params_buf, &emitter_uniform_buf);
 
         Self {
             buffers,
@@ -124,6 +134,16 @@ impl GpuFluid {
             viscosity: 0.0,
             probe_uv: [-1.0, -1.0],
             boundary: BoundaryConfig::closed(),
+            domain_m: 1.0,
+            diff_substeps: 2,
+        }
+    }
+
+    /// Time advanced by one outer encode_step (physical seconds for Low-Mach, acoustic time for Supersonic).
+    pub fn step_dt(&self) -> f32 {
+        match self.solver_mode {
+            SolverMode::Incompressible => FIXED_DT,
+            SolverMode::Compressible => self.compressible.outer_dt(),
         }
     }
 
@@ -243,28 +263,49 @@ impl GpuFluid {
         vorticity_eps: f32,
         buoyancy: f32,
         temp_relax: f32,
-        source: SourceUniform,
+        mut source: SourceUniform,
     ) {
         let dims = self.buffers.dims;
+        let scales = Scales::new(self.domain_m);
+        let dt_eff = self.step_dt();
+        let dt = if self.solver_mode == SolverMode::Compressible {
+            dt_eff
+        } else {
+            dt
+        };
+        if self.solver_mode == SolverMode::Compressible {
+            source.dt = dt_eff;
+        }
+        let alpha_t = scales.thermal_diff_sim() * dt_eff / (dims.dx() * dims.dx());
+        let mut diff_substeps = ((alpha_t / 0.18).ceil() as u32).max(2);
+        if diff_substeps % 2 == 1 {
+            diff_substeps += 1;
+        }
+        self.diff_substeps = diff_substeps;
+
         let params = SimParamsUniform {
             vel_n: dims.vel_n,
             tracer_n: dims.tracer_n,
             dt,
             dx: dims.dx(),
             vorticity_eps,
-            buoyancy,
+            buoyancy: scales.ref_accel_to_sim(buoyancy),
             temp_relax,
             temp_max: TEMP_MAX,
             vel_blocks: self.buffers.vel_blocks,
             tracer_blocks: self.buffers.tracer_blocks,
             viscosity: self.viscosity.max(0.0),
-            _pad0: 0,
+            fuel_max: FUEL_MAX,
+            burn_expansion: BURN_EXPANSION,
+            full_solid: FULL_SOLID,
             probe_uv: self.probe_uv,
-            _pad1: [0; 2],
+            thermal_diff: scales.thermal_diff_sim(),
+            fuel_diff: scales.fuel_diff_sim(),
+            solver_mode: u32::from(self.solver_mode == SolverMode::Compressible),
+            diff_substeps,
         };
         queue.write_buffer(&self.params_buf, 0, bytemuck::bytes_of(&params));
         queue.write_buffer(&self.source_buf, 0, bytemuck::bytes_of(&source));
-        self.write_boundary_uniform(queue, None, None);
     }
 
     pub fn encode_step(
@@ -324,6 +365,7 @@ impl GpuFluid {
                         viscosity: self.viscosity.max(0.0),
                         has_source,
                         has_emitters: self.emitter_count > 0,
+                        diff_substeps: self.diff_substeps,
                     },
                     ts,
                 );

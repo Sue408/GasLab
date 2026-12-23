@@ -9,8 +9,15 @@ struct SimParams {
     temp_max: f32,
     vel_blocks: u32,
     tracer_blocks: u32,
-    _pad0: u32,
-    _pad1: u32,
+    viscosity: f32,
+    fuel_max: f32,
+    burn_expansion: f32,
+    full_solid: f32,
+    probe_uv: vec2<f32>,
+    thermal_diff: f32,
+    fuel_diff: f32,
+    solver_mode: u32,
+    diff_substeps: u32,
 };
 
 struct BoundaryUniform {
@@ -22,7 +29,6 @@ struct BoundaryUniform {
     bins: array<vec4<f32>, 64>,
 };
 
-const FULL_SOLID: f32 = 0.98;
 
 @group(0) @binding(0) var<uniform> params: SimParams;
 @group(0) @binding(1) var<storage, read> u_field: array<f32>;
@@ -92,7 +98,7 @@ fn crossed_open_edge_rel(rel: vec2<f32>) -> bool {
 
 fn is_solid_rel(rel: vec2<f32>) -> bool {
     let n = params.vel_n;
-    return solid_fraction[sym_cell_idx(rel.y, n) * n + sym_cell_idx(rel.x, n)] >= FULL_SOLID;
+    return solid_fraction[sym_cell_idx(rel.y, n) * n + sym_cell_idx(rel.x, n)] >= params.full_solid;
 }
 
 fn sample_vel_rel(rel: vec2<f32>) -> vec2<f32> {
@@ -223,7 +229,7 @@ fn maccormack_combine(@builtin(global_invocation_id) gid: vec3<u32>) {
     let vn = params.vel_n;
     let si = sym_cell_idx(rel.x, vn);
     let sj = sym_cell_idx(rel.y, vn);
-    let burn_rate = max(temp_field[sj * vn + si].z, 0.0);
+    let burn_rate = select(max(temp_field[sj * vn + si].z, 0.0), 0.0, params.solver_mode == 1u);
     if burn_rate > 0.02 && smoke < 0.60 {
         let soot_add = min(0.60 - smoke, burn_rate * params.dt * 0.24);
         l_pre += 0.24 * soot_add;

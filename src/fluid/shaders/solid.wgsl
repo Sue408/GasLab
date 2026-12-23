@@ -1,5 +1,4 @@
 // Prepended at runtime with SOLID_SDF_WGSL (ShapeGpu, SolidUniform, shape_sdf).
-const FULL_SOLID: f32 = 0.98;
 
 @group(0) @binding(0) var<uniform> solid: SolidUniform;
 @group(0) @binding(1) var<storage, read_write> solid_fraction: array<f32>;

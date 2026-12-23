@@ -311,6 +311,10 @@ impl CompressibleSolver {
         (self.substeps, self.dt_sub)
     }
 
+    pub fn outer_dt(&self) -> f32 {
+        self.substeps as f32 * self.dt_sub
+    }
+
     pub fn encode_reset_ambient(&mut self, encoder: &mut wgpu::CommandEncoder) {
         let wg = self.vel_n.div_ceil(16);
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {

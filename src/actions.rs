@@ -101,6 +101,19 @@ pub fn apply_ui_action(action: UiAction, c: &mut ActionCtx<'_>) -> bool {
             if c.sim.solver_mode != mode {
                 c.sim.solver_mode = mode;
                 c.projects.active.solver_mode = mode;
+                if mode == SolverMode::Compressible {
+                    if c.tool.tracer_mode == crate::tool::TracerBrushMode::Fuel {
+                        c.tool.tracer_mode = crate::tool::TracerBrushMode::Smoke;
+                    }
+                    if c.tool.emitter_matter == crate::fluid::emitter::MatterKind::Fuel {
+                        c.tool.emitter_matter = crate::fluid::emitter::MatterKind::None;
+                    }
+                } else {
+                    // Mach-freestream bin encoding is compressible-only; normalize against incompressible inflows.
+                    c.scene.boundary.ports.iter_mut().for_each(|p| {
+                        p.inflow_mode = crate::fluid::boundary::InflowMode::TotalPressurePlenum;
+                    });
+                }
                 let msg = match mode {
                     SolverMode::Compressible => {
                         "Switched to Supersonic Euler · Obstacles & boundaries kept"
@@ -244,7 +257,15 @@ pub fn handle_key_code(code: KeyCode, mods: ModifiersState, c: &mut ActionCtx<'_
         KeyCode::Digit0 => c.views.restore_tracer(),
         KeyCode::KeyC => c.pending.tracer = true,
         KeyCode::KeyV => c.pending.flow = true,
-        KeyCode::KeyH => c.pending.temperature = true,
+        KeyCode::KeyH => {
+            c.pending.temperature = true;
+            let msg = if c.sim.solver_mode == SolverMode::Compressible {
+                "Reset flow & ambient (H)"
+            } else {
+                "Clear temperature (H)"
+            };
+            c.ui.show_toast(msg);
+        }
         KeyCode::KeyX => c.pending.solids = true,
         KeyCode::KeyB => c.pending.boundaries = true,
         KeyCode::KeyE => c.pending.emitters = true,

@@ -18,7 +18,7 @@
 
 ## P0：正确性与可验证性（建议优先修）
 
-### [ ] BUG-01 可压缩模式 Euler 时间步与共享示踪剂/源项时间步不一致
+### [x] BUG-01 可压缩模式 Euler 时间步与共享示踪剂/源项时间步不一致
 
 - **位置**：`src/fluid/compressible.rs:44-56, 376`；`src/fluid/mod.rs:221-247, 322-337`；`src/app.rs:226, 239`
 - **现象**：可压缩 Euler 每外层步固定跑 `4–10` 个 `dt_sub = 0.08*dx` 子步，但共享 tracer 平流和 `SourceUniform.dt` 仍使用 `FIXED_DT = 1/120`。
@@ -30,21 +30,21 @@
 - **后果**：Supersonic 模式下烟比流场快约 3–10 倍，且随分辨率变化；源项强度相对 Euler 时间也被放大/缩小。
 - **修复方向**：让 Euler 单外层步推进的总时间等于 `FIXED_DT`（按 CFL 计算子步数与 `dt_sub = FIXED_DT / n_sub`），并让 tracer/source 使用同一物理时间；若有意慢放，显式提供独立倍率并同步传给 tracer 和 UI 时间显示。
 
-### [ ] BUG-02 可压缩模式的 Mach 被共享示踪剂 shader 当作燃烧率，凭空产生炭黑
+### [x] BUG-02 可压缩模式的 Mach 被共享示踪剂 shader 当作燃烧率，凭空产生炭黑
 
 - **位置**：`src/fluid/shaders/compressible.wgsl:454`；`src/fluid/shaders/dye_bfecc.wgsl:222-234`；`src/fluid/shaders/thermal.wgsl:282`
 - **现象**：不可压缩下 `temp_field.z` 是 `burn_rate`；可压缩 `euler_sync_fields` 写入 `temp_out = (t_rel, rho-1, mach, 0)`，而 `maccormack_combine` 无条件读取 `temp_field.z` 当燃烧率，在 `burn_rate > 0.02` 且 `smoke < 0.60` 时加 soot。
 - **后果**：Supersonic 模式下任何 Mach > 0.02 的区域持续生成最多 0.60 的炭黑烟，污染 `max_smoke`、诊断读数与视觉。
 - **修复方向**：给 soot 加显式 `solver_mode` 门控（如 `SimParams` 增加 mode 位），或把燃烧率与 Mach 拆到不同通道，禁止共享 shader 盲读复用语义的通道。
 
-### [ ] BUG-03 MG 障碍物/窄缝/封闭空腔测试实际没有固体，是假覆盖
+### [x] BUG-03 MG 障碍物/窄缝/封闭空腔测试实际没有固体，是假覆盖
 
 - **位置**：`src/fluid/tests_mg.rs:34-47, 186, 236, 299`；`src/fluid/solid.rs:349`；`src/fluid/shaders/solid.wgsl:34`
 - **现象**：夹具想用 `tau_land = 1e-4` 一步落地，但 `SolidUniform::from_shapes` 把 `tau_land` 夹到最小 `0.02`；单步 `max_step = (1/120)/0.02 ≈ 0.4167`。夹具总共只跑 2 步，`s` 最大约 `0.833`，达不到 `FULL_SOLID = 0.98`。
 - **后果**：`multigrid_with_circle_obstacle_matches_rbsor`、`multigrid_preserves_flow_through_narrow_slit`、`multigrid_handles_enclosed_cavity_nullspace_cleanly` 三个测试中的 MG/RBGS 都看不到固体；MG 固体面权重、`mg_coarsen_faces` 封缝、`mg_prolongate_add` 掩码没有真值对照。
 - **修复方向**：夹具至少跑 3 个 full-dt 步（或放开测试专用 tau 下限），落地后先断言固体格 `s >= 0.98` 再进入投影比较；另补“删固体后无散”和细缝真实可见的断言。
 
-### [ ] BUG-04 Supersonic 模式下 Fuel/Ignite 鼠标笔、Fuel 发射器和多项物理滑条静默无效
+### [x] BUG-04 Supersonic 模式下 Fuel/Ignite 鼠标笔、Fuel 发射器和多项物理滑条静默无效
 
 - **位置**：`src/input.rs:409-414`；`src/fluid/shaders/compressible.wgsl:330, 373-419`；`src/fluid/shaders/sources.wgsl:82`；`src/fluid/shaders/emitters.wgsl:109`；`src/ui/panels.rs:122-157, 352-358, 395`；`src/ui/tune.rs:80-109`
 - **现象**：
@@ -54,7 +54,7 @@
 - **后果**：界面有反馈、流场无变化，违反“失败要响，不静默降级”。
 - **修复方向**：Supersonic 下禁用/隐藏这些选项并在 UI 说明；或在可压缩路径实现明确行为（如 Fuel/Ignite 映射为示踪烟 + 能量注入，物理滑条灰显）。
 
-### [ ] BUG-05 Supersonic 下 `H`（Clear temperature）实际清空整套流动状态
+### [x] BUG-05 Supersonic 下 `H`（Clear temperature）实际清空整套流动状态
 
 - **位置**：`src/actions.rs:96, 174-178`；`src/fluid/mod.rs:165-178`；`src/ui/mod.rs:369-372`
 - **现象**：`H` → `pending.temperature` → `fluid.clear_temperature()`；可压缩分支执行 `clear_flow()` + `clear_temperature()` + `encode_reset_ambient()`，把速度、压力、密度、能量、温度全部重置为静止环境。
@@ -112,7 +112,7 @@
 - **现象**：选中边框/悬停描边只在 `bc_tool` 下绘制；`scene.selection` 是全局单一选择。切到 Tracer 等工具后端口高亮消失，但 `Delete/Backspace` 仍调用 `scene.delete_selected()` 删除不可见端口。
 - **修复方向**：所有工具下都绘制选中态，或切换工具时清空不匹配 selection，或 Delete 只作用于当前工具类型的选中对象。
 
-### [ ] BUG-13 Supersonic 下诊断指标/控件语义与画面不一致
+### [x] BUG-13 Supersonic 下诊断指标/控件语义与画面不一致
 
 - **位置**：`src/ui/diag.rs:10-24`；`src/config.rs:19-42`；`src/fluid/shaders/compressible.wgsl:189-210`；`src/ui/inspector.rs:117-121`；`src/ui/panels.rs:297-313`
 - **现象**：Supersonic 下 Vorticity 视图实际画 `eval_schlieren_view`（密度梯度），卡片名是 Schlieren，但指标仍显示 `ω` 与 `stats.max_vort`；Boundary 的 “Inflow speed” 在 Supersonic 下 `>1.15` 作为来流 Mach、`<=1.15` 作为总压比输入，仍复用 `0.10–2.50` 滑块和旧标签。
@@ -146,62 +146,62 @@
 
 ## P2：求解器与数值细节
 
-### [ ] BUG-18 可压缩 CFL 上界只是注释，超界时静默夹断破坏守恒
+### [~] BUG-18 可压缩 CFL 上界只是注释，超界时静默夹断破坏守恒
 
 - **位置**：`src/fluid/compressible.rs:42-54`；`src/fluid/shaders/compressible.wgsl:33-36, 42-43, 264, 305-308, 397-418`
 - **现象**：`dt_sub = 0.08*dx` 仅在最大波速 ≤5 时满足 CFL≤0.40；Stir 可把速度推到 5（波速≈6），`safe_prim/cons_to_prim` 允许 `|u|≤8`、`p≤25`、`rho≥0.03`（声速最高约 34）；先 RMB Cool 降低密度再加热发射器可使声速/CFL 超限。每步 `prim_to_cons(cons_to_prim(u_next))` 静默夹断，破坏质量/能量守恒且无告警。
 - **修复方向**：按实际允许状态收紧 p/rho/vel 上界并重算 `dt_sub`/substeps；越界时失效/告警而不是每步无条件非守恒夹断。
 
-### [ ] BUG-19 温度扩散使用 `temp_hat` 而非 MacCormack 修正后的场
+### [x] BUG-19 温度扩散使用 `temp_hat` 而非 MacCormack 修正后的场
 
 - **位置**：`src/fluid/shaders/thermal.wgsl:246-262`
 - **现象**：`advected` 由 `corr = temp_hat + 0.5*(temp_in - temp_back)` 经 limiter 得到，但 Laplacian 用的是未修正/未限幅的 `temp_hat` 与其邻格，再整体加到 `advected` 上。
 - **后果**：两个算子作用在两种不同场上，不自洽；量小且现有积分测试看不出。
 - **修复方向**：扩散改为以 `advected` 及邻格修正值为输入，或明确记录这是有意近似。
 
-### [ ] BUG-20 浮力系数多乘 2.0，与设计公式/参数语义不一致
+### [x] BUG-20 浮力系数多乘 2.0，与设计公式/参数语义不一致
 
 - **位置**：`src/fluid/shaders/thermal.wgsl:166-168`；`docs/design.md:108-110`
 - **现象**：`v -= 2.0 * buoyancy * t_face * dt`，其中 `t_face` 已是相邻格心温度面平均；按设计公式系数应为 1.0。当前 `buoyancy` 滑块语义实际是 `2β`。
 - **修复方向**：确认是否刻意调参；不是则去掉 `2.0`，是则同步修改文档/参数名。
 
-### [ ] BUG-21 `SourceUniform.vel_n/tracer_n` 是冗余状态，宿主不覆盖
+### [x] BUG-21 `SourceUniform.vel_n/tracer_n` 是冗余状态，宿主不覆盖
 
 - **位置**：`src/fluid/fields.rs:67-68, 83-84`；`src/fluid/mod.rs:221-247`；`src/fluid/shaders/sources.wgsl:36, 85, 124`；`src/fluid/shaders/compressible.wgsl:329`
 - **现象**：`write_step_uniforms` 填 `SimParamsUniform` 时用 dims，但把调用方 `source` 原样写入；`SourceUniform::default()` 是 256。若在 512 网格上以默认值 + `has_source=true` 调用，shader 按 256 索引 512 buffer，robustness 夹断会静默出错。当前 app 填对了，属于隐患。
 - **修复方向**：`write_step_uniforms` 强制覆盖 `source.vel_n/tracer_n = dims.*`，或从 `SourceUniform` 删除这两个字段，让 shader 读 `SimParams`。
 
-### [ ] BUG-22 `StatsReadback` 映射失败后永久卡在 `Mapping`，统计静默停更
+### [x] BUG-22 `StatsReadback` 映射失败后永久卡在 `Mapping`，统计静默停更
 
 - **位置**：`src/fluid/diagnostics.rs:51-84`
 - **现象**：`map_async` 回调只有 `res.is_ok()` 才置 `flag=true`；失败时 `done` 永远为 false、状态不回 `Idle`，之后 `schedule_copy` 一直跳过。
 - **修复方向**：回调保存 `Result`；`poll` 收到 Err 时显式 panic/报错并复位，不能静默卡死。
 
-### [ ] BUG-23 性能 profiler 槽位只对不可压缩布局成立，可压缩漏写 6 个 slot
+### [x] BUG-23 性能 profiler 槽位只对不可压缩布局成立，可压缩漏写 6 个 slot
 
 - **位置**：`src/gpu/profiler.rs:144-165`；`src/fluid/mod.rs:290-321`；`src/fluid/compressible.rs:347, 373, 392`
 - **现象**：`read_frame_sync` 固定读取 slot 0..12 按不可压缩语义归类；可压缩路径只写 0/1/6/7/9/10/11，slot 2/3/4/5/8/12 为旧帧/未初始化时间戳，`saturating_sub` 后给出看似正常的假数据。
 - **修复方向**：可压缩补写槽位，或 profiler 按 `SolverMode` 解析并把缺失项标 0/NaN 显式提示。
 
-### [ ] BUG-24 `write_step_uniforms` 覆盖边界 uniform 的 hover/selected 元数据，且 boundary 有双份拷贝
+### [x] BUG-24 `write_step_uniforms` 覆盖边界 uniform 的 hover/selected 元数据，且 boundary 有双份拷贝
 
 - **位置**：`src/fluid/mod.rs:247`；`src/app.rs:218, 245-246, 258`
 - **现象**：`write_step_uniforms` 无条件 `write_boundary_uniform(queue, None, None)`，当前靠 app 里“先写 step 再写 boundary”的调用顺序兜底；`boundary` 同时存在于 `scene.boundary` 与 `fluid.boundary`。
 - **修复方向**：`write_step_uniforms` 不碰 boundary；或把 hover/selected 从 `BoundaryUniform` 拆到 display uniform；消除双份状态。
 
-### [ ] BUG-25 MG 光滑/残差早退会丢掉只连通 outflow 边界的流体单元
+### [x] BUG-25 MG 光滑/残差早退会丢掉只连通 outflow 边界的流体单元
 
 - **位置**：`src/fluid/shaders/multigrid.wgsl:155-158, 301-304, 395-398`
 - **现象**：`interior_diag < DIAG_EPS` 时直接 `x=0 / res=0`，但 `open_diag_smooth` 的边界项在之后才加；只开放 outflow 边界的死胡同单元本应有 Dirichlet 解，却被当孤立格清零。
 - **修复方向**：先算 `diag = interior_diag + extra` 再判断早退；prolongate 同理。
 
-### [ ] BUG-26 发射器/形状超过上限被静默截断
+### [x] BUG-26 发射器/形状超过上限被静默截断
 
 - **位置**：`src/fluid/emitter.rs:397`；`src/fluid/solid.rs:351`
 - **现象**：`emitters.len().min(MAX_EMITTERS)`、`shapes.len().min(MAX_SOLID_SHAPES)` 无声丢弃第 33 个发射器/第 65 个形状。
 - **修复方向**：入队处拒绝并在 UI 提示，或在 `to_uniform/from_*` 用 `debug_assert!`/panic 明确失败。
 
-### [ ] BUG-27 跨文件魔数重复与 `TEMP_MAX` 半迁移
+### [x] BUG-27 跨文件魔数重复与 `TEMP_MAX` 半迁移
 
 - **位置**：2.6 膨胀系数在 `thermal.wgsl:264` 与 `project.wgsl:144`；`TEMP_MAX` 在 `fields.rs:37` 但 `sources.wgsl:143`、`emitters.wgsl:15` 仍硬编码 `8.0`；`FUEL_MAX`/`1.5` 在 `thermal.wgsl:26`、`sources.wgsl:146`、`emitters.wgsl:16`、`dye_bfecc.wgsl:227`；`FULL_SOLID=0.98` 分布在 9 个 shader。
 - **风险**：改一处漏另一处会造成静默不一致；2.6 在投影和稀释两处必须相等。
@@ -227,13 +227,13 @@
   - 没有分辨率切换、`StatsReadback` 异步状态机、`clear_tracer`/`clear_temperature` 对 fuel 语义的测试。
 - **修复方向**：补纯状态单元测试、egui headless 点击测试、shader 读回颜色/视图映射测试。
 
-### [ ] TEST-02 测试 helper 重复且强依赖独显
+### [x] TEST-02 测试 helper 重复且强依赖独显
 
 - **位置**：`src/fluid/tests.rs:5-25`；`src/render/tests.rs:8-26`；`src/presets.rs:347-364`；`src/render/panels.rs:422-441`
 - **现象**：4 处重复 adapter/device 创建代码，全部 `force_fallback_adapter: false` + HighPerformance + expect；无独显/CI/仅软件后端直接失败。
 - **修复方向**：合并到统一 testing helper，允许显式环境变量选择 fallback adapter；对 bit-exact 对称断言注明依赖。
 
-### [ ] BENCH-01 Benchmark 未接 stats 回读，且未覆盖 Supersonic/边界/发射器
+### [~] BENCH-01 Benchmark 未接 stats 回读，且未覆盖 Supersonic/边界/发射器
 
 - **位置**：`src/bin/bench.rs:161-235, 389-429`；`docs/design.md:437-452`
 - **现象**：bench 从未调用 `schedule_stats_copy/begin_stats_map/poll_stats`，传给 UI 的 `cached_stats()` 始终为默认零值；只覆盖 Incompressible 5 组；未测 Supersonic、Boundary/Emitter/Fuel、窗口缩放、真实表面/vsync；文档表无原始日志/复现脚本。

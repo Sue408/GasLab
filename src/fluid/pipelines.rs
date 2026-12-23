@@ -142,6 +142,7 @@ impl FluidPipelines {
                 storage_entry(2, false),
                 storage_entry(3, false),
                 storage_entry(4, false),
+                uniform_entry(5),
             ],
         );
         let sources_mod = make_wgsl(
@@ -183,6 +184,7 @@ impl FluidPipelines {
                         buf_entry(2, v_pair[vs]),
                         buf_entry(3, t_pair[ts]),
                         buf_entry(4, temp_pair[vs]),
+                        buf_entry(5, params_buf),
                     ],
                 )
             })

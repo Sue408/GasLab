@@ -6,12 +6,12 @@ use egui::{
 use crate::config::{SolverMode, ViewKind, ViewLayoutState};
 use crate::fluid::fields::SimStats;
 use crate::layout::WorkspaceLayout;
+use crate::scales::{
+    comp_pressure_kpa, comp_temp_k, format_live_probe, low_mach_dp_pa, low_mach_temp_c,
+};
 use crate::ui::icons::{self, Icon};
 use crate::ui::state::{ChamberOpticalMode, UiAction};
 use crate::ui::theme::{Palette, font_semibold};
-use crate::units::{
-    comp_pressure_kpa, comp_temp_k, format_live_probe, low_mach_dp_pa, low_mach_temp_c,
-};
 
 #[allow(clippy::too_many_arguments)]
 pub fn draw_canvas_hud(

@@ -207,6 +207,7 @@ fn fuel_ignites_exothermically_expands_and_creates_soot() {
     let dims = GridDims::new(64, 64);
     let mut fluid = GpuFluid::new(&device, dims);
     fluid.boundary = super::boundary::BoundaryConfig::open_top();
+    fluid.write_boundary_uniform(&queue, None, None);
 
     // Inject a fuel cloud in the center with zero initial temperature (must NOT self-ignite).
     let fuel_src = SourceUniform {
@@ -216,8 +217,6 @@ fn fuel_ignites_exothermically_expands_and_creates_soot() {
         strength: 1.0,
         mode: 7,
         dt: FIXED_DT * 6.0,
-        vel_n: dims.vel_n,
-        tracer_n: dims.tracer_n,
         ..Default::default()
     };
     fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.0, 0.0, fuel_src);
@@ -247,8 +246,6 @@ fn fuel_ignites_exothermically_expands_and_creates_soot() {
         strength: 1.0,
         mode: 8,
         dt: FIXED_DT,
-        vel_n: dims.vel_n,
-        tracer_n: dims.tracer_n,
         ..Default::default()
     };
     fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.0, 0.0, spark);
@@ -257,8 +254,6 @@ fn fuel_ignites_exothermically_expands_and_creates_soot() {
     queue.submit(std::iter::once(enc.finish()));
 
     let idle = SourceUniform {
-        vel_n: dims.vel_n,
-        tracer_n: dims.tracer_n,
         ..Default::default()
     };
     fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.0, 0.05, idle);

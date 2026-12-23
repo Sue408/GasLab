@@ -6,11 +6,11 @@ use egui::{
 use crate::config::{SimConfig, SolverMode, ViewKind, ViewLayoutState};
 use crate::fluid::fields::SimStats;
 use crate::layout::WorkspaceLayout;
+use crate::scales::{comp_pressure_kpa, comp_temp_k, low_mach_dp_pa, low_mach_temp_c};
 use crate::scene::SceneObjects;
 use crate::ui::state::{RightTab, UiAction, UiState};
 use crate::ui::theme::{Palette, font_semibold};
 use crate::ui::tune;
-use crate::units::{comp_pressure_kpa, comp_temp_k, low_mach_dp_pa, low_mach_temp_c};
 
 fn format_metric(
     view: ViewKind,

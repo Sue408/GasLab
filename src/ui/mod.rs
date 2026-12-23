@@ -22,13 +22,13 @@ use crate::fluid::emitter::EmitterGpu;
 use crate::fluid::fields::SimStats;
 use crate::layout::WorkspaceLayout;
 use crate::project::ProjectStore;
+use crate::scales::format_topbar_science;
 use crate::scene::SceneObjects;
 use crate::tool::{ToolKind, ToolState};
 use crate::ui::icons::Icon;
 use crate::ui::state::UiState;
 use crate::ui::theme::{Palette, font_semibold};
 use crate::ui::widgets::icon_btn;
-use crate::units::format_topbar_science;
 
 pub use crate::ui::state::UiAction;
 
@@ -58,6 +58,11 @@ pub fn build_ui(
     let domain_m = projects.active.domain_length_m;
     let project_title = projects.active.title.clone();
     let telemetry_text = format_topbar_science(sim, scene, stats, domain_m);
+    let telemetry_text = if sim.solver_mode == crate::config::SolverMode::Compressible {
+        format!("{telemetry_text}  |  τ = {:.2}", time_sec)
+    } else {
+        telemetry_text
+    };
     let mut actions = Vec::new();
 
     overlays::draw_emitter_overlays(

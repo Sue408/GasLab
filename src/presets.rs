@@ -170,7 +170,7 @@ impl PresetId {
                 BoundaryConfig::closed(),
                 Vec::new(),
                 Vec::new(),
-                0.85,
+                1.70,
                 0.35,
                 0.05,
             ),
@@ -182,7 +182,7 @@ impl PresetId {
                     smoke(0.11, 0.50, 0.016, 0.80, 1),
                     smoke(0.11, 0.56, 0.016, 0.80, 2),
                 ],
-                0.85,
+                1.70,
                 0.55,
                 0.05,
             ),
@@ -203,7 +203,7 @@ impl PresetId {
                     smoke(0.36, 0.82, 0.015, 0.60, 0),
                     smoke(0.64, 0.82, 0.015, 0.60, 2),
                 ],
-                1.25,
+                2.50,
                 0.45,
                 0.04,
             ),
@@ -217,7 +217,7 @@ impl PresetId {
                     EmitterGpu::fuel_jet([0.50, 0.86], [0.0, -1.0], 0.70, 0.028, 1.15),
                     EmitterGpu::thermal([0.50, 0.79], 0.022, 1.35),
                 ],
-                1.20,
+                0.96,
                 0.50,
                 0.14,
             ),
@@ -233,7 +233,7 @@ impl PresetId {
                     EmitterGpu::fuel_jet([0.16, 0.54], [1.0, 0.0], 0.60, 0.024, 1.10),
                     EmitterGpu::thermal([0.30, 0.50], 0.024, 1.45),
                 ],
-                0.35,
+                0.70,
                 0.45,
                 0.18,
             ),
@@ -248,7 +248,7 @@ impl PresetId {
                     smoke(0.10, 0.50, 0.018, 0.80, 4),
                     smoke(0.10, 0.60, 0.018, 0.80, 3),
                 ],
-                0.85,
+                1.70,
                 0.40,
                 0.05,
             ),
@@ -266,7 +266,7 @@ impl PresetId {
                         swatch(2),
                     ),
                 ],
-                0.85,
+                1.70,
                 0.50,
                 0.05,
             ),
@@ -285,7 +285,7 @@ impl PresetId {
                     smoke(0.10, 0.58, 0.015, 0.78, 2),
                     smoke(0.10, 0.74, 0.015, 0.78, 3),
                 ],
-                0.85,
+                1.70,
                 0.45,
                 0.05,
             ),
@@ -305,7 +305,7 @@ impl PresetId {
                 0.0,
             ),
             Self::SupersonicWedge => PresetScene::incomp(
-                BoundaryConfig::wind_tunnel(2.0),
+                BoundaryConfig::wind_tunnel_mach(2.0),
                 vec![ShapeGpu::wedge(0.42, 0.50, 0.13, 0.068, 0.0)],
                 vec![
                     smoke(0.08, 0.43, 0.015, 0.70, 0),
@@ -317,7 +317,7 @@ impl PresetId {
                 0.0,
             ),
             Self::SupersonicAirfoil => PresetScene::incomp(
-                BoundaryConfig::wind_tunnel(1.65),
+                BoundaryConfig::wind_tunnel_mach(1.65),
                 vec![ShapeGpu::airfoil(
                     0.42,
                     0.50,
@@ -435,6 +435,7 @@ mod tests {
             let mut enc = device.create_command_encoder(&Default::default());
             id.build().apply(&mut sim, &mut fluid, &mut scene, &mut enc);
             queue.submit(std::iter::once(enc.finish()));
+            fluid.write_boundary_uniform(&queue, None, None);
 
             fluid.write_solid_uniform(&queue, crate::config::FIXED_DT, 0.02, &scene.shapes, None);
             fluid.write_emitter_uniform(&queue, crate::config::FIXED_DT, &scene.emitters);

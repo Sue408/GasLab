@@ -19,8 +19,6 @@ fn default_64_iter_rbsor_reduces_divergence_cleanly() {
         strength: 0.8,
         mode: 3,
         dt: FIXED_DT,
-        vel_n: dims.vel_n,
-        tracer_n: dims.tracer_n,
         ..Default::default()
     };
 
@@ -73,8 +71,6 @@ fn dual_res_tracer_advects_with_nonzero_velocity() {
         color_oklab: amber,
         mode: 1,
         dt: FIXED_DT * 4.0,
-        vel_n: dims.vel_n,
-        tracer_n: dims.tracer_n,
         ..Default::default()
     };
     fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.0, 0.0, puff);
@@ -91,8 +87,6 @@ fn dual_res_tracer_advects_with_nonzero_velocity() {
         strength: 1.0,
         mode: 3,
         dt: FIXED_DT,
-        vel_n: dims.vel_n,
-        tracer_n: dims.tracer_n,
         ..Default::default()
     };
     fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.0, 0.0, push);
@@ -101,8 +95,6 @@ fn dual_res_tracer_advects_with_nonzero_velocity() {
     queue.submit(std::iter::once(enc.finish()));
 
     let idle = SourceUniform {
-        vel_n: dims.vel_n,
-        tracer_n: dims.tracer_n,
         ..Default::default()
     };
     for _ in 0..20 {
@@ -156,8 +148,6 @@ fn tracer_saturation_cap_and_local_erase_behave_cleanly() {
         color_oklab: cyan,
         mode: 1,
         dt: FIXED_DT * 4.0,
-        vel_n: dims.vel_n,
-        tracer_n: dims.tracer_n,
         ..Default::default()
     };
     for _ in 0..15 {
@@ -186,8 +176,6 @@ fn tracer_saturation_cap_and_local_erase_behave_cleanly() {
         strength: 1.0,
         mode: 2,
         dt: FIXED_DT * 4.0,
-        vel_n: dims.vel_n,
-        tracer_n: dims.tracer_n,
         ..Default::default()
     };
     for _ in 0..15 {
@@ -226,8 +214,6 @@ fn stir_rmb_absorbs_local_momentum_cleanly() {
         strength: 1.0,
         mode: 3,
         dt: FIXED_DT,
-        vel_n: dims.vel_n,
-        tracer_n: dims.tracer_n,
         ..Default::default()
     };
     fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.0, 0.0, push);
@@ -251,8 +237,6 @@ fn stir_rmb_absorbs_local_momentum_cleanly() {
         strength: 0.9,
         mode: 6,
         dt: FIXED_DT,
-        vel_n: dims.vel_n,
-        tracer_n: dims.tracer_n,
         ..Default::default()
     };
     for _ in 0..24 {
@@ -288,8 +272,6 @@ fn separate_clear_flow_and_solids_preserve_other_fields() {
         color_oklab: cyan,
         mode: 1,
         dt: FIXED_DT * 4.0,
-        vel_n: dims.vel_n,
-        tracer_n: dims.tracer_n,
         ..Default::default()
     };
     fluid.write_solid_uniform(&queue, FIXED_DT, 0.02, &shapes, None);
@@ -360,8 +342,6 @@ fn low_speed_residual_temp_with_vorticity_confinement_stays_smooth() {
             strength: 0.04,
             mode: 4,
             dt: FIXED_DT,
-            vel_n: dims.vel_n,
-            tracer_n: dims.tracer_n,
             ..Default::default()
         };
         fluid.write_step_uniforms(&queue, FIXED_DT, vort_eps, 0.85, 0.05, weak_heat);
@@ -413,6 +393,7 @@ fn clear_temperature_and_reset_boundaries_are_independent() {
     let mut fluid = GpuFluid::new(&device, dims);
     let bc = crate::fluid::boundary::BoundaryConfig::wind_tunnel(0.85);
     fluid.boundary = bc.clone();
+    fluid.write_boundary_uniform(&queue, None, None);
 
     let heat = SourceUniform {
         pos_uv: [0.4, 0.5],
@@ -421,8 +402,6 @@ fn clear_temperature_and_reset_boundaries_are_independent() {
         strength: 1.0,
         mode: 4,
         dt: FIXED_DT * 4.0,
-        vel_n: dims.vel_n,
-        tracer_n: dims.tracer_n,
         ..Default::default()
     };
     fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.85, 0.0, heat);

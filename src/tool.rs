@@ -1,5 +1,5 @@
 use crate::config::SolverMode;
-use crate::fluid::boundary::BoundaryKind;
+use crate::fluid::boundary::{BoundaryKind, InflowMode};
 use crate::fluid::emitter::{MatterKind, ThermalMode};
 
 pub use crate::input::{CanvasInputState, PendingClears};
@@ -256,6 +256,7 @@ pub struct ToolState {
     pub solid_shape: SolidShapeKind,
     pub solid_soft_landing_ms: f32,
     pub boundary_brush_kind: BoundaryKind,
+    pub boundary_brush_mode: InflowMode,
     pub boundary_brush_pct: f32,
     pub boundary_brush_speed: f32,
     pub emitter_matter: MatterKind,
@@ -282,6 +283,7 @@ impl Default for ToolState {
             solid_shape: SolidShapeKind::Circle,
             solid_soft_landing_ms: 80.0,
             boundary_brush_kind: BoundaryKind::Inflow,
+            boundary_brush_mode: InflowMode::TotalPressurePlenum,
             boundary_brush_pct: 25.0,
             boundary_brush_speed: 0.85,
             emitter_matter: MatterKind::Smoke,

@@ -12,17 +12,16 @@ fn compressible_blast_wave_propagates_symmetrically_and_reflects() {
     let mut fluid = GpuFluid::new(&device, dims);
     fluid.solver_mode = SolverMode::Compressible;
     fluid.boundary = BoundaryConfig::closed();
+    fluid.write_boundary_uniform(&queue, None, None);
 
     // Launch a centered thermal/pressure blast in quiescent ambient air
     let blast = SourceUniform {
         pos_uv: [0.50, 0.50],
         prev_uv: [0.50, 0.50],
         radius_uv: 0.06,
-        strength: 2.0,
+        strength: 13.0,
         mode: 4, // Heat / Blast
         dt: FIXED_DT * 4.0,
-        vel_n: dims.vel_n,
-        tracer_n: dims.tracer_n,
         ..Default::default()
     };
     fluid.write_solid_uniform(&queue, FIXED_DT, 0.02, &[], None);
@@ -33,8 +32,6 @@ fn compressible_blast_wave_propagates_symmetrically_and_reflects() {
 
     // Propagate blast wave outward for 45 steps
     let idle = SourceUniform {
-        vel_n: dims.vel_n,
-        tracer_n: dims.tracer_n,
         ..Default::default()
     };
     fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.0, 0.0, idle);
@@ -95,6 +92,7 @@ fn compressible_delaval_nozzle_chokes_and_accelerates_to_supersonic() {
     fluid.solver_mode = SolverMode::Compressible;
     // Left pressurized plenum (bv = 1.0 -> p0/p_amb = 4.2), right non-reflecting outflow
     fluid.boundary = BoundaryConfig::wind_tunnel(1.0);
+    fluid.write_boundary_uniform(&queue, None, None);
 
     // Smooth converging-diverging nozzle walls made of symmetric capsules + outer blocks
     let shapes = [
@@ -109,8 +107,6 @@ fn compressible_delaval_nozzle_chokes_and_accelerates_to_supersonic() {
     // Land solids immediately and run flow to steady supersonic expansion
     fluid.write_solid_uniform(&queue, FIXED_DT, 1e-4, &shapes, None);
     let idle = SourceUniform {
-        vel_n: dims.vel_n,
-        tracer_n: dims.tracer_n,
         ..Default::default()
     };
     fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.0, 0.0, idle);
@@ -160,13 +156,12 @@ fn compressible_supersonic_wedge_forms_oblique_shock_cleanly() {
     let mut fluid = GpuFluid::new(&device, dims);
     fluid.solver_mode = SolverMode::Compressible;
     // Direct Mach 2.0 supersonic freestream from left -> outflow on right
-    fluid.boundary = BoundaryConfig::wind_tunnel(2.0);
+    fluid.boundary = BoundaryConfig::wind_tunnel_mach(2.0);
+    fluid.write_boundary_uniform(&queue, None, None);
 
     let shapes = [ShapeGpu::wedge(0.45, 0.50, 0.12, 0.07, 0.0)];
     fluid.write_solid_uniform(&queue, FIXED_DT, 1e-4, &shapes, None);
     let idle = SourceUniform {
-        vel_n: dims.vel_n,
-        tracer_n: dims.tracer_n,
         ..Default::default()
     };
     fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.0, 0.0, idle);

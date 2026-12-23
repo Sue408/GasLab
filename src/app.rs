@@ -78,6 +78,8 @@ impl App {
         rt.fluid.pressure_solver = self.s.sim.pressure_solver;
         rt.fluid.viscosity = self.s.sim.viscosity;
         rt.fluid.boundary = self.s.scene.boundary.clone();
+        rt.fluid.domain_m = self.s.projects.active.domain_length_m;
+        let frame_step_dt = rt.fluid.step_dt();
 
         let now = Instant::now();
         let dt = now
@@ -87,6 +89,9 @@ impl App {
         rt.last_frame = now;
         rt.fps_ema = rt.fps_ema * 0.9 + (1.0 / dt) * 0.1;
         self.s.ui.tick_toast(dt);
+        if let Some(notice) = self.s.scene.notice.take() {
+            self.s.ui.show_toast(notice);
+        }
 
         let mut substeps = 0u32;
         if !self.s.sim.paused {
@@ -95,7 +100,7 @@ impl App {
                 rt.sim_accumulator -= FIXED_DT;
                 substeps += 1;
             }
-            self.s.sim_time += FIXED_DT * substeps as f32;
+            self.s.sim_time += frame_step_dt * substeps as f32;
         }
         self.s.scene.tick_rainbow_emitters(self.s.sim_time);
 
@@ -173,6 +178,7 @@ impl App {
                 sim_side_pt,
                 substeps,
                 self.s.sim_time,
+                self.s.sim.solver_mode,
             )
         });
 
@@ -229,15 +235,16 @@ impl App {
             .update_solid_drag_velocities(&mut self.s.scene, substeps);
 
         let preview = self.s.canvas_input.active_solid_preview(&self.s.tool);
+        rt.fluid.domain_m = self.s.projects.active.domain_length_m;
         rt.fluid.write_solid_uniform(
             &rt.gpu.queue,
-            FIXED_DT,
+            frame_step_dt,
             self.s.tool.solid_soft_landing_ms * 0.001,
             &self.s.scene.shapes,
             preview,
         );
         rt.fluid
-            .write_emitter_uniform(&rt.gpu.queue, FIXED_DT, &self.s.scene.emitters);
+            .write_emitter_uniform(&rt.gpu.queue, frame_step_dt, &self.s.scene.emitters);
         let bc_hover = self.s.canvas_input.active_boundary_hover(&self.s.tool);
         let bc_sel = self.s.scene.selected_boundary_idx();
         rt.fluid

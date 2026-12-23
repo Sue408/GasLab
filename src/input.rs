@@ -201,6 +201,7 @@ impl CanvasInputState {
                         tool.boundary_brush_kind,
                         tool.boundary_brush_speed,
                     );
+                    scene.apply_boundary_brush_mode(tool.boundary_brush_mode);
                 }
             }
             DragMode::PaintBoundary => {
@@ -211,6 +212,7 @@ impl CanvasInputState {
                         tool.boundary_brush_kind,
                         tool.boundary_brush_speed,
                     );
+                    scene.apply_boundary_brush_mode(tool.boundary_brush_mode);
                 }
             }
             DragMode::EraseBoundary => {
@@ -374,6 +376,7 @@ impl CanvasInputState {
                             tool.boundary_brush_kind,
                             tool.boundary_brush_speed,
                         );
+                        scene.apply_boundary_brush_mode(tool.boundary_brush_mode);
                         self.drag = DragMode::PaintBoundary;
                     }
                 } else {
@@ -423,19 +426,19 @@ impl CanvasInputState {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn build_source_uniform(
         &mut self,
         tool: &ToolState,
         prev_sim_uv: &mut Option<[f32; 2]>,
-        dims: GridDims,
+        _dims: GridDims,
         sim_side_pt: f32,
         substeps: u32,
         time_sec: f32,
+        solver_mode: SolverMode,
     ) -> (SourceUniform, bool) {
         let mut src = SourceUniform {
             dt: FIXED_DT,
-            vel_n: dims.vel_n,
-            tracer_n: dims.tracer_n,
             ..Default::default()
         };
 
@@ -456,11 +459,25 @@ impl CanvasInputState {
         let radius_uv = (tool.active_brush_radius_px() / sim_side_pt.max(1.0)).clamp(0.008, 0.25);
 
         let (mode, strength) = match tool.active {
-            ToolKind::Tracer if tool.tracer_mode == TracerBrushMode::Fuel && self.lmb_down => {
+            ToolKind::Tracer
+                if tool.tracer_mode == TracerBrushMode::Fuel
+                    && self.lmb_down
+                    && solver_mode != SolverMode::Compressible =>
+            {
                 (7u32, tool.tracer_release)
             }
-            ToolKind::Tracer if tool.tracer_mode == TracerBrushMode::Fuel && self.rmb_down => {
+            ToolKind::Tracer
+                if tool.tracer_mode == TracerBrushMode::Fuel
+                    && self.rmb_down
+                    && solver_mode != SolverMode::Compressible =>
+            {
                 (8u32, 1.0)
+            }
+            ToolKind::Tracer
+                if tool.tracer_mode == TracerBrushMode::Fuel
+                    && (self.lmb_down || self.rmb_down) =>
+            {
+                return (src, false);
             }
             ToolKind::Tracer if self.lmb_down => (1u32, tool.tracer_release),
             ToolKind::Tracer if self.rmb_down => (2u32, 1.0),

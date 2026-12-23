@@ -16,10 +16,17 @@ struct BoundaryUniform {
 };
 
 struct SourceUniform {
-    pos_uv: vec2<f32>, prev_uv: vec2<f32>, delta_uv: vec2<f32>,
-    radius_uv: f32, strength: f32,
-    color_oklab: vec3<f32>, mode: u32,
-    dt: f32, vel_n: u32, tracer_n: u32, _pad: u32,
+    pos_uv: vec2<f32>,
+    prev_uv: vec2<f32>,
+    delta_uv: vec2<f32>,
+    radius_uv: f32,
+    strength: f32,
+    color_oklab: vec3<f32>,
+    mode: u32, // 0=none, 1=tracer_add, 2=tracer_erase, 3=stir, 4=heat, 5=cool, 6=vel_damp, 7=fuel_add, 8=ignite
+    dt: f32,
+    _pad0: u32,
+    _pad1: u32,
+    _pad2: u32,
 };
 
 struct EmitterGpu { pos_dir: vec4<f32>, color_rate: vec4<f32>, geom_heat: vec4<f32> };
@@ -34,7 +41,6 @@ const RHO_MIN: f32 = 0.03;
 const RHO_MAX: f32 = 12.0;
 const P_MIN: f32 = 0.015;
 const P_MAX: f32 = 25.0;
-const FULL_SOLID: f32 = 0.98;
 
 fn cons_to_prim(u: vec4<f32>) -> vec4<f32> {
     let rho = clamp(u.x, RHO_MIN, RHO_MAX);
@@ -187,16 +193,19 @@ fn boundary_ghost(w_in: vec4<f32>, bv: f32, is_x: bool, outward: f32) -> vec4<f3
             gn = select(un * 0.65, un, u_out > 0.0);
         }
     } else if bv > 0.0 {
-        // Inflow: bv > 1.15 -> direct supersonic freestream Mach = bv;
-        // bv <= 1.15 -> pressurized plenum (total pressure ratio p0/p_amb = 1 + 3.2*bv^2) that naturally chokes de Laval nozzles!
+        // Explicit inflow mode encoded by BoundaryConfig::to_uniform:
+        // bv >= MACH_BIN_OFFSET -> Mach freestream (raw Mach = bv - 10);
+        // bv <  MACH_BIN_OFFSET -> plenum total-pressure parameter p0/p_amb = 1 + 3.2*param^2.
         let inward = -outward;
-        if bv > 1.15 {
+        let is_mach = bv >= 10.0;
+        let param = select(bv, bv - 10.0, is_mach);
+        if is_mach {
             gr = RHO_AMB;
             gp = P_AMB;
-            gn = inward * bv;
+            gn = inward * param;
             gt = 0.0;
         } else {
-            let p0 = P_AMB * (1.0 + 3.2 * bv * bv);
+            let p0 = P_AMB * (1.0 + 3.2 * param * param);
             let p_eff = clamp(w_in.w, p0 * 0.5283, p0);
             let pr_ratio = max(p0 / p_eff, 1.0);
             let m2 = max((pow(pr_ratio, GM1 / GAMMA) - 1.0) * (2.0 / GM1), 0.0);
@@ -305,7 +314,7 @@ fn euler_rk2_stage(@builtin(global_invocation_id) gid: vec3<u32>) {
     let rhs = -((f_right - f_left) + (g_down - g_up)) * inv_dx;
     let u_euler = u_c + ep.dt_sub * rhs;
     let u_next = select(u_euler, 0.5 * (u_orig[idx] + u_euler), ep.stage != 0u);
-    u_dst[idx] = prim_to_cons(cons_to_prim(u_next));
+    u_dst[idx] = u_next;
 }
 
 // --- Reset ambient state ---
@@ -449,7 +458,7 @@ fn euler_sync_fields(@builtin(global_invocation_id) gid: vec3<u32>) {
         } else {
             let w = cons_to_prim(u_sync[idx]);
             let mach = length(w.yz) / max(sound_speed(w), 1e-4);
-            let t_rel = clamp((w.w / (w.x * P_AMB) - 1.0) * 3.0, -8.0, 8.0);
+            let t_rel = clamp(w.w / (w.x * P_AMB) - 1.0, -0.99, 8.0);
             p_out[idx] = w.w - P_AMB;
             temp_out[idx] = vec4<f32>(t_rel, w.x - RHO_AMB, mach, 0.0);
         }

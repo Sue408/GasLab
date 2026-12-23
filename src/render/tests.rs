@@ -19,8 +19,6 @@ fn headless_hdr_bloom_pipeline_executes_cleanly_on_gpu() {
         color_oklab: bright,
         mode: 1,
         dt: 0.1,
-        vel_n: dims.vel_n,
-        tracer_n: dims.tracer_n,
         ..Default::default()
     };
     fluid.write_step_uniforms(&queue, 1.0 / 120.0, 0.0, 0.0, 0.0, src);

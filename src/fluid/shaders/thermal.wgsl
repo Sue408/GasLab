@@ -9,8 +9,15 @@ struct SimParams {
     temp_max: f32,
     vel_blocks: u32,
     tracer_blocks: u32,
-    _pad0: u32,
-    _pad1: u32,
+    viscosity: f32,
+    fuel_max: f32,
+    burn_expansion: f32,
+    full_solid: f32,
+    probe_uv: vec2<f32>,
+    thermal_diff: f32,
+    fuel_diff: f32,
+    solver_mode: u32,
+    diff_substeps: u32,
 };
 
 struct BoundaryUniform {
@@ -22,8 +29,6 @@ struct BoundaryUniform {
     bins: array<vec4<f32>, 64>,
 };
 
-const FULL_SOLID: f32 = 0.98;
-const FUEL_MAX: f32 = 1.5;
 const T_IGNITION: f32 = 0.85;
 
 // Packed thermal/combustion cell: (temperature, fuel, burn_rate, 0.0)
@@ -93,7 +98,7 @@ fn crossed_open_edge_rel(rel: vec2<f32>) -> bool {
 }
 
 fn is_solid(i: u32, j: u32) -> bool {
-    return solid_fraction[j * params.vel_n + i] >= FULL_SOLID;
+    return solid_fraction[j * params.vel_n + i] >= params.full_solid;
 }
 
 fn is_solid_rel(rel: vec2<f32>) -> bool {
@@ -165,7 +170,7 @@ fn apply_buoyancy(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let t_face = 0.5 * (temp_in[(j - 1u) * n + i].x + temp_in[j * n + i].x);
     let idx = j * n + i;
-    v_field[idx] = clamp(v_field[idx] - (2.0 * params.buoyancy) * t_face * params.dt, -12.0, 12.0);
+    v_field[idx] = clamp(v_field[idx] - params.buoyancy * t_face * params.dt, -12.0, 12.0);
 }
 
 @compute @workgroup_size(16, 16)
@@ -243,26 +248,10 @@ fn temp_maccormack_combine(@builtin(global_invocation_id) gid: vec3<u32>) {
     let corr = temp_hat[idx].xy + 0.5 * (temp_in[idx].xy - temp_back[idx].xy);
     let advected = clamp(corr, lo, hi);
 
-    // Mild explicit thermal & fuel diffusion (adiabatic Neumann walls).
-    let im = select(0u, gid.x - 1u, gid.x > 0u);
-    let ip = min(gid.x + 1u, n - 1u);
-    let jm = select(0u, gid.y - 1u, gid.y > 0u);
-    let jp = min(gid.y + 1u, n - 1u);
-    let vc = temp_hat[idx].xy;
-    let vl = select(temp_hat[gid.y * n + im].xy, vc, is_solid(im, gid.y));
-    let vr = select(temp_hat[gid.y * n + ip].xy, vc, is_solid(ip, gid.y));
-    let vu = select(temp_hat[jm * n + gid.x].xy, vc, is_solid(gid.x, jm));
-    let vd = select(temp_hat[jp * n + gid.x].xy, vc, is_solid(gid.x, jp));
-    let lap = ((vl + vr) + (vu + vd)) - 4.0 * vc;
-
-    let inv_dx2 = 1.0 / (params.dx * params.dx);
-    let alpha_t = min(2.4e-4 * params.dt * inv_dx2, 0.18);
-    let alpha_f = min(4.5e-5 * params.dt * inv_dx2, 0.10);
-
-    var t_val = advected.x + alpha_t * lap.x;
+    var t_val = advected.x;
     // Dilute fuel concentration under Low-Mach thermal expansion (conservation of fuel mass: Df/Dt = -f * div(u)).
-    let dil = 1.0 / (1.0 + 2.6 * max(temp_in[idx].z, 0.0) * params.dt);
-    var f_val = clamp((advected.y + alpha_f * lap.y) * dil, 0.0, FUEL_MAX);
+    let dil = 1.0 / (1.0 + params.burn_expansion * max(temp_in[idx].z, 0.0) * params.dt);
+    var f_val = clamp(advected.y * dil, 0.0, params.fuel_max);
 
     let decay = exp(-max(params.temp_relax, 0.0) * params.dt);
     t_val = clamp(t_val * decay, -params.temp_max, params.temp_max);
@@ -280,6 +269,43 @@ fn temp_maccormack_combine(@builtin(global_invocation_id) gid: vec3<u32>) {
     t_val = select(0.0, t_val, abs(t_val) > 1e-6);
     f_val = select(0.0, f_val, f_val > 1e-5);
     temp_out[idx] = vec4<f32>(t_val, f_val, burn_rate, 0.0);
+}
+
+// Explicit diffusion on the corrected advected field, sub-stepped by solver_params.diff_substeps.
+@group(0) @binding(9) var<storage, read> diff_src: array<vec4<f32>>;
+@group(0) @binding(10) var<storage, read_write> diff_dst: array<vec4<f32>>;
+
+@compute @workgroup_size(16, 16)
+fn temp_diffuse(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let n = params.vel_n;
+    if gid.x >= n || gid.y >= n {
+        return;
+    }
+    let i = gid.x;
+    let j = gid.y;
+    let idx = j * n + i;
+    if solid_fraction[idx] >= params.full_solid {
+        diff_dst[idx] = vec4<f32>(0.0);
+        return;
+    }
+    let cur = diff_src[idx];
+    let im = select(i, i - 1u, i > 0u);
+    let ip = min(i + 1u, n - 1u);
+    let jm = select(j, j - 1u, j > 0u);
+    let jp = min(j + 1u, n - 1u);
+    let cl = select(cur, diff_src[j * n + im], solid_fraction[j * n + im] < params.full_solid);
+    let cr = select(cur, diff_src[j * n + ip], solid_fraction[j * n + ip] < params.full_solid);
+    let cu = select(cur, diff_src[jm * n + i], solid_fraction[jm * n + i] < params.full_solid);
+    let cd = select(cur, diff_src[jp * n + i], solid_fraction[jp * n + i] < params.full_solid);
+    let nbs = (cl + cr) + (cu + cd);
+    let lap = nbs - 4.0 * cur;
+    let sub = f32(max(params.diff_substeps, 1u));
+    let inv_dx2 = 1.0 / (params.dx * params.dx * sub);
+    let alpha_t = params.thermal_diff * params.dt * inv_dx2;
+    let alpha_f = params.fuel_diff * params.dt * inv_dx2;
+    let t_new = clamp(cur.x + alpha_t * lap.x, -params.temp_max, params.temp_max);
+    let f_new = clamp(cur.y + alpha_f * lap.y, 0.0, params.fuel_max);
+    diff_dst[idx] = vec4<f32>(t_new, f_new, cur.z, 0.0);
 }
 
 @compute @workgroup_size(16, 16)

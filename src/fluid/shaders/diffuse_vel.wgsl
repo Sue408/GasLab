@@ -13,9 +13,14 @@ struct SimParams {
     vel_blocks: u32,
     tracer_blocks: u32,
     viscosity: f32,
-    _pad0: u32,
+    fuel_max: f32,
+    burn_expansion: f32,
+    full_solid: f32,
     probe_uv: vec2<f32>,
-    _pad1: vec2<u32>,
+    thermal_diff: f32,
+    fuel_diff: f32,
+    solver_mode: u32,
+    diff_substeps: u32,
 };
 
 struct BoundaryUniform {

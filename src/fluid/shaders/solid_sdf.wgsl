@@ -1,5 +1,7 @@
 // Shared 48-byte rigid-body solid shape protocol & analytic SDFs (single source of truth
 // prepended to solid.wgsl, display.wgsl, and compressible.wgsl).
+const FULL_SOLID: f32 = 0.98;
+
 struct ShapeGpu {
     geom: vec4<f32>,       // (cx, cy, p0, p1)
     xform: vec4<f32>,      // (cos_a, sin_a, vx, vy)

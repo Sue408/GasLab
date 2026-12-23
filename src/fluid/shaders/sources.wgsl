@@ -1,3 +1,25 @@
+struct SimParams {
+    vel_n: u32,
+    tracer_n: u32,
+    dt: f32,
+    dx: f32,
+    vorticity_eps: f32,
+    buoyancy: f32,
+    temp_relax: f32,
+    temp_max: f32,
+    vel_blocks: u32,
+    tracer_blocks: u32,
+    viscosity: f32,
+    fuel_max: f32,
+    burn_expansion: f32,
+    full_solid: f32,
+    probe_uv: vec2<f32>,
+    thermal_diff: f32,
+    fuel_diff: f32,
+    solver_mode: u32,
+    diff_substeps: u32,
+};
+
 struct SourceUniform {
     pos_uv: vec2<f32>,
     prev_uv: vec2<f32>,
@@ -7,9 +29,9 @@ struct SourceUniform {
     color_oklab: vec3<f32>,
     mode: u32, // 0=none, 1=tracer_add, 2=tracer_erase, 3=stir, 4=heat, 5=cool, 6=vel_damp, 7=fuel_add, 8=ignite
     dt: f32,
-    vel_n: u32,
-    tracer_n: u32,
-    _pad: u32,
+    _pad0: u32,
+    _pad1: u32,
+    _pad2: u32,
 };
 
 @group(0) @binding(0) var<uniform> src: SourceUniform;
@@ -17,6 +39,7 @@ struct SourceUniform {
 @group(0) @binding(2) var<storage, read_write> v_field: array<f32>;
 @group(0) @binding(3) var<storage, read_write> tracer: array<vec4<f32>>;
 @group(0) @binding(4) var<storage, read_write> temp_field: array<vec4<f32>>;
+@group(0) @binding(5) var<uniform> params: SimParams;
 
 fn segment_dist(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> f32 {
     let ab = b - a;
@@ -33,7 +56,7 @@ fn apply_vel_sources(@builtin(global_invocation_id) gid: vec3<u32>) {
     if src.mode != 1u && src.mode != 3u && src.mode != 6u && src.mode != 7u {
         return;
     }
-    let n = src.vel_n;
+    let n = params.vel_n;
     let dx = 1.0 / f32(n);
     let r = max(src.radius_uv, dx);
     let inv_r2 = 1.0 / (r * r * 0.55);
@@ -82,7 +105,7 @@ fn apply_tracer_sources(@builtin(global_invocation_id) gid: vec3<u32>) {
     if src.mode != 1u && src.mode != 2u {
         return;
     }
-    let tn = src.tracer_n;
+    let tn = params.tracer_n;
     if gid.x >= tn || gid.y >= tn {
         return;
     }
@@ -121,7 +144,7 @@ fn apply_temp_sources(@builtin(global_invocation_id) gid: vec3<u32>) {
     if src.mode != 4u && src.mode != 5u && src.mode != 7u && src.mode != 8u {
         return;
     }
-    let n = src.vel_n;
+    let n = params.vel_n;
     if gid.x >= n || gid.y >= n {
         return;
     }
@@ -140,10 +163,10 @@ fn apply_temp_sources(@builtin(global_invocation_id) gid: vec3<u32>) {
     if src.mode == 4u || src.mode == 5u {
         let sign = select(-1.0, 1.0, src.mode == 4u);
         let delta_t = sign * src.strength * w * src.dt * 28.0;
-        cell.x = clamp(cell.x + delta_t, -8.0, 8.0);
+        cell.x = clamp(cell.x + delta_t, -params.temp_max, params.temp_max);
     } else if src.mode == 7u {
         let add_f = src.strength * w * src.dt * 26.0;
-        cell.y = min(1.5, cell.y + add_f);
+        cell.y = min(params.fuel_max, cell.y + add_f);
     } else if src.mode == 8u {
         // Spark / ignite: rapidly heat above ignition point.
         let spark_t = mix(cell.x, 3.6, clamp(w * 0.9, 0.0, 1.0));

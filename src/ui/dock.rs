@@ -295,7 +295,15 @@ pub fn draw_floating_dock(
                         let items: [(&str, &str, UiAction); 6] = [
                             ("Clear smoke & fuel", "C", UiAction::ClearTracer),
                             ("Reset flow & pressure", "V", UiAction::ClearFlow),
-                            ("Clear temperature", "H", UiAction::ClearTemperature),
+                            (
+                                if is_comp {
+                                    "Reset flow & ambient"
+                                } else {
+                                    "Clear temperature"
+                                },
+                                "H",
+                                UiAction::ClearTemperature,
+                            ),
                             ("Clear obstacles", "X", UiAction::ClearSolids),
                             ("Reset boundaries", "B", UiAction::ResetBoundaries),
                             ("Clear emitters", "E", UiAction::ClearEmitters),

@@ -2,13 +2,13 @@ use egui::{CornerRadius, Frame, Margin, RichText, Ui, vec2};
 
 use crate::config::{PressureSolverKind, SimConfig, SolverMode, ToneMapKind};
 use crate::fluid::fields::SimStats;
+use crate::scales::{FlowDiagnostics, MAX_SIM_VISCOSITY, format_nu_cm2s};
 use crate::scene::SceneObjects;
 use crate::ui::state::{ChamberOpticalMode, ColorScheme, UiAction, UiState};
 use crate::ui::theme::Palette;
 use crate::ui::widgets::{
     label_row, seg_btn, segmented_pair, segmented_triple, slider_row, surface_card,
 };
-use crate::units::{FlowDiagnostics, MAX_SIM_VISCOSITY, format_nu_cm2s};
 
 /// Project-scoped Physics & Solver inspector (saved and reset per Project).
 #[allow(clippy::too_many_arguments)]
@@ -95,10 +95,10 @@ pub fn draw_physics_contents(
             slider_row(
                 ui,
                 pal,
-                "Buoyancy",
-                format!("{:.1} m/s²", sim.buoyancy * 9.81),
+                "Buoyancy a_ref",
+                format!("{:.2} m/s²", sim.buoyancy),
                 &mut sim.buoyancy,
-                0.0..=2.0,
+                0.0..=5.0,
             );
             slider_row(
                 ui,

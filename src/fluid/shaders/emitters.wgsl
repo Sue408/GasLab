@@ -1,3 +1,25 @@
+struct SimParams {
+    vel_n: u32,
+    tracer_n: u32,
+    dt: f32,
+    dx: f32,
+    vorticity_eps: f32,
+    buoyancy: f32,
+    temp_relax: f32,
+    temp_max: f32,
+    vel_blocks: u32,
+    tracer_blocks: u32,
+    viscosity: f32,
+    fuel_max: f32,
+    burn_expansion: f32,
+    full_solid: f32,
+    probe_uv: vec2<f32>,
+    thermal_diff: f32,
+    fuel_diff: f32,
+    solver_mode: u32,
+    diff_substeps: u32,
+};
+
 struct EmitterGpu {
     pos_dir: vec4<f32>,    // cx, cy, jet_vx, jet_vy (length = jet power 0..2.5)
     color_rate: vec4<f32>, // oklab_L, oklab_a, oklab_b, matter_rate (0..2.5)
@@ -12,14 +34,12 @@ struct EmitterUniform {
     emitters: array<EmitterGpu, 32>,
 };
 
-const TEMP_LIMIT: f32 = 8.0;
-const FUEL_LIMIT: f32 = 1.5;
-
 @group(0) @binding(0) var<uniform> em: EmitterUniform;
 @group(0) @binding(1) var<storage, read_write> u_field: array<f32>;
 @group(0) @binding(2) var<storage, read_write> v_field: array<f32>;
 @group(0) @binding(3) var<storage, read_write> tracer: array<vec4<f32>>;
 @group(0) @binding(4) var<storage, read_write> temp_field: array<vec4<f32>>;
+@group(0) @binding(5) var<uniform> params: SimParams;
 
 // Target-bounded exponential relaxation toward jet velocity: high power stays fast yet never accumulates to infinity.
 @compute @workgroup_size(16, 16)
@@ -163,12 +183,12 @@ fn apply_emitter_temp(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
         let w = exp(-d * d / (r * r * 0.45));
         if has_fuel {
-            cell.y = min(FUEL_LIMIT, cell.y + e.color_rate.w * w * em.dt * 24.0);
+            cell.y = min(params.fuel_max, cell.y + e.color_rate.w * w * em.dt * 24.0);
             touched = true;
         }
         if has_heat {
             // Target-bounded thermal relaxation: high power reaches high temp rapidly without unbounded drift.
-            let target_t = clamp(heat * 2.6, -TEMP_LIMIT, TEMP_LIMIT);
+            let target_t = clamp(heat * 2.6, -params.temp_max, params.temp_max);
             let alpha = 1.0 - exp(-18.0 * w * em.dt);
             if (heat > 0.0 && cell.x < target_t) || (heat < 0.0 && cell.x > target_t) {
                 cell.x = mix(cell.x, target_t, alpha);

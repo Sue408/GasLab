@@ -10,7 +10,7 @@ pub const DEFAULT_MG_VCYCLES: u32 = 4;
 const PRE_SMOOTH_PAIRS: u32 = 2; // 2 ping-pong pairs = 4 symmetric Weighted-Jacobi sweeps
 const POST_SMOOTH_PAIRS: u32 = 2;
 const JACOBI_OMEGA: f32 = 0.8; // Optimal 2D Poisson smoother weight (4/5)
-const MIN_COARSE_N: u32 = 4;
+const MIN_COARSE_N: u32 = 16;
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
@@ -447,7 +447,8 @@ impl MultigridSolver {
                 let fwd = self.levels[l].smooth_fwd_bg.as_ref().unwrap();
                 let bwd = self.levels[l].smooth_bwd_bg.as_ref().unwrap();
                 pass.set_pipeline(&self.smooth_jacobi);
-                for _ in 0..PRE_SMOOTH_PAIRS {
+                let pre_pairs = PRE_SMOOTH_PAIRS;
+                for _ in 0..pre_pairs {
                     pass.set_bind_group(0, fwd, &[]);
                     pass.dispatch_workgroups(wg, wg, 1);
                     pass.set_bind_group(0, bwd, &[]);
@@ -479,7 +480,8 @@ impl MultigridSolver {
                 let fwd = self.levels[l].smooth_fwd_bg.as_ref().unwrap();
                 let bwd = self.levels[l].smooth_bwd_bg.as_ref().unwrap();
                 pass.set_pipeline(&self.smooth_jacobi);
-                for _ in 0..POST_SMOOTH_PAIRS {
+                let post_pairs = POST_SMOOTH_PAIRS;
+                for _ in 0..post_pairs {
                     pass.set_bind_group(0, fwd, &[]);
                     pass.dispatch_workgroups(wg, wg, 1);
                     pass.set_bind_group(0, bwd, &[]);

@@ -1,4 +1,6 @@
-use crate::fluid::boundary::{BoundaryConfig, BoundaryEdge, BoundaryKind, BoundaryPort, EdgeHit};
+use crate::fluid::boundary::{
+    BoundaryConfig, BoundaryEdge, BoundaryKind, BoundaryPort, EdgeHit, InflowMode,
+};
 use crate::fluid::emitter::{EmitterGpu, MAX_EMITTERS};
 use crate::fluid::solid::{MAX_SOLID_SHAPES, ShapeGpu};
 
@@ -16,6 +18,7 @@ pub struct SceneObjects {
     pub shapes: Vec<ShapeGpu>,
     pub emitters: Vec<EmitterGpu>,
     pub selection: Option<Selection>,
+    pub notice: Option<String>,
 }
 
 impl SceneObjects {
@@ -47,6 +50,7 @@ impl SceneObjects {
 
     pub fn push_solid(&mut self, shape: ShapeGpu) -> Option<usize> {
         if self.shapes.len() >= MAX_SOLID_SHAPES {
+            self.notice = Some(format!("Obstacle limit reached ({MAX_SOLID_SHAPES})"));
             return None;
         }
         let idx = self.shapes.len();
@@ -57,6 +61,7 @@ impl SceneObjects {
 
     pub fn push_emitter(&mut self, emitter: EmitterGpu) -> Option<usize> {
         if self.emitters.len() >= MAX_EMITTERS {
+            self.notice = Some(format!("Emitter limit reached ({MAX_EMITTERS})"));
             return None;
         }
         let idx = self.emitters.len();
@@ -81,6 +86,12 @@ impl SceneObjects {
     pub fn paint_boundary_hit(&mut self, hit: EdgeHit, pct: f32, kind: BoundaryKind, speed: f32) {
         let (b0, b1) = BoundaryConfig::span_for_brush(hit.t, pct);
         self.paint_boundary_span(hit.edge, b0, b1, kind, speed);
+    }
+
+    pub fn apply_boundary_brush_mode(&mut self, mode: InflowMode) {
+        if let Some(idx) = self.selected_boundary_idx() {
+            self.boundary.set_port_inflow_mode(idx, mode);
+        }
     }
 
     pub fn remove_solid(&mut self, idx: usize) -> bool {

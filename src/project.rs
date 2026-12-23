@@ -10,7 +10,7 @@ use crate::fluid::solid::{MAX_SOLID_SHAPES, ShapeGpu};
 use crate::presets::PresetId;
 use crate::scene::SceneObjects;
 
-pub const PROJECT_SCHEMA_VERSION: u32 = 1;
+pub const PROJECT_SCHEMA_VERSION: u32 = 2;
 const PROJECTS_DIR: &str = "projects";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -62,7 +62,7 @@ impl ProjectRecipe {
                 ViewKind::Tracer
             },
             prefers_dark_chamber: false,
-            buoyancy: if is_comp { 0.0 } else { 0.85 },
+            buoyancy: if is_comp { 0.0 } else { 1.70 },
             vorticity: if is_comp { 0.0 } else { 0.35 },
             temp_relax: if is_comp { 0.0 } else { 0.05 },
             viscosity: 0.0,
@@ -80,10 +80,17 @@ impl ProjectRecipe {
         scene: &SceneObjects,
         prefers_dark_chamber: bool,
     ) -> Self {
+        assert!(
+            scene.shapes.len() <= MAX_SOLID_SHAPES,
+            "scene shapes exceed MAX_SOLID_SHAPES"
+        );
+        assert!(
+            scene.emitters.len() <= MAX_EMITTERS,
+            "scene emitters exceed MAX_EMITTERS"
+        );
         let shapes = scene
             .shapes
             .iter()
-            .take(MAX_SOLID_SHAPES)
             .map(|&s| {
                 let mut clean = s;
                 clean.xform[2] = 0.0;
@@ -92,7 +99,7 @@ impl ProjectRecipe {
                 clean
             })
             .collect();
-        let emitters = scene.emitters.iter().take(MAX_EMITTERS).copied().collect();
+        let emitters = scene.emitters.clone();
         let subtitle = format!(
             "Saved {} · {} obstacles · {} emitters",
             if sim.solver_mode == SolverMode::Compressible {
@@ -137,6 +144,14 @@ impl ProjectRecipe {
         sim.viscosity = self.viscosity;
         sim.paused = false;
 
+        assert!(
+            self.shapes.len() <= MAX_SOLID_SHAPES,
+            "recipe shapes exceed MAX_SOLID_SHAPES"
+        );
+        assert!(
+            self.emitters.len() <= MAX_EMITTERS,
+            "recipe emitters exceed MAX_EMITTERS"
+        );
         if views.main != self.default_view
             && let Some(slot) = views
                 .diag_slots
@@ -147,8 +162,8 @@ impl ProjectRecipe {
         }
 
         scene.boundary = self.boundary.clone();
-        scene.shapes = self.shapes.iter().take(MAX_SOLID_SHAPES).copied().collect();
-        scene.emitters = self.emitters.iter().take(MAX_EMITTERS).copied().collect();
+        scene.shapes = self.shapes.clone();
+        scene.emitters = self.emitters.clone();
         scene.selection = None;
 
         fluid.solver_mode = self.solver_mode;

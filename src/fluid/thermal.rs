@@ -6,11 +6,14 @@ pub struct ThermalPipelines {
     pub temp_forward: wgpu::ComputePipeline,
     pub temp_backward: wgpu::ComputePipeline,
     pub temp_combine: wgpu::ComputePipeline,
+    pub temp_diffuse: wgpu::ComputePipeline,
     pub clear_temp_channel: wgpu::ComputePipeline,
     pub clear_fuel_channel: wgpu::ComputePipeline,
     /// Indexed by current `vel_swap` AFTER velocity advection swap:
     /// reads `u[vs], v[vs], temp[1-vs]` and writes `temp[vs]`.
     pub bgs: [wgpu::BindGroup; 2],
+    /// [vel_swap][0 = temp_out->temp_hat, 1 = temp_hat->temp_out]
+    pub diff_bgs: [[wgpu::BindGroup; 2]; 2],
 }
 
 impl ThermalPipelines {
@@ -63,6 +66,22 @@ impl ThermalPipelines {
             &module,
             "temp_maccormack_combine",
         );
+
+        let diff_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("thermal-diff-bgl"),
+            entries: &[
+                uniform_entry(0),
+                storage_entry(7, true),
+                storage_entry(9, true),
+                storage_entry(10, false),
+            ],
+        });
+        let diff_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("thermal-diff-pl"),
+            bind_group_layouts: &[Some(&diff_bgl)],
+            immediate_size: 0,
+        });
+        let temp_diffuse = make_compute(device, "temp-diffuse", &diff_pl, &module, "temp_diffuse");
         let clear_temp_channel = make_compute(
             device,
             "clear-temp-channel",
@@ -101,14 +120,40 @@ impl ThermalPipelines {
             })
         });
 
+        let diff_bgs = std::array::from_fn(|vs| {
+            let dir0 = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("thermal-diff-a-bg"),
+                layout: &diff_bgl,
+                entries: &[
+                    buf_entry(0, params_buf),
+                    buf_entry(7, &buffers.solid_fraction),
+                    buf_entry(9, temp_pair[vs]),
+                    buf_entry(10, &buffers.temp_hat),
+                ],
+            });
+            let dir1 = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("thermal-diff-b-bg"),
+                layout: &diff_bgl,
+                entries: &[
+                    buf_entry(0, params_buf),
+                    buf_entry(7, &buffers.solid_fraction),
+                    buf_entry(9, &buffers.temp_hat),
+                    buf_entry(10, temp_pair[vs]),
+                ],
+            });
+            [dir0, dir1]
+        });
+
         Self {
             apply_buoyancy,
             temp_forward,
             temp_backward,
             temp_combine,
+            temp_diffuse,
             clear_temp_channel,
             clear_fuel_channel,
             bgs,
+            diff_bgs,
         }
     }
 

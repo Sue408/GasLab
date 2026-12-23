@@ -11,8 +11,6 @@ fn quiescent_gas_remains_still_and_divergence_free() {
     let mut fluid = GpuFluid::new(&device, dims);
 
     let src = SourceUniform {
-        vel_n: dims.vel_n,
-        tracer_n: dims.tracer_n,
         ..Default::default()
     };
 
@@ -57,8 +55,6 @@ fn pressure_projection_reduces_divergence_below_threshold() {
         strength: 0.8,
         mode: 3,
         dt: FIXED_DT,
-        vel_n: dims.vel_n,
-        tracer_n: dims.tracer_n,
         ..Default::default()
     };
 
@@ -128,8 +124,6 @@ fn passive_oklab_tracer_conserves_mass_and_signed_chroma_in_still_air() {
         color_oklab: cyan_oklab,
         mode: 1,
         dt: FIXED_DT,
-        vel_n: dims.vel_n,
-        tracer_n: dims.tracer_n,
         ..Default::default()
     };
 
@@ -153,8 +147,6 @@ fn passive_oklab_tracer_conserves_mass_and_signed_chroma_in_still_air() {
 
     // Advance 8 quiescent steps (no source, zero velocity)
     let empty_src = SourceUniform {
-        vel_n: dims.vel_n,
-        tracer_n: dims.tracer_n,
         ..Default::default()
     };
     for _ in 0..8 {
@@ -198,8 +190,6 @@ fn hot_gas_rises_and_cold_gas_sinks_under_buoyancy() {
         strength: 1.0,
         mode: 4, // Heat
         dt: FIXED_DT * 4.0,
-        vel_n: dims.vel_n,
-        tracer_n: dims.tracer_n,
         ..Default::default()
     };
     let cold_src = SourceUniform {
@@ -209,27 +199,23 @@ fn hot_gas_rises_and_cold_gas_sinks_under_buoyancy() {
         strength: 1.0,
         mode: 5, // Cool
         dt: FIXED_DT * 4.0,
-        vel_n: dims.vel_n,
-        tracer_n: dims.tracer_n,
         ..Default::default()
     };
 
     for src in [hot_src, cold_src] {
-        fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 1.2, 0.0, src);
+        fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 2.4, 0.0, src);
         let mut encoder = device.create_command_encoder(&Default::default());
-        fluid.encode_step(&mut encoder, 0.0, 1.2, true);
+        fluid.encode_step(&mut encoder, 0.0, 2.4, true);
         queue.submit(std::iter::once(encoder.finish()));
     }
 
     let idle = SourceUniform {
-        vel_n: dims.vel_n,
-        tracer_n: dims.tracer_n,
         ..Default::default()
     };
     for _ in 0..40 {
-        fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 1.2, 0.0, idle);
+        fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 2.4, 0.0, idle);
         let mut encoder = device.create_command_encoder(&Default::default());
-        fluid.encode_step(&mut encoder, 0.0, 1.2, false);
+        fluid.encode_step(&mut encoder, 0.0, 2.4, false);
         queue.submit(std::iter::once(encoder.finish()));
     }
 
@@ -288,8 +274,6 @@ fn temperature_relaxes_monotonically_toward_ambient() {
         strength: 1.0,
         mode: 4,
         dt: FIXED_DT * 6.0,
-        vel_n: dims.vel_n,
-        tracer_n: dims.tracer_n,
         ..Default::default()
     };
     fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.0, 0.0, heat_src);
@@ -313,8 +297,6 @@ fn temperature_relaxes_monotonically_toward_ambient() {
     let lambda = 2.0_f32;
     let steps = 30u32;
     let idle = SourceUniform {
-        vel_n: dims.vel_n,
-        tracer_n: dims.tracer_n,
         ..Default::default()
     };
     for _ in 0..steps {

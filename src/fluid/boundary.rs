@@ -44,6 +44,25 @@ impl BoundaryEdge {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum InflowMode {
+    #[default]
+    TotalPressurePlenum,
+    MachFreestream,
+}
+
+impl InflowMode {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::TotalPressurePlenum => "Total pressure",
+            Self::MachFreestream => "Mach freestream",
+        }
+    }
+}
+
+/// GPU boundary bins encode Mach-freestream mode as MACH_BIN_OFFSET + Mach.
+pub const MACH_BIN_OFFSET: f32 = 10.0;
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct BoundaryPort {
     pub edge: BoundaryEdge,
@@ -51,6 +70,7 @@ pub struct BoundaryPort {
     pub b1: u8,
     pub kind: BoundaryKind,
     pub speed: f32,
+    pub inflow_mode: InflowMode,
 }
 
 impl BoundaryPort {
@@ -122,6 +142,10 @@ impl BoundaryConfig {
     }
 
     pub fn wind_tunnel(inflow_speed: f32) -> Self {
+        Self::wind_tunnel_mode(inflow_speed, InflowMode::TotalPressurePlenum)
+    }
+
+    pub fn wind_tunnel_mode(inflow_speed: f32, inflow_mode: InflowMode) -> Self {
         Self {
             ports: vec![
                 BoundaryPort {
@@ -130,6 +154,7 @@ impl BoundaryConfig {
                     b1: EDGE_BINS_U8,
                     kind: BoundaryKind::Inflow,
                     speed: inflow_speed.clamp(0.10, 2.50),
+                    inflow_mode,
                 },
                 BoundaryPort {
                     edge: BoundaryEdge::Right,
@@ -137,9 +162,14 @@ impl BoundaryConfig {
                     b1: EDGE_BINS_U8,
                     kind: BoundaryKind::Outflow,
                     speed: 0.0,
+                    inflow_mode: InflowMode::default(),
                 },
             ],
         }
+    }
+
+    pub fn wind_tunnel_mach(mach: f32) -> Self {
+        Self::wind_tunnel_mode(mach, InflowMode::MachFreestream)
     }
 
     pub fn open_top() -> Self {
@@ -150,6 +180,7 @@ impl BoundaryConfig {
                 b1: EDGE_BINS_U8,
                 kind: BoundaryKind::Outflow,
                 speed: 0.0,
+                inflow_mode: InflowMode::default(),
             }],
         }
     }
@@ -171,6 +202,14 @@ impl BoundaryConfig {
             && port.kind == BoundaryKind::Inflow
         {
             port.speed = speed.clamp(0.10, 2.50);
+        }
+    }
+
+    pub fn set_port_inflow_mode(&mut self, idx: usize, inflow_mode: InflowMode) {
+        if let Some(port) = self.ports.get_mut(idx)
+            && port.kind == BoundaryKind::Inflow
+        {
+            port.inflow_mode = inflow_mode;
         }
     }
 
@@ -292,6 +331,7 @@ impl BoundaryConfig {
                 } else {
                     0.0
                 },
+                inflow_mode: InflowMode::default(),
             };
             newly_merged = Some(port);
             next.push(port);
@@ -331,7 +371,10 @@ impl BoundaryConfig {
             let edge_idx = p.edge as usize;
             let val = match p.kind {
                 BoundaryKind::Wall => 0.0,
-                BoundaryKind::Inflow => p.speed.max(0.05),
+                BoundaryKind::Inflow => match p.inflow_mode {
+                    InflowMode::TotalPressurePlenum => p.speed.max(0.05),
+                    InflowMode::MachFreestream => MACH_BIN_OFFSET + p.speed.max(0.05),
+                },
                 BoundaryKind::Outflow => -1.0,
             };
             for k in usize::from(p.b0)..usize::from(p.b1).min(EDGE_BINS) {
@@ -385,6 +428,15 @@ impl BoundaryConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inflow_modes_encode_explicitly_without_threshold_semantics() {
+        let plenum = BoundaryConfig::wind_tunnel(0.95).to_uniform(None, None);
+        assert!((plenum.bins[0][0] - 0.95).abs() < 1e-6);
+        let mach = BoundaryConfig::wind_tunnel_mach(2.0).to_uniform(None, None);
+        assert!((mach.bins[0][0] - (MACH_BIN_OFFSET + 2.0)).abs() < 1e-6);
+        assert!((mach.bins[0][1] + 1.0).abs() < 1e-6);
+    }
 
     #[test]
     fn boundary_uniform_size_matches_wgsl() {

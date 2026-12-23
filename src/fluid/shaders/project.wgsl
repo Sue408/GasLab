@@ -10,9 +10,14 @@ struct SimParams {
     vel_blocks: u32,
     tracer_blocks: u32,
     viscosity: f32,
-    _pad0: u32,
+    fuel_max: f32,
+    burn_expansion: f32,
+    full_solid: f32,
     probe_uv: vec2<f32>,
-    _pad1: vec2<u32>,
+    thermal_diff: f32,
+    fuel_diff: f32,
+    solver_mode: u32,
+    diff_substeps: u32,
 };
 
 struct BoundaryUniform {
@@ -43,7 +48,6 @@ struct SimStats {
     probe_solid: f32,
 };
 
-const FULL_SOLID: f32 = 0.98;
 
 @group(0) @binding(0) var<uniform> params: SimParams;
 @group(0) @binding(1) var<storage, read_write> u_field: array<f32>;
@@ -70,7 +74,7 @@ fn has_outflow() -> bool {
 }
 
 fn is_solid(i: u32, j: u32) -> bool {
-    return solid_fraction[j * params.vel_n + i] >= FULL_SOLID;
+    return solid_fraction[j * params.vel_n + i] >= params.full_solid;
 }
 
 fn cell_u(i: u32, j: u32) -> f32 {
@@ -151,7 +155,7 @@ fn compute_divergence(@builtin(global_invocation_id) gid: vec3<u32>) {
     let raw_div = ((u_r - u_l) + (v_d - v_u)) / params.dx;
     // Low-Mach thermal expansion: burning cells push surrounding gas outward.
     let burn_rate = max(temp_field[idx].z, 0.0);
-    div_field[idx] = raw_div - 2.6 * burn_rate;
+    div_field[idx] = raw_div - params.burn_expansion * burn_rate;
 }
 
 @compute @workgroup_size(16, 16)
