@@ -99,7 +99,8 @@ fn run_case(
     let profiler = GpuProfiler::new(device, queue, case.substeps.max(1));
 
     let egui_ctx = egui::Context::default();
-    ui::theme::apply_theme(&egui_ctx);
+    let bench_ui = ui::state::UiState::default();
+    ui::theme::apply_theme(&egui_ctx, bench_ui.theme);
     let layout = WorkspaceLayout::compute(SURFACE_W as f32, SURFACE_H as f32);
     let views = ViewLayoutState::default();
     let mut sim = SimConfig {
@@ -170,11 +171,10 @@ fn run_case(
                 &views,
                 &mut tool,
                 &mut bench_scene,
+                &bench_ui,
                 None,
                 None,
                 fluid.cached_stats(),
-                false,
-                false,
                 None,
                 60.0,
             );
@@ -203,6 +203,7 @@ fn run_case(
             fluid.tracer_swap_index(),
             &egui_ctx,
             full_output,
+            ui::theme::Palette::for_theme(bench_ui.theme).clear_color_wgpu(),
             rts,
         );
 

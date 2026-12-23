@@ -15,7 +15,7 @@ use crate::config::{
 use crate::fluid::GpuFluid;
 use crate::fluid::fields::GridDims;
 use crate::gpu::GpuContext;
-use crate::input::{apply_ui_action, handle_key_code};
+use crate::input::{ActionCtx, apply_ui_action, handle_key_code};
 use crate::layout::WorkspaceLayout;
 use crate::presets::PresetId;
 use crate::render::Renderer;
@@ -23,6 +23,8 @@ use crate::render::panels::build_panel_uniforms;
 use crate::scene::SceneObjects;
 use crate::tool::{CanvasInputState, PendingClears, ToolState};
 use crate::ui;
+use crate::ui::state::{RightTab, UiState};
+use crate::ui::theme::Palette;
 
 struct RuntimeState {
     window: Arc<Window>,
@@ -44,19 +46,33 @@ pub struct App {
     views: ViewLayoutState,
     tool: ToolState,
     scene: SceneObjects,
+    ui: UiState,
     canvas_input: CanvasInputState,
     prev_sim_uv: Option<[f32; 2]>,
     pending: PendingClears,
     pending_preset: Option<PresetId>,
     active_preset: Option<PresetId>,
-    tune_open: bool,
-    presets_open: bool,
     pointer_over_ui: bool,
 }
 
 impl App {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    fn action_ctx(&mut self) -> ActionCtx<'_> {
+        ActionCtx {
+            sim: &mut self.sim,
+            views: &mut self.views,
+            tool: &mut self.tool,
+            scene: &mut self.scene,
+            ui: &mut self.ui,
+            canvas_input: &mut self.canvas_input,
+            prev_sim_uv: &mut self.prev_sim_uv,
+            pending: &mut self.pending,
+            pending_preset: &mut self.pending_preset,
+            active_preset: &mut self.active_preset,
+        }
     }
 
     fn render(&mut self) {
@@ -111,7 +127,13 @@ impl App {
             return;
         }
         let ppp = rt.window.scale_factor() as f32;
-        rt.layout = WorkspaceLayout::compute(size.width as f32 / ppp, size.height as f32 / ppp);
+        rt.layout = WorkspaceLayout::compute_with_panes(
+            size.width as f32 / ppp,
+            size.height as f32 / ppp,
+            self.ui.left_open,
+            self.ui.right_open,
+            self.ui.right_tab == RightTab::Lenses,
+        );
 
         if let Some(pt) = self.canvas_input.pointer_pt {
             self.canvas_input.pointer_uv = if self.pointer_over_ui {
@@ -139,11 +161,10 @@ impl App {
                 &self.views,
                 &mut self.tool,
                 &mut self.scene,
+                &self.ui,
                 emitter_preview,
                 hovered_emitter,
                 stats,
-                self.tune_open,
-                self.presets_open,
                 self.active_preset,
                 rt.fps_ema,
             ));
@@ -232,6 +253,8 @@ impl App {
             .write_emitter_uniform(&rt.gpu.queue, FIXED_DT, &self.scene.emitters);
         let bc_hover = self.canvas_input.active_boundary_hover(&self.tool);
         let bc_sel = self.scene.selected_boundary_idx();
+        rt.fluid
+            .write_boundary_uniform(&rt.gpu.queue, bc_hover, bc_sel);
 
         if let Some((src_uniform, has_source)) = source_step {
             rt.fluid.write_step_uniforms(
@@ -242,8 +265,6 @@ impl App {
                 self.sim.temp_relax,
                 src_uniform,
             );
-            rt.fluid
-                .write_boundary_uniform(&rt.gpu.queue, bc_hover, bc_sel);
             for _ in 0..substeps {
                 rt.fluid.encode_step(
                     &mut encoder,
@@ -253,9 +274,6 @@ impl App {
                 );
             }
             rt.fluid.schedule_stats_copy(&mut encoder);
-        } else {
-            rt.fluid
-                .write_boundary_uniform(&rt.gpu.queue, bc_hover, bc_sel);
         }
 
         let panel_uniforms = build_panel_uniforms(
@@ -271,6 +289,7 @@ impl App {
             self.canvas_input
                 .panel_flags(&self.tool, self.sim.tone_map, self.sim.solver_mode),
         );
+        let clear_color = Palette::for_theme(self.ui.theme).clear_color_wgpu();
         let (extra_cmds, freed_textures) = rt.renderer.encode_frame(
             &rt.gpu.device,
             &rt.gpu.queue,
@@ -284,6 +303,7 @@ impl App {
             rt.fluid.tracer_swap_index(),
             &rt.egui_ctx,
             full_output,
+            clear_color,
         );
 
         rt.gpu.queue.submit(
@@ -294,21 +314,14 @@ impl App {
         rt.fluid.begin_stats_map();
         rt.renderer.free_textures(&freed_textures);
         rt.gpu.queue.present(frame);
+
+        let mut theme_changed = false;
+        let egui_ctx = rt.egui_ctx.clone();
         for action in pending_actions {
-            apply_ui_action(
-                action,
-                &mut self.sim,
-                &mut self.views,
-                &mut self.tool,
-                &mut self.scene,
-                &mut self.canvas_input,
-                &mut self.prev_sim_uv,
-                &mut self.pending,
-                &mut self.pending_preset,
-                &mut self.active_preset,
-                &mut self.tune_open,
-                &mut self.presets_open,
-            );
+            theme_changed |= apply_ui_action(action, &mut self.action_ctx());
+        }
+        if theme_changed {
+            ui::theme::apply_theme(&egui_ctx, self.ui.theme);
         }
     }
 }
@@ -328,10 +341,8 @@ impl ApplicationHandler for App {
             .with_min_inner_size(LogicalSize::new(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT));
         let window = Arc::new(event_loop.create_window(attrs).expect("create main window"));
         let gpu = GpuContext::new(window.clone());
-        let fluid = GpuFluid::new(
-            &gpu.device,
-            GridDims::new(self.sim.vel_grid, self.sim.tracer_grid),
-        );
+        let dims = GridDims::new(self.sim.vel_grid, self.sim.tracer_grid);
+        let fluid = GpuFluid::new(&gpu.device, dims);
         let renderer = Renderer::new(
             &gpu.device,
             gpu.surface_config.format,
@@ -341,22 +352,22 @@ impl ApplicationHandler for App {
         );
 
         let egui_ctx = egui::Context::default();
-        ui::theme::apply_theme(&egui_ctx);
+        ui::theme::configure_fonts(&egui_ctx);
+        ui::theme::apply_theme(&egui_ctx, self.ui.theme);
+        let ppp = window.scale_factor() as f32;
         let egui_state = egui_winit::State::new(
             egui_ctx.clone(),
             egui::ViewportId::ROOT,
             &window,
-            Some(window.scale_factor() as f32),
+            Some(ppp),
             None,
             None,
         );
 
         let size = window.inner_size();
-        let ppp = window.scale_factor() as f32;
         let layout = WorkspaceLayout::compute(size.width as f32 / ppp, size.height as f32 / ppp);
-
         println!(
-            "[GasLab] Startup: {} ({:?}) | VEL {} | TRACER {} | Solver: {:?} (MG {} lvls x {} V-cycles, RBGS {} iters) | FIXED_DT: {:.5}s | MAX_SUBSTEPS: {}",
+            "[GasLab] Startup: {} ({:?}) | VEL {} | TRACER {} | {:?} (MG {}x{}, RBGS {})",
             gpu.adapter_info.name,
             gpu.adapter_info.backend,
             self.sim.vel_grid,
@@ -365,11 +376,8 @@ impl ApplicationHandler for App {
             fluid.mg_level_count(),
             fluid.mg_vcycles(),
             fluid.rbgs_iters,
-            FIXED_DT,
-            MAX_SUBSTEPS,
         );
 
-        let now = Instant::now();
         self.runtime = Some(RuntimeState {
             window,
             gpu,
@@ -378,7 +386,7 @@ impl ApplicationHandler for App {
             egui_ctx,
             egui_state,
             layout,
-            last_frame: now,
+            last_frame: Instant::now(),
             fps_ema: 60.0,
             sim_accumulator: 0.0,
         });
@@ -401,24 +409,22 @@ impl ApplicationHandler for App {
 
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
-            WindowEvent::Resized(new_size) => {
-                rt.gpu.resize(new_size.width, new_size.height);
+            WindowEvent::Resized(s) => {
+                rt.gpu.resize(s.width, s.height);
                 rt.window.request_redraw();
             }
             WindowEvent::ScaleFactorChanged { .. } => {
-                let sz = rt.window.inner_size();
-                rt.gpu.resize(sz.width, sz.height);
+                let s = rt.window.inner_size();
+                rt.gpu.resize(s.width, s.height);
                 rt.window.request_redraw();
             }
             WindowEvent::CursorMoved { position, .. } => {
                 let ppp = rt.window.scale_factor() as f32;
                 let pt = [position.x as f32 / ppp, position.y as f32 / ppp];
                 self.canvas_input.pointer_pt = Some(pt);
-                self.canvas_input.pointer_uv = if egui_resp.consumed || self.pointer_over_ui {
-                    None
-                } else {
-                    rt.layout.map_pointer_to_sim(pt)
-                };
+                self.canvas_input.pointer_uv = (!egui_resp.consumed && !self.pointer_over_ui)
+                    .then(|| rt.layout.map_pointer_to_sim(pt))
+                    .flatten();
                 self.canvas_input
                     .handle_cursor_moved(&self.tool, &mut self.scene);
             }
@@ -429,10 +435,12 @@ impl ApplicationHandler for App {
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 let pressed = state == ElementState::Pressed;
-                let blocked = egui_resp.consumed
-                    || self.pointer_over_ui
-                    || self.canvas_input.pointer_uv.is_none();
-                if pressed && blocked {
+                let over_ui = egui_resp.consumed || self.pointer_over_ui;
+                if pressed && !over_ui && self.ui.any_popover_open() {
+                    self.ui.close_popovers();
+                    return;
+                }
+                if pressed && (over_ui || self.canvas_input.pointer_uv.is_none()) {
                     return;
                 }
                 self.canvas_input.handle_mouse_button(
@@ -468,18 +476,7 @@ impl ApplicationHandler for App {
                     && !rt.egui_ctx.egui_wants_keyboard_input()
                     && let PhysicalKey::Code(code) = event.physical_key
                 {
-                    handle_key_code(
-                        code,
-                        &mut self.sim,
-                        &mut self.views,
-                        &mut self.tool,
-                        &mut self.scene,
-                        &mut self.canvas_input,
-                        &mut self.prev_sim_uv,
-                        &mut self.pending,
-                        &mut self.tune_open,
-                        &mut self.presets_open,
-                    );
+                    handle_key_code(code, &mut self.action_ctx());
                 }
             }
             WindowEvent::RedrawRequested => self.render(),

@@ -67,6 +67,7 @@ impl Renderer {
         tracer_swap: usize,
         egui_ctx: &egui::Context,
         full_output: egui::FullOutput,
+        clear_color: wgpu::Color,
     ) -> (Vec<wgpu::CommandBuffer>, Vec<egui::TextureId>) {
         self.encode_frame_profiled(
             device,
@@ -81,6 +82,7 @@ impl Renderer {
             tracer_swap,
             egui_ctx,
             full_output,
+            clear_color,
             None,
         )
     }
@@ -100,6 +102,7 @@ impl Renderer {
         tracer_swap: usize,
         egui_ctx: &egui::Context,
         full_output: egui::FullOutput,
+        clear_color: wgpu::Color,
         ts: Option<RenderTsWriter<'_>>,
     ) -> (Vec<wgpu::CommandBuffer>, Vec<egui::TextureId>) {
         self.panels.write_panels(queue, panel_uniforms);
@@ -161,12 +164,7 @@ impl Renderer {
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: 4.0 / 255.0,
-                            g: 6.0 / 255.0,
-                            b: 10.0 / 255.0,
-                            a: 1.0,
-                        }),
+                        load: wgpu::LoadOp::Clear(clear_color),
                         store: wgpu::StoreOp::Store,
                     },
                 })],

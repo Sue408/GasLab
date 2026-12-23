@@ -1,3 +1,5 @@
+use winit::keyboard::KeyCode;
+
 use crate::config::{SimConfig, ViewLayoutState};
 use crate::fluid::GpuFluid;
 use crate::input::CanvasInputState;
@@ -5,129 +7,156 @@ use crate::presets::PresetId;
 use crate::scene::SceneObjects;
 use crate::tool::{ToolKind, ToolState};
 use crate::ui::UiAction;
-use winit::keyboard::KeyCode;
+use crate::ui::state::{RightTab, UiState};
 
-#[allow(clippy::too_many_arguments)]
-pub fn apply_ui_action(
-    action: UiAction,
-    sim: &mut SimConfig,
-    views: &mut ViewLayoutState,
-    tool: &mut ToolState,
-    scene: &mut SceneObjects,
-    canvas_input: &mut CanvasInputState,
-    prev_sim_uv: &mut Option<[f32; 2]>,
-    pending: &mut PendingClears,
-    pending_preset: &mut Option<PresetId>,
-    active_preset: &mut Option<PresetId>,
-    tune_open: &mut bool,
-    presets_open: &mut bool,
-) {
-    match action {
-        UiAction::SwapDiagSlot(slot) => views.swap_with_main(slot),
-        UiAction::RestoreTracer => views.restore_tracer(),
-        UiAction::ClearTracer => pending.tracer = true,
-        UiAction::ClearFlow => pending.flow = true,
-        UiAction::ClearTemperature => pending.temperature = true,
-        UiAction::ClearSolids => pending.solids = true,
-        UiAction::ResetBoundaries => pending.boundaries = true,
-        UiAction::ClearEmitters => pending.emitters = true,
-        UiAction::TogglePause => sim.paused = !sim.paused,
-        UiAction::TogglePresetsDrawer => {
-            *presets_open = !*presets_open;
-            if *presets_open {
-                *tune_open = false;
-            }
-        }
-        UiAction::ClosePresetsDrawer => *presets_open = false,
-        UiAction::LoadPreset(id) => {
-            *pending_preset = Some(id);
-            *active_preset = Some(id);
-            *presets_open = false;
-            canvas_input.cancel_interaction();
-            *prev_sim_uv = None;
-        }
-        UiAction::ToggleTuneDrawer => {
-            *tune_open = !*tune_open;
-            if *tune_open {
-                *presets_open = false;
-            }
-        }
-        UiAction::CloseTuneDrawer => *tune_open = false,
-        UiAction::ToggleContextCard => tool.context_minimized = !tool.context_minimized,
-        UiAction::SelectTool(kind) => {
-            tool.active = kind;
-            canvas_input.cancel_interaction();
-            scene.clear_solid_velocities();
-            *prev_sim_uv = None;
-        }
-    }
+pub struct ActionCtx<'a> {
+    pub sim: &'a mut SimConfig,
+    pub views: &'a mut ViewLayoutState,
+    pub tool: &'a mut ToolState,
+    pub scene: &'a mut SceneObjects,
+    pub ui: &'a mut UiState,
+    pub canvas_input: &'a mut CanvasInputState,
+    pub prev_sim_uv: &'a mut Option<[f32; 2]>,
+    pub pending: &'a mut PendingClears,
+    pub pending_preset: &'a mut Option<PresetId>,
+    pub active_preset: &'a mut Option<PresetId>,
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn handle_key_code(
-    code: KeyCode,
-    sim: &mut SimConfig,
-    views: &mut ViewLayoutState,
-    tool: &mut ToolState,
-    scene: &mut SceneObjects,
-    canvas_input: &mut CanvasInputState,
-    prev_sim_uv: &mut Option<[f32; 2]>,
-    pending: &mut PendingClears,
-    tune_open: &mut bool,
-    presets_open: &mut bool,
-) {
+pub fn apply_ui_action(action: UiAction, c: &mut ActionCtx<'_>) -> bool {
+    let mut theme_changed = false;
+    match action {
+        UiAction::SwapDiagSlot(slot) => c.views.swap_with_main(slot),
+        UiAction::RestoreTracer => c.views.restore_tracer(),
+        UiAction::ClearTracer => c.pending.tracer = true,
+        UiAction::ClearFlow => c.pending.flow = true,
+        UiAction::ClearTemperature => c.pending.temperature = true,
+        UiAction::ClearSolids => c.pending.solids = true,
+        UiAction::ResetBoundaries => c.pending.boundaries = true,
+        UiAction::ClearEmitters => c.pending.emitters = true,
+        UiAction::ResetCurrentScene => {
+            if let Some(id) = *c.active_preset {
+                *c.pending_preset = Some(id);
+            } else {
+                c.pending.reset_all = true;
+            }
+            c.canvas_input.cancel_interaction();
+            *c.prev_sim_uv = None;
+        }
+        UiAction::TogglePause => c.sim.paused = !c.sim.paused,
+        UiAction::ToggleTheme => {
+            c.ui.theme.toggle();
+            theme_changed = true;
+        }
+        UiAction::ToggleLeftPane => c.ui.left_open = !c.ui.left_open,
+        UiAction::ToggleRightPane => c.ui.right_open = !c.ui.right_open,
+        UiAction::SetRightTab(tab) => {
+            c.ui.right_open = true;
+            c.ui.right_tab = tab;
+        }
+        UiAction::ToggleTuneTab => {
+            if c.ui.right_open && c.ui.right_tab == RightTab::Tune {
+                c.ui.right_tab = RightTab::Lenses;
+            } else {
+                c.ui.right_open = true;
+                c.ui.right_tab = RightTab::Tune;
+            }
+        }
+        UiAction::TogglePresetsMenu => {
+            c.ui.presets_open = !c.ui.presets_open;
+            if c.ui.presets_open {
+                c.ui.clear_menu_open = false;
+            }
+        }
+        UiAction::ToggleClearMenu => {
+            c.ui.clear_menu_open = !c.ui.clear_menu_open;
+            if c.ui.clear_menu_open {
+                c.ui.presets_open = false;
+            }
+        }
+        UiAction::ClosePopovers => {
+            c.ui.presets_open = false;
+            c.ui.clear_menu_open = false;
+        }
+        UiAction::LoadPreset(id) => {
+            *c.pending_preset = Some(id);
+            *c.active_preset = Some(id);
+            c.ui.presets_open = false;
+            c.ui.clear_menu_open = false;
+            c.canvas_input.cancel_interaction();
+            *c.prev_sim_uv = None;
+        }
+        UiAction::SelectTool(kind) => {
+            c.tool.active = kind;
+            c.ui.clear_menu_open = false;
+            c.canvas_input.cancel_interaction();
+            c.scene.clear_solid_velocities();
+            *c.prev_sim_uv = None;
+        }
+    }
+    theme_changed
+}
+
+pub fn handle_key_code(code: KeyCode, c: &mut ActionCtx<'_>) {
     let mut select_tool = |kind: ToolKind| {
-        tool.active = kind;
-        canvas_input.cancel_interaction();
-        scene.clear_solid_velocities();
-        *prev_sim_uv = None;
+        c.tool.active = kind;
+        c.ui.clear_menu_open = false;
+        c.canvas_input.cancel_interaction();
+        c.scene.clear_solid_velocities();
+        *c.prev_sim_uv = None;
     };
     match code {
-        KeyCode::Space => sim.paused = !sim.paused,
+        KeyCode::Space => c.sim.paused = !c.sim.paused,
         KeyCode::Digit1 => select_tool(ToolKind::Tracer),
         KeyCode::Digit2 => select_tool(ToolKind::Stir),
         KeyCode::Digit3 => select_tool(ToolKind::Temperature),
         KeyCode::Digit4 => select_tool(ToolKind::Solid),
         KeyCode::Digit5 => select_tool(ToolKind::Boundary),
         KeyCode::Digit6 => select_tool(ToolKind::Emitter),
-        KeyCode::Digit0 => views.restore_tracer(),
-        KeyCode::KeyC => pending.tracer = true,
-        KeyCode::KeyV => pending.flow = true,
-        KeyCode::KeyH => pending.temperature = true,
-        KeyCode::KeyX => pending.solids = true,
-        KeyCode::KeyB => pending.boundaries = true,
-        KeyCode::KeyE => pending.emitters = true,
-        KeyCode::KeyM => tool.context_minimized = !tool.context_minimized,
+        KeyCode::Digit0 => c.views.restore_tracer(),
+        KeyCode::KeyC => c.pending.tracer = true,
+        KeyCode::KeyV => c.pending.flow = true,
+        KeyCode::KeyH => c.pending.temperature = true,
+        KeyCode::KeyX => c.pending.solids = true,
+        KeyCode::KeyB => c.pending.boundaries = true,
+        KeyCode::KeyE => c.pending.emitters = true,
+        KeyCode::BracketLeft | KeyCode::KeyM => c.ui.left_open = !c.ui.left_open,
+        KeyCode::Tab => c.ui.right_open = !c.ui.right_open,
         KeyCode::Delete | KeyCode::Backspace => {
-            canvas_input.cancel_interaction();
-            scene.delete_selected();
+            c.canvas_input.cancel_interaction();
+            c.scene.delete_selected();
         }
         KeyCode::KeyT => {
-            *tune_open = !*tune_open;
-            if *tune_open {
-                *presets_open = false;
+            if c.ui.right_open && c.ui.right_tab == RightTab::Tune {
+                c.ui.right_tab = RightTab::Lenses;
+            } else {
+                c.ui.right_open = true;
+                c.ui.right_tab = RightTab::Tune;
             }
         }
         KeyCode::KeyP => {
-            *presets_open = !*presets_open;
-            if *presets_open {
-                *tune_open = false;
+            c.ui.presets_open = !c.ui.presets_open;
+            if c.ui.presets_open {
+                c.ui.clear_menu_open = false;
             }
         }
         KeyCode::KeyR => {
-            pending.reset_all = true;
-            canvas_input.cancel_interaction();
-            *prev_sim_uv = None;
+            if let Some(id) = *c.active_preset {
+                *c.pending_preset = Some(id);
+            } else {
+                c.pending.reset_all = true;
+            }
+            c.canvas_input.cancel_interaction();
+            *c.prev_sim_uv = None;
         }
         KeyCode::Escape => {
-            if *tune_open || *presets_open {
-                *tune_open = false;
-                *presets_open = false;
+            if c.ui.presets_open || c.ui.clear_menu_open {
+                c.ui.presets_open = false;
+                c.ui.clear_menu_open = false;
             } else {
-                scene.selection = None;
-                canvas_input.cancel_interaction();
-                scene.clear_solid_velocities();
-                *prev_sim_uv = None;
+                c.scene.selection = None;
+                c.canvas_input.cancel_interaction();
+                c.scene.clear_solid_velocities();
+                *c.prev_sim_uv = None;
             }
         }
         _ => {}

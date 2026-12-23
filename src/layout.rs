@@ -41,82 +41,106 @@ impl RectF {
 pub struct WorkspaceLayout {
     pub screen_pt: [f32; 2],
     pub topbar: RectF,
-    pub tool_rail: RectF,
+    pub left_pane: Option<RectF>,
+    pub center_stage: RectF,
     pub sim_viewport: RectF,
-    pub diag_rail: Option<RectF>,
+    pub right_pane: Option<RectF>,
+    pub right_tab_h: f32,
     pub diag_cards: [Option<RectF>; 4],
+    pub dock_anchor: [f32; 2],
     pub compact_topbar: bool,
 }
 
 impl WorkspaceLayout {
     pub fn compute(width_pt: f32, height_pt: f32) -> Self {
+        Self::compute_with_panes(width_pt, height_pt, true, true, true)
+    }
+
+    pub fn compute_with_panes(
+        width_pt: f32,
+        height_pt: f32,
+        left_open: bool,
+        right_open: bool,
+        show_diag_tiles: bool,
+    ) -> Self {
         let width_pt = width_pt.max(320.0);
         let height_pt = height_pt.max(320.0);
-        let show_diag = width_pt > 1050.0;
-        let compact = width_pt <= 660.0;
+        let compact = width_pt <= 720.0;
 
-        let topbar_h = 66.0;
-        let pad_x = if compact { 12.0 } else { 22.0 };
-        let pad_bottom = if compact { 12.0 } else { 22.0 };
-        let gap = if compact { 10.0 } else { 16.0 };
-        let tool_w = if compact {
-            52.0
-        } else if show_diag {
-            66.0
-        } else {
-            60.0
-        };
-        let diag_w = 192.0;
-
+        let topbar_h = 44.0;
+        let work_y = topbar_h;
+        let work_h = (height_pt - topbar_h).max(160.0);
         let topbar = RectF::new(0.0, 0.0, width_pt, topbar_h);
 
-        let work_y = topbar_h;
-        let work_h = (height_pt - topbar_h - pad_bottom).max(120.0);
-        let tool_rail = RectF::new(pad_x, work_y, tool_w, work_h);
+        let left_w = 236.0;
+        let right_w = 220.0;
+        let show_right = right_open && width_pt >= 900.0;
+        let show_left = left_open && width_pt >= if show_right { 980.0 } else { 720.0 };
 
-        let stage_x = tool_rail.right() + gap;
-        let stage_w = if show_diag {
-            (width_pt - stage_x - gap - diag_w - pad_x).max(120.0)
+        let left_pane = if show_left {
+            Some(RectF::new(0.0, work_y, left_w, work_h))
         } else {
-            (width_pt - stage_x - pad_x).max(120.0)
+            None
         };
-        let stage_outer = RectF::new(stage_x, work_y, stage_w, work_h);
+        let right_pane = if show_right {
+            Some(RectF::new(width_pt - right_w, work_y, right_w, work_h))
+        } else {
+            None
+        };
 
-        // Fit 1:1 simulation domain cleanly inside stage_outer (contain, centered).
-        let sim_side = stage_outer.w.min(stage_outer.h).max(64.0);
-        let sim_x = stage_outer.x + (stage_outer.w - sim_side) * 0.5;
-        let sim_y = stage_outer.y + (stage_outer.h - sim_side) * 0.5;
+        let stage_x = left_pane.map_or(0.0, RectF::right);
+        let stage_r = right_pane.map_or(width_pt, |r| r.x);
+        let center_stage = RectF::new(stage_x, work_y, (stage_r - stage_x).max(120.0), work_h);
+
+        // Fit 1:1 simulation domain cleanly inside center_stage above the floating Tool Dock.
+        let pad_x = if compact { 12.0 } else { 20.0 };
+        let pad_top = if compact { 12.0 } else { 18.0 };
+        let dock_reserve = 68.0;
+        let avail_w = (center_stage.w - pad_x * 2.0).max(64.0);
+        let avail_h = (center_stage.h - pad_top - dock_reserve).max(64.0);
+        let sim_side = avail_w.min(avail_h).max(64.0);
+        let sim_x = center_stage.x + (center_stage.w - sim_side) * 0.5;
+        let sim_y = center_stage.y + pad_top + (avail_h - sim_side) * 0.5;
         let sim_viewport = RectF::new(sim_x, sim_y, sim_side, sim_side);
 
-        let (diag_rail, diag_cards) = if show_diag {
-            let rail = RectF::new(stage_outer.right() + gap, work_y, diag_w, work_h);
+        let right_tab_h = 34.0;
+        let diag_cards = if let (Some(pane), true) = (right_pane, show_diag_tiles) {
+            let body_y = pane.y + right_tab_h;
+            let body_h = (pane.h - right_tab_h).max(80.0);
             let inner_pad = 10.0;
-            let header_h = 44.0;
-            let footer_h = 34.0;
-            let card_gap = 7.0;
-            let avail_w = (rail.w - inner_pad * 2.0).max(40.0);
-            let avail_h =
-                (rail.h - inner_pad * 2.0 - header_h - footer_h - card_gap * 3.0).max(40.0);
-            let card_side = avail_w.min(avail_h / 4.0).max(40.0);
-            let card_x = rail.x + (rail.w - card_side) * 0.5;
-            let mut y = rail.y + inner_pad + header_h;
+            let gap = 8.0;
+            let max_w = (pane.w - inner_pad * 2.0).max(40.0);
+            let max_h = ((body_h - inner_pad * 2.0 - gap * 3.0) / 4.0).max(40.0);
+            let side = max_w.min(max_h);
+            let total_h = side * 4.0 + gap * 3.0;
+            let start_y = body_y + (body_h - total_h) * 0.5;
+            let card_x = pane.x + (pane.w - side) * 0.5;
             let mut cards = [None; 4];
-            for slot in &mut cards {
-                *slot = Some(RectF::new(card_x, y, card_side, card_side));
-                y += card_side + card_gap;
+            for (i, slot) in cards.iter_mut().enumerate() {
+                *slot = Some(RectF::new(
+                    card_x,
+                    start_y + i as f32 * (side + gap),
+                    side,
+                    side,
+                ));
             }
-            (Some(rail), cards)
+            cards
         } else {
-            (None, [None; 4])
+            [None; 4]
         };
+
+        let dock_anchor = [center_stage.x + center_stage.w * 0.5, height_pt - 12.0];
 
         Self {
             screen_pt: [width_pt, height_pt],
             topbar,
-            tool_rail,
+            left_pane,
+            center_stage,
             sim_viewport,
-            diag_rail,
+            right_pane,
+            right_tab_h,
             diag_cards,
+            dock_anchor,
             compact_topbar: compact,
         }
     }
@@ -138,39 +162,46 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sim_viewport_is_square_and_contained() {
+    fn sim_viewport_is_square_and_never_overlaps_panes() {
         for (w, h) in [
             (1240.0, 880.0),
             (1600.0, 900.0),
-            (900.0, 700.0),
+            (920.0, 700.0),
             (640.0, 520.0),
         ] {
             let layout = WorkspaceLayout::compute(w, h);
             let sim = layout.sim_viewport;
             assert!((sim.w - sim.h).abs() < 1e-4, "sim viewport must be 1:1");
-            assert!(sim.x >= layout.tool_rail.right() - 1e-4);
             assert!(sim.y >= layout.topbar.bottom() - 1e-4);
-            if let Some(diag) = layout.diag_rail {
-                assert!(sim.right() <= diag.x + 1e-4);
-            } else {
-                assert!(sim.right() <= w + 1e-4);
+            if let Some(left) = layout.left_pane {
+                assert!(sim.x >= left.right() - 1e-4);
             }
-            assert!(sim.bottom() <= h + 1e-4);
+            if let Some(right) = layout.right_pane {
+                assert!(sim.right() <= right.x + 1e-4);
+            }
+            assert!(sim.bottom() <= h - 40.0);
         }
     }
 
     #[test]
-    fn diag_cards_are_square_when_wide_and_hidden_when_narrow() {
-        let wide = WorkspaceLayout::compute(1240.0, 880.0);
-        assert!(wide.diag_rail.is_some());
+    fn diag_cards_appear_only_when_right_pane_and_lenses_enabled() {
+        let wide = WorkspaceLayout::compute_with_panes(1240.0, 880.0, true, true, true);
+        assert!(wide.right_pane.is_some());
         for card in wide.diag_cards {
-            let c = card.expect("card should be visible on wide window");
+            let c = card.expect("card should be visible when Lenses tab active");
             assert!((c.w - c.h).abs() < 1e-4, "diag card must be 1:1");
         }
 
-        let narrow = WorkspaceLayout::compute(980.0, 760.0);
-        assert!(narrow.diag_rail.is_none());
-        assert!(narrow.diag_cards.iter().all(Option::is_none));
+        let tune_tab = WorkspaceLayout::compute_with_panes(1240.0, 880.0, true, true, false);
+        assert!(tune_tab.right_pane.is_some());
+        assert!(tune_tab.diag_cards.iter().all(Option::is_none));
+        // Switching between Lenses and Tune must not move or resize the sim viewport.
+        assert_eq!(wide.sim_viewport, tune_tab.sim_viewport);
+
+        let collapsed = WorkspaceLayout::compute_with_panes(1240.0, 880.0, false, false, true);
+        assert!(collapsed.left_pane.is_none());
+        assert!(collapsed.right_pane.is_none());
+        assert!(collapsed.sim_viewport.w >= wide.sim_viewport.w);
     }
 
     #[test]
@@ -181,7 +212,6 @@ mod tests {
         let uv = layout.map_pointer_to_sim(center).expect("center inside");
         assert!((uv[0] - 0.5).abs() < 1e-5);
         assert!((uv[1] - 0.5).abs() < 1e-5);
-
         assert!(layout.map_pointer_to_sim([sim.x - 1.0, sim.y]).is_none());
     }
 }

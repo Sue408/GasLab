@@ -41,7 +41,7 @@ pub fn build_panel_uniforms(
     out.push(PanelUniform {
         rect_px: [main_px.x, main_px.y, main_px.w, main_px.h],
         grid_dims,
-        corner_radius_px: 20.0 * ppp,
+        corner_radius_px: 4.0 * ppp,
         view_mode: views.main as u32,
         pointer_uv,
         brush_radius_uv,
@@ -58,7 +58,7 @@ pub fn build_panel_uniforms(
         out.push(PanelUniform {
             rect_px: [px.x, px.y, px.w, px.h],
             grid_dims,
-            corner_radius_px: 12.0 * ppp,
+            corner_radius_px: 0.0,
             view_mode: views.diag_slots[i] as u32,
             pointer_uv,
             brush_radius_uv,
