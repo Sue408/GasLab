@@ -74,6 +74,10 @@ impl CanvasInputState {
             | (u32::from(chamber_light) << 8)
     }
 
+    pub fn is_dragging(&self) -> bool {
+        self.lmb_down || self.rmb_down || !matches!(self.drag, DragMode::None)
+    }
+
     pub fn cancel_interaction(&mut self) {
         self.lmb_down = false;
         self.rmb_down = false;

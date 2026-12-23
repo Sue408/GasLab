@@ -17,6 +17,9 @@ pub fn draw_canvas_hud(
     views: &ViewLayoutState,
     solver_mode: SolverMode,
     chamber_mode: ChamberOpticalMode,
+    experiment_note: &str,
+    note_open: bool,
+    toast_msg: Option<&str>,
     stats: SimStats,
     pal: Palette,
     actions: &mut Vec<UiAction>,
@@ -24,7 +27,7 @@ pub fn draw_canvas_hud(
     let sim = layout.sim_viewport.to_egui();
     let is_light = chamber_mode.is_light();
 
-    // Top-left: current main view badge
+    // Top-left: current main view badge + collapsible Experiment Note
     let dot_col = if solver_mode == SolverMode::Compressible {
         Color32::from_rgb(245, 185, 66)
     } else {
@@ -34,30 +37,127 @@ pub fn draw_canvas_hud(
         .fixed_pos(pos2(sim.min.x + 10.0, sim.min.y + 10.0))
         .order(Order::Middle)
         .show(ctx, |ui| {
-            let resp = Frame::NONE
-                .fill(pal.overlay_bg)
-                .stroke(Stroke::new(1.0, pal.overlay_stroke))
-                .corner_radius(CornerRadius::same(4))
-                .inner_margin(Margin::symmetric(8, 4))
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        let (dot_r, _) = ui.allocate_exact_size(vec2(6.0, 6.0), Sense::hover());
-                        ui.painter().circle_filled(dot_r.center(), 2.8, dot_col);
-                        ui.label(
-                            RichText::new(views.main.badge_label_for(solver_mode))
-                                .monospace()
-                                .size(10.5)
-                                .color(pal.overlay_text),
-                        );
-                    });
-                })
-                .response
-                .interact(Sense::click());
-            if resp.double_clicked() {
-                actions.push(UiAction::RestoreTracer);
-            }
-            resp.on_hover_text("Double-click or press 0 to return to Tracer view");
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 6.0;
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 5.0;
+                    let resp = Frame::NONE
+                        .fill(pal.overlay_bg)
+                        .stroke(Stroke::new(1.0, pal.overlay_stroke))
+                        .corner_radius(CornerRadius::same(4))
+                        .inner_margin(Margin::symmetric(8, 4))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                let (dot_r, _) =
+                                    ui.allocate_exact_size(vec2(6.0, 6.0), Sense::hover());
+                                ui.painter().circle_filled(dot_r.center(), 2.8, dot_col);
+                                ui.label(
+                                    RichText::new(views.main.badge_label_for(solver_mode))
+                                        .monospace()
+                                        .size(10.5)
+                                        .color(pal.overlay_text),
+                                );
+                            });
+                        })
+                        .response
+                        .interact(Sense::click());
+                    if resp.double_clicked() {
+                        actions.push(UiAction::RestoreTracer);
+                    }
+                    resp.on_hover_text("Double-click or press 0 to return to Tracer view");
+
+                    if !experiment_note.is_empty() {
+                        let q_resp =
+                            Frame::NONE
+                                .fill(pal.overlay_bg)
+                                .stroke(Stroke::new(1.0, pal.overlay_stroke))
+                                .corner_radius(CornerRadius::same(4))
+                                .inner_margin(Margin::symmetric(6, 4))
+                                .show(ui, |ui| {
+                                    ui.label(
+                                        RichText::new("?").monospace().size(10.5).strong().color(
+                                            if note_open { dot_col } else { pal.overlay_text },
+                                        ),
+                                    );
+                                })
+                                .response
+                                .interact(Sense::click());
+                        if q_resp.clicked() {
+                            actions.push(UiAction::ToggleNote);
+                        }
+                        q_resp.on_hover_text("Toggle experiment guide note");
+                    }
+                });
+
+                if note_open && !experiment_note.is_empty() && sim.width() >= 320.0 {
+                    let note_w = (sim.width() * 0.62).clamp(200.0, 340.0);
+                    Frame::NONE
+                        .fill(pal.overlay_bg)
+                        .stroke(Stroke::new(1.0, pal.overlay_stroke))
+                        .corner_radius(CornerRadius::same(6))
+                        .inner_margin(Margin::symmetric(9, 7))
+                        .show(ui, |ui| {
+                            ui.set_max_width(note_w);
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new("TRY THIS")
+                                        .monospace()
+                                        .size(9.5)
+                                        .strong()
+                                        .color(dot_col),
+                                );
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        let (cr, cresp) = ui
+                                            .allocate_exact_size(vec2(14.0, 14.0), Sense::click());
+                                        icons::draw_close_icon(
+                                            ui.painter(),
+                                            cr.center(),
+                                            pal.overlay_text,
+                                        );
+                                        if cresp.clicked() {
+                                            actions.push(UiAction::ToggleNote);
+                                        }
+                                    },
+                                );
+                            });
+                            ui.add_space(2.0);
+                            ui.label(
+                                RichText::new(experiment_note)
+                                    .size(11.0)
+                                    .color(pal.overlay_text),
+                            );
+                        });
+                }
+            });
         });
+
+    // Top-center subtle status toast (non-blocking)
+    if let Some(msg) = toast_msg {
+        Area::new(Id::unique("status_toast"))
+            .fixed_pos(pos2(
+                layout.center_stage.x + layout.center_stage.w * 0.5,
+                layout.topbar.bottom() + 10.0,
+            ))
+            .pivot(Align2::CENTER_TOP)
+            .order(Order::Foreground)
+            .interactable(false)
+            .show(ctx, |ui| {
+                Frame::NONE
+                    .fill(pal.overlay_bg)
+                    .stroke(Stroke::new(1.0, pal.overlay_stroke))
+                    .corner_radius(CornerRadius::same(12))
+                    .inner_margin(Margin::symmetric(12, 5))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            let (dr, _) = ui.allocate_exact_size(vec2(6.0, 6.0), Sense::hover());
+                            ui.painter().circle_filled(dr.center(), 2.8, dot_col);
+                            ui.label(RichText::new(msg).size(11.0).color(pal.overlay_text));
+                        });
+                    });
+            });
+    }
 
     // Top-right: independent chamber optical mode pill (Paper Daylight <-> Darkroom)
     Area::new(Id::unique("chamber_optics_pill"))

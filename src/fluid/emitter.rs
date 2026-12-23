@@ -1,4 +1,5 @@
 use bytemuck::{Pod, Zeroable};
+use serde::{Deserialize, Serialize};
 
 use crate::fluid::fields::FluidBuffers;
 use crate::fluid::pipelines::{
@@ -56,7 +57,7 @@ impl ThermalMode {
 /// GPU-ready orthogonal 3-channel interior emitter (48 bytes, 16-byte aligned).
 /// Channels combine freely: Matter (None/Smoke/Fuel) x Thermal (Off/Heat/Cool) x Jet (0..MAX_JET_POWER).
 #[repr(C)]
-#[derive(Debug, Clone, Copy, Pod, Zeroable, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable, Default, Serialize, Deserialize)]
 pub struct EmitterGpu {
     /// `[cx, cy, jet_vx, jet_vy]`: jet vector length = jet power in `[0, MAX_JET_POWER]`.
     pub pos_dir: [f32; 4],

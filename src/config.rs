@@ -1,3 +1,5 @@
+use serde::{Deserialize, Serialize};
+
 pub const FIXED_DT: f32 = 1.0 / 120.0;
 pub const MAX_SUBSTEPS: u32 = 8;
 pub const DEFAULT_WINDOW_WIDTH: f64 = 1240.0;
@@ -5,7 +7,7 @@ pub const DEFAULT_WINDOW_HEIGHT: f64 = 880.0;
 pub const MIN_WINDOW_WIDTH: f64 = 640.0;
 pub const MIN_WINDOW_HEIGHT: f64 = 520.0;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[repr(u32)]
 pub enum ViewKind {
     Tracer = 0,
@@ -89,7 +91,7 @@ impl ViewLayoutState {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SolverMode {
     Incompressible,
     Compressible,

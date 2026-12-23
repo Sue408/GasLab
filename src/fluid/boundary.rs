@@ -1,9 +1,10 @@
 use bytemuck::{Pod, Zeroable};
+use serde::{Deserialize, Serialize};
 
 pub const EDGE_BINS: usize = 64;
 const EDGE_BINS_U8: u8 = 64;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[repr(u32)]
 pub enum BoundaryKind {
     Wall = 0,
@@ -21,7 +22,7 @@ impl BoundaryKind {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[repr(u32)]
 pub enum BoundaryEdge {
     Left = 0,
@@ -43,7 +44,7 @@ impl BoundaryEdge {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct BoundaryPort {
     pub edge: BoundaryEdge,
     pub b0: u8,
@@ -104,7 +105,7 @@ impl Default for BoundaryUniform {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BoundaryConfig {
     pub ports: Vec<BoundaryPort>,
 }

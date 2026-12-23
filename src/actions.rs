@@ -1,9 +1,10 @@
-use winit::keyboard::KeyCode;
+use winit::keyboard::{KeyCode, ModifiersState};
 
-use crate::config::{SimConfig, ViewLayoutState};
+use crate::config::{SimConfig, SolverMode, ViewLayoutState};
 use crate::fluid::GpuFluid;
+use crate::history::UndoHistory;
 use crate::input::CanvasInputState;
-use crate::presets::PresetId;
+use crate::project::{ProjectRecipe, ProjectStore};
 use crate::scene::SceneObjects;
 use crate::tool::{ToolKind, ToolState};
 use crate::ui::UiAction;
@@ -15,11 +16,26 @@ pub struct ActionCtx<'a> {
     pub tool: &'a mut ToolState,
     pub scene: &'a mut SceneObjects,
     pub ui: &'a mut UiState,
+    pub projects: &'a mut ProjectStore,
+    pub history: &'a mut UndoHistory,
     pub canvas_input: &'a mut CanvasInputState,
     pub prev_sim_uv: &'a mut Option<[f32; 2]>,
     pub pending: &'a mut PendingClears,
-    pub pending_preset: &'a mut Option<PresetId>,
-    pub active_preset: &'a mut Option<PresetId>,
+    pub pending_recipe: &'a mut Option<ProjectRecipe>,
+}
+
+fn queue_recipe(c: &mut ActionCtx<'_>, recipe: ProjectRecipe, toast: String) {
+    c.ui.chamber_mode = if recipe.prefers_dark_chamber {
+        ChamberOpticalMode::Darkroom
+    } else {
+        ChamberOpticalMode::from_theme(c.ui.theme)
+    };
+    c.ui.note_open = true;
+    c.ui.close_popovers();
+    c.ui.show_toast(toast);
+    *c.pending_recipe = Some(recipe);
+    c.canvas_input.cancel_interaction();
+    *c.prev_sim_uv = None;
 }
 
 pub fn apply_ui_action(action: UiAction, c: &mut ActionCtx<'_>) -> bool {
@@ -34,13 +50,9 @@ pub fn apply_ui_action(action: UiAction, c: &mut ActionCtx<'_>) -> bool {
         UiAction::ResetBoundaries => c.pending.boundaries = true,
         UiAction::ClearEmitters => c.pending.emitters = true,
         UiAction::ResetCurrentScene => {
-            if let Some(id) = *c.active_preset {
-                *c.pending_preset = Some(id);
-            } else {
-                c.pending.reset_all = true;
-            }
-            c.canvas_input.cancel_interaction();
-            *c.prev_sim_uv = None;
+            let recipe = c.projects.active.clone();
+            let msg = format!("Reset \"{}\"", recipe.title);
+            queue_recipe(c, recipe, msg);
         }
         UiAction::TogglePause => c.sim.paused = !c.sim.paused,
         UiAction::ToggleTheme => {
@@ -48,7 +60,14 @@ pub fn apply_ui_action(action: UiAction, c: &mut ActionCtx<'_>) -> bool {
             c.ui.chamber_mode = ChamberOpticalMode::from_theme(c.ui.theme);
             theme_changed = true;
         }
-        UiAction::ToggleChamberMode => c.ui.chamber_mode.toggle(),
+        UiAction::ToggleChamberMode => {
+            c.ui.chamber_mode.toggle();
+            let label = match c.ui.chamber_mode {
+                ChamberOpticalMode::Daylight => "Chamber optics: Paper (Ink / Schlieren)",
+                ChamberOpticalMode::Darkroom => "Chamber optics: Darkroom (HDR Glow)",
+            };
+            c.ui.show_toast(label);
+        }
         UiAction::ToggleLeftPane => c.ui.left_open = !c.ui.left_open,
         UiAction::ToggleRightPane => c.ui.right_open = !c.ui.right_open,
         UiAction::SetRightTab(tab) => {
@@ -64,33 +83,103 @@ pub fn apply_ui_action(action: UiAction, c: &mut ActionCtx<'_>) -> bool {
             }
         }
         UiAction::TogglePresetsMenu => {
-            c.ui.presets_open = !c.ui.presets_open;
-            if c.ui.presets_open {
-                c.ui.clear_menu_open = false;
+            let open = !c.ui.presets_open;
+            c.ui.close_popovers();
+            c.ui.presets_open = open;
+            if open {
+                c.projects.refresh_saved();
+            }
+        }
+        UiAction::ToggleRegimeMenu => {
+            let open = !c.ui.regime_menu_open;
+            c.ui.close_popovers();
+            c.ui.regime_menu_open = open;
+        }
+        UiAction::SetSolverMode(mode) => {
+            c.ui.close_popovers();
+            if c.sim.solver_mode != mode {
+                c.sim.solver_mode = mode;
+                c.projects.active.solver_mode = mode;
+                let msg = match mode {
+                    SolverMode::Compressible => {
+                        "Switched to Supersonic Euler · Obstacles & boundaries kept"
+                    }
+                    SolverMode::Incompressible => {
+                        "Switched to Low-Mach · Obstacles & boundaries kept"
+                    }
+                };
+                c.ui.show_toast(msg);
             }
         }
         UiAction::ToggleClearMenu => {
-            c.ui.clear_menu_open = !c.ui.clear_menu_open;
-            if c.ui.clear_menu_open {
-                c.ui.presets_open = false;
+            let open = !c.ui.clear_menu_open;
+            c.ui.close_popovers();
+            c.ui.clear_menu_open = open;
+        }
+        UiAction::ClosePopovers => c.ui.close_popovers(),
+        UiAction::ToggleNote => c.ui.note_open = !c.ui.note_open,
+        UiAction::LoadPreset(id) => {
+            let recipe = c.projects.select_builtin(id);
+            let tag = if recipe.solver_mode == SolverMode::Compressible {
+                "Supersonic Euler"
+            } else {
+                "Low-Mach"
+            };
+            let msg = format!("Loaded \"{}\" · {tag}", recipe.title);
+            queue_recipe(c, recipe, msg);
+        }
+        UiAction::LoadSavedProject(idx) => {
+            if let Some(recipe) = c.projects.select_saved(idx) {
+                let msg = format!("Loaded \"{}\"", recipe.title);
+                queue_recipe(c, recipe, msg);
             }
         }
-        UiAction::ClosePopovers => {
-            c.ui.presets_open = false;
-            c.ui.clear_menu_open = false;
+        UiAction::DeleteSavedProject(idx) => match c.projects.delete_saved(idx) {
+            Ok(()) => c.ui.show_toast("Deleted saved project"),
+            Err(e) => c.ui.show_toast(e),
+        },
+        UiAction::NewBlankProject(mode) => {
+            let recipe = c.projects.select_blank(mode);
+            let msg = format!("New project: {}", recipe.title);
+            queue_recipe(c, recipe, msg);
         }
-        UiAction::LoadPreset(id) => {
-            *c.pending_preset = Some(id);
-            *c.active_preset = Some(id);
-            c.ui.chamber_mode = if id.prefers_dark_chamber() {
-                ChamberOpticalMode::Darkroom
+        UiAction::SaveCurrentProject => {
+            let title = if c.projects.active_preset.is_some() {
+                format!("{} Custom", c.projects.active.title)
             } else {
-                ChamberOpticalMode::from_theme(c.ui.theme)
+                c.projects.active.title.clone()
             };
-            c.ui.presets_open = false;
-            c.ui.clear_menu_open = false;
-            c.canvas_input.cancel_interaction();
-            *c.prev_sim_uv = None;
+            let recipe = ProjectRecipe::capture_from(
+                &c.projects.active,
+                title,
+                c.sim,
+                c.views,
+                c.scene,
+                !c.ui.chamber_mode.is_light(),
+            );
+            match c.projects.save_recipe(recipe) {
+                Ok(path) => {
+                    let name = path
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("project.gaslab");
+                    c.ui.show_toast(format!("Saved projects/{name}"));
+                }
+                Err(e) => c.ui.show_toast(e),
+            }
+            c.ui.close_popovers();
+        }
+        UiAction::Undo => {
+            if c.history.undo(c.scene) {
+                c.canvas_input.cancel_interaction();
+                c.ui.show_toast("Undid scene edit");
+            }
+        }
+        UiAction::Redo => {
+            if c.history.redo(c.scene) {
+                c.canvas_input.cancel_interaction();
+                c.ui.show_toast("Redid scene edit");
+            }
         }
         UiAction::SelectTool(kind) => {
             c.tool.active = kind;
@@ -103,7 +192,29 @@ pub fn apply_ui_action(action: UiAction, c: &mut ActionCtx<'_>) -> bool {
     theme_changed
 }
 
-pub fn handle_key_code(code: KeyCode, c: &mut ActionCtx<'_>) {
+pub fn handle_key_code(code: KeyCode, mods: ModifiersState, c: &mut ActionCtx<'_>) {
+    if mods.control_key() || mods.super_key() {
+        match code {
+            KeyCode::KeyZ if mods.shift_key() => {
+                let _ = apply_ui_action(UiAction::Redo, c);
+                return;
+            }
+            KeyCode::KeyZ => {
+                let _ = apply_ui_action(UiAction::Undo, c);
+                return;
+            }
+            KeyCode::KeyY => {
+                let _ = apply_ui_action(UiAction::Redo, c);
+                return;
+            }
+            KeyCode::KeyS => {
+                let _ = apply_ui_action(UiAction::SaveCurrentProject, c);
+                return;
+            }
+            _ => {}
+        }
+    }
+
     let mut select_tool = |kind: ToolKind| {
         c.tool.active = kind;
         c.ui.clear_menu_open = false;
@@ -133,32 +244,17 @@ pub fn handle_key_code(code: KeyCode, c: &mut ActionCtx<'_>) {
             c.scene.delete_selected();
         }
         KeyCode::KeyT => {
-            if c.ui.right_open && c.ui.right_tab == RightTab::Tune {
-                c.ui.right_tab = RightTab::Lenses;
-            } else {
-                c.ui.right_open = true;
-                c.ui.right_tab = RightTab::Tune;
-            }
+            let _ = apply_ui_action(UiAction::ToggleTuneTab, c);
         }
         KeyCode::KeyP => {
-            c.ui.presets_open = !c.ui.presets_open;
-            if c.ui.presets_open {
-                c.ui.clear_menu_open = false;
-            }
+            let _ = apply_ui_action(UiAction::TogglePresetsMenu, c);
         }
         KeyCode::KeyR => {
-            if let Some(id) = *c.active_preset {
-                *c.pending_preset = Some(id);
-            } else {
-                c.pending.reset_all = true;
-            }
-            c.canvas_input.cancel_interaction();
-            *c.prev_sim_uv = None;
+            let _ = apply_ui_action(UiAction::ResetCurrentScene, c);
         }
         KeyCode::Escape => {
-            if c.ui.presets_open || c.ui.clear_menu_open {
-                c.ui.presets_open = false;
-                c.ui.clear_menu_open = false;
+            if c.ui.any_popover_open() {
+                c.ui.close_popovers();
             } else {
                 c.scene.selection = None;
                 c.canvas_input.cancel_interaction();

@@ -1,3 +1,4 @@
+use crate::config::SolverMode;
 use crate::presets::PresetId;
 use crate::tool::ToolKind;
 
@@ -22,13 +23,6 @@ impl UiTheme {
             Self::Dark => "Dark",
         }
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum RightTab {
-    #[default]
-    Lenses,
-    Tune,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -65,7 +59,14 @@ impl ChamberOpticalMode {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RightTab {
+    #[default]
+    Lenses,
+    Tune,
+}
+
+#[derive(Debug, Clone)]
 pub struct UiState {
     pub theme: UiTheme,
     pub chamber_mode: ChamberOpticalMode,
@@ -73,17 +74,36 @@ pub struct UiState {
     pub right_open: bool,
     pub right_tab: RightTab,
     pub presets_open: bool,
+    pub regime_menu_open: bool,
     pub clear_menu_open: bool,
+    pub note_open: bool,
+    pub toast_msg: Option<String>,
+    pub toast_ttl: f32,
 }
 
 impl UiState {
     pub const fn any_popover_open(&self) -> bool {
-        self.presets_open || self.clear_menu_open
+        self.presets_open || self.regime_menu_open || self.clear_menu_open
     }
 
     pub fn close_popovers(&mut self) {
         self.presets_open = false;
+        self.regime_menu_open = false;
         self.clear_menu_open = false;
+    }
+
+    pub fn show_toast(&mut self, msg: impl Into<String>) {
+        self.toast_msg = Some(msg.into());
+        self.toast_ttl = 2.6;
+    }
+
+    pub fn tick_toast(&mut self, dt: f32) {
+        if self.toast_ttl > 0.0 {
+            self.toast_ttl = (self.toast_ttl - dt).max(0.0);
+            if self.toast_ttl <= 0.0 {
+                self.toast_msg = None;
+            }
+        }
     }
 }
 
@@ -96,7 +116,11 @@ impl Default for UiState {
             right_open: true,
             right_tab: RightTab::Lenses,
             presets_open: false,
+            regime_menu_open: false,
             clear_menu_open: false,
+            note_open: true,
+            toast_msg: None,
+            toast_ttl: 0.0,
         }
     }
 }
@@ -120,8 +144,17 @@ pub enum UiAction {
     SetRightTab(RightTab),
     ToggleTuneTab,
     TogglePresetsMenu,
+    ToggleRegimeMenu,
+    SetSolverMode(SolverMode),
     ClosePopovers,
     ToggleClearMenu,
+    ToggleNote,
     LoadPreset(PresetId),
+    LoadSavedProject(usize),
+    DeleteSavedProject(usize),
+    NewBlankProject(SolverMode),
+    SaveCurrentProject,
+    Undo,
+    Redo,
     SelectTool(ToolKind),
 }

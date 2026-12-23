@@ -1,4 +1,5 @@
 use bytemuck::{Pod, Zeroable};
+use serde::{Deserialize, Serialize};
 
 use crate::fluid::fields::FluidBuffers;
 use crate::fluid::pipelines::{buf_entry, make_compute, storage_entry, uniform_entry};
@@ -11,7 +12,7 @@ pub const DEFAULT_DRAG_TAU_SEC: f32 = 0.004;
 pub const SOLID_SDF_WGSL: &str = include_str!("shaders/solid_sdf.wgsl");
 
 #[repr(C)]
-#[derive(Debug, Clone, Copy, Pod, Zeroable, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable, Default, Serialize, Deserialize)]
 pub struct ShapeGpu {
     pub geom: [f32; 4],  // [cx, cy, p0, p1]
     pub xform: [f32; 4], // [cos_a, sin_a, vx, vy]

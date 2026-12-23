@@ -1,9 +1,10 @@
-use crate::config::{SimConfig, SolverMode};
+use crate::config::{SimConfig, SolverMode, ViewKind};
 use crate::fluid::GpuFluid;
 use crate::fluid::boundary::BoundaryConfig;
 use crate::fluid::emitter::{EmitterGpu, MatterKind};
 use crate::fluid::fields::srgb_to_oklab;
 use crate::fluid::solid::ShapeGpu;
+use crate::project::{PROJECT_SCHEMA_VERSION, ProjectRecipe};
 use crate::scene::SceneObjects;
 use crate::tool::TRACER_SWATCHES;
 
@@ -46,6 +47,81 @@ impl PresetId {
 
     pub const fn prefers_dark_chamber(self) -> bool {
         matches!(self, Self::BunsenBurner | Self::Afterburner)
+    }
+
+    pub const fn default_view(self) -> ViewKind {
+        match self {
+            Self::DeLavalNozzle => ViewKind::Velocity,
+            Self::SupersonicWedge => ViewKind::Vorticity,
+            Self::SupersonicAirfoil => ViewKind::Velocity,
+            _ => ViewKind::Tracer,
+        }
+    }
+
+    pub const fn domain_length_m(self) -> f32 {
+        match self {
+            Self::BunsenBurner => 0.4,
+            _ => 1.0,
+        }
+    }
+
+    pub const fn experiment_note(self) -> &'static str {
+        match self {
+            Self::FreeChamber => {
+                "Drag Smoke (1), Stir (2), or Heat (3) directly on the chamber, or open Projects (P) to load an experiment."
+            }
+            Self::KarmanVortex => {
+                "Drag the cylinder up/down with Obstacle (4) or change wind speed in Vent (5) to watch vortex shedding frequency shift."
+            }
+            Self::ThermalPlume => {
+                "Hot gas expands and rises by buoyancy, pulling ambient air inward from both sides. Try swapping to the Temperature lens."
+            }
+            Self::BunsenBurner => {
+                "Pre-mixed fuel ignites above the twin baffles into an HDR flame. Toggle Paper/Darkroom top-right to compare optics."
+            }
+            Self::Afterburner => {
+                "The circular flameholder stabilizes combustion in a high-speed converging duct. Inspect Pressure and Temperature lenses."
+            }
+            Self::VenturiJet => {
+                "Flow accelerates through the narrow throat while static pressure drops — check the Pressure lens to verify Bernoulli's principle."
+            }
+            Self::TwinJets => {
+                "Two slightly offset opposing jets shear against each other and roll into alternating vortices inside a closed cavity."
+            }
+            Self::TubeBank => {
+                "Staggered cylinders create coupled wake interference. Swap to Vorticity to see alternating positive/negative eddies."
+            }
+            Self::DeLavalNozzle => {
+                "Pressurized plenum chokes the throat to Ma = 1.0 (sharp contour line) and expands into supersonic shock diamonds."
+            }
+            Self::SupersonicWedge => {
+                "Mach 2.0 flow strikes the symmetric wedge, creating crisp attached oblique shocks and trailing expansion fans in Schlieren."
+            }
+            Self::SupersonicAirfoil => {
+                "Mach 1.65 flow hits an 8° NACA airfoil. Select the airfoil (4) and adjust Angle to watch the bow shock tilt live."
+            }
+        }
+    }
+
+    pub fn to_recipe(self) -> ProjectRecipe {
+        let s = self.build();
+        ProjectRecipe {
+            schema_version: PROJECT_SCHEMA_VERSION,
+            title: self.title().to_owned(),
+            subtitle: self.subtitle().to_owned(),
+            experiment_note: self.experiment_note().to_owned(),
+            solver_mode: s.solver_mode,
+            domain_length_m: self.domain_length_m(),
+            default_view: self.default_view(),
+            prefers_dark_chamber: self.prefers_dark_chamber(),
+            buoyancy: s.buoyancy,
+            vorticity: s.vorticity,
+            temp_relax: s.temp_relax,
+            viscosity: 0.0,
+            boundary: s.boundary,
+            shapes: s.shapes,
+            emitters: s.emitters,
+        }
     }
 
     pub const fn title(self) -> &'static str {

@@ -21,12 +21,14 @@ fn dock_short_name(tool: ToolKind) -> &'static str {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn draw_floating_dock(
     ctx: &Context,
     layout: &WorkspaceLayout,
     active_tool: ToolKind,
     solver_mode: SolverMode,
     ui_state: &UiState,
+    can_undo: bool,
     pal: Palette,
     actions: &mut Vec<UiAction>,
 ) {
@@ -171,6 +173,31 @@ pub fn draw_floating_dock(
                             .clicked()
                         {
                             actions.push(UiAction::ToggleClearMenu);
+                        }
+
+                        // Undo button (Ctrl+Z)
+                        let (ur, uresp) = ui.allocate_exact_size(
+                            vec2(30.0, 30.0),
+                            if can_undo {
+                                Sense::click()
+                            } else {
+                                Sense::hover()
+                            },
+                        );
+                        if can_undo && uresp.hovered() {
+                            ui.painter()
+                                .rect_filled(ur, CornerRadius::same(8), pal.hover);
+                        }
+                        let ucol = if !can_undo {
+                            pal.hairline_strong
+                        } else if uresp.hovered() {
+                            pal.text
+                        } else {
+                            pal.muted
+                        };
+                        icons::draw_reset_icon(ui.painter(), ur.center(), ucol);
+                        if uresp.on_hover_text("Undo scene edit (Ctrl+Z)").clicked() && can_undo {
+                            actions.push(UiAction::Undo);
                         }
                     });
                 });

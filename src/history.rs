@@ -1,0 +1,144 @@
+use crate::fluid::boundary::BoundaryConfig;
+use crate::fluid::emitter::EmitterGpu;
+use crate::fluid::solid::ShapeGpu;
+use crate::scene::SceneObjects;
+
+const MAX_UNDO_STEPS: usize = 50;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SceneSnapshot {
+    pub boundary: BoundaryConfig,
+    pub shapes: Vec<ShapeGpu>,
+    pub emitters: Vec<EmitterGpu>,
+}
+
+impl SceneSnapshot {
+    pub fn capture(scene: &SceneObjects) -> Self {
+        // Strip transient selection flags & drag velocities so pure clicks don't pollute undo history.
+        let shapes = scene
+            .shapes
+            .iter()
+            .map(|&s| {
+                let mut clean = s;
+                clean.xform[2] = 0.0;
+                clean.xform[3] = 0.0;
+                clean.meta[1] &= !1u32;
+                clean
+            })
+            .collect();
+        Self {
+            boundary: scene.boundary.clone(),
+            shapes,
+            emitters: scene.emitters.clone(),
+        }
+    }
+
+    pub fn restore_into(&self, scene: &mut SceneObjects) {
+        scene.boundary = self.boundary.clone();
+        scene.shapes = self.shapes.clone();
+        scene.emitters = self.emitters.clone();
+        scene.selection = None;
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct UndoHistory {
+    stack: Vec<SceneSnapshot>,
+    cursor: usize,
+}
+
+impl Default for UndoHistory {
+    fn default() -> Self {
+        let initial = SceneSnapshot::capture(&SceneObjects::default());
+        Self {
+            stack: vec![initial],
+            cursor: 0,
+        }
+    }
+}
+
+impl UndoHistory {
+    pub fn reset_to(&mut self, scene: &SceneObjects) {
+        self.stack.clear();
+        self.stack.push(SceneSnapshot::capture(scene));
+        self.cursor = 0;
+    }
+
+    /// Commits a new snapshot if the scene geometry differs from the current cursor.
+    pub fn commit_if_changed(&mut self, scene: &SceneObjects) -> bool {
+        let snap = SceneSnapshot::capture(scene);
+        if self.stack.get(self.cursor) == Some(&snap) {
+            return false;
+        }
+        self.stack.truncate(self.cursor + 1);
+        self.stack.push(snap);
+        if self.stack.len() > MAX_UNDO_STEPS {
+            let overflow = self.stack.len() - MAX_UNDO_STEPS;
+            self.stack.drain(0..overflow);
+        }
+        self.cursor = self.stack.len() - 1;
+        true
+    }
+
+    pub fn can_undo(&self) -> bool {
+        self.cursor > 0
+    }
+
+    pub fn can_redo(&self) -> bool {
+        self.cursor + 1 < self.stack.len()
+    }
+
+    pub fn undo(&mut self, scene: &mut SceneObjects) -> bool {
+        if !self.can_undo() {
+            return false;
+        }
+        self.cursor -= 1;
+        self.stack[self.cursor].restore_into(scene);
+        true
+    }
+
+    pub fn redo(&mut self, scene: &mut SceneObjects) -> bool {
+        if !self.can_redo() {
+            return false;
+        }
+        self.cursor += 1;
+        self.stack[self.cursor].restore_into(scene);
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn undo_redo_tracks_scene_changes_and_ignores_selection_only_clicks() {
+        let mut scene = SceneObjects::default();
+        let mut hist = UndoHistory::default();
+        assert!(!hist.can_undo());
+
+        scene.push_solid(ShapeGpu::circle(0.5, 0.5, 0.08));
+        assert!(hist.commit_if_changed(&scene));
+        assert!(hist.can_undo());
+
+        // Selection flag change alone must not add a duplicate history entry.
+        scene.sync_solid_flags();
+        assert!(!hist.commit_if_changed(&scene));
+
+        scene.push_solid(ShapeGpu::circle(0.3, 0.4, 0.05));
+        assert!(hist.commit_if_changed(&scene));
+        assert_eq!(scene.shapes.len(), 2);
+
+        assert!(hist.undo(&mut scene));
+        assert_eq!(scene.shapes.len(), 1);
+        assert!(hist.can_redo());
+
+        assert!(hist.redo(&mut scene));
+        assert_eq!(scene.shapes.len(), 2);
+
+        assert!(hist.undo(&mut scene));
+        assert!(hist.undo(&mut scene));
+        assert!(scene.shapes.is_empty());
+        assert!(!hist.can_undo());
+    }
+}

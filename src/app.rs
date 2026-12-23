@@ -10,20 +10,18 @@ use winit::window::{Window, WindowId};
 
 use crate::config::{
     DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH, FIXED_DT, MAX_SUBSTEPS, MIN_WINDOW_HEIGHT,
-    MIN_WINDOW_WIDTH, SimConfig, ViewLayoutState,
+    MIN_WINDOW_WIDTH,
 };
 use crate::fluid::GpuFluid;
 use crate::fluid::fields::GridDims;
 use crate::gpu::GpuContext;
-use crate::input::{ActionCtx, apply_ui_action, handle_key_code};
+use crate::input::{PendingClears, apply_ui_action, handle_key_code};
 use crate::layout::WorkspaceLayout;
-use crate::presets::PresetId;
 use crate::render::Renderer;
 use crate::render::panels::build_panel_uniforms;
-use crate::scene::SceneObjects;
-use crate::tool::{CanvasInputState, PendingClears, ToolState};
+use crate::session::AppSession;
 use crate::ui;
-use crate::ui::state::{RightTab, UiState};
+use crate::ui::state::RightTab;
 use crate::ui::theme::Palette;
 
 struct RuntimeState {
@@ -42,37 +40,12 @@ struct RuntimeState {
 #[derive(Default)]
 pub struct App {
     runtime: Option<RuntimeState>,
-    sim: SimConfig,
-    views: ViewLayoutState,
-    tool: ToolState,
-    scene: SceneObjects,
-    ui: UiState,
-    canvas_input: CanvasInputState,
-    prev_sim_uv: Option<[f32; 2]>,
-    pending: PendingClears,
-    pending_preset: Option<PresetId>,
-    active_preset: Option<PresetId>,
-    pointer_over_ui: bool,
+    s: AppSession,
 }
 
 impl App {
     pub fn new() -> Self {
         Self::default()
-    }
-
-    fn action_ctx(&mut self) -> ActionCtx<'_> {
-        ActionCtx {
-            sim: &mut self.sim,
-            views: &mut self.views,
-            tool: &mut self.tool,
-            scene: &mut self.scene,
-            ui: &mut self.ui,
-            canvas_input: &mut self.canvas_input,
-            prev_sim_uv: &mut self.prev_sim_uv,
-            pending: &mut self.pending,
-            pending_preset: &mut self.pending_preset,
-            active_preset: &mut self.active_preset,
-        }
     }
 
     fn render(&mut self) {
@@ -83,16 +56,16 @@ impl App {
         rt.fluid.poll_stats(&rt.gpu.device);
 
         // Rebuild GPU fluid buffers cleanly if user changed resolution preset in Tune
-        let target_dims = GridDims::new(self.sim.vel_grid, self.sim.tracer_grid);
+        let target_dims = GridDims::new(self.s.sim.vel_grid, self.s.sim.tracer_grid);
         if rt.fluid.dims() != target_dims {
             println!(
                 "[GasLab] Rebuilding fluid grid: VEL {} | TRACER {}",
                 target_dims.vel_n, target_dims.tracer_n
             );
             rt.fluid = GpuFluid::new(&rt.gpu.device, target_dims);
-            rt.fluid.solver_mode = self.sim.solver_mode;
-            rt.fluid.pressure_solver = self.sim.pressure_solver;
-            rt.fluid.boundary = self.scene.boundary.clone();
+            rt.fluid.solver_mode = self.s.sim.solver_mode;
+            rt.fluid.pressure_solver = self.s.sim.pressure_solver;
+            rt.fluid.boundary = self.s.scene.boundary.clone();
             rt.renderer.rebind_fields(
                 &rt.gpu.device,
                 &rt.fluid.buffers,
@@ -100,10 +73,10 @@ impl App {
                 &rt.fluid.boundary_uniform_buf,
             );
         }
-        let mode_changed = rt.fluid.solver_mode != self.sim.solver_mode;
-        rt.fluid.solver_mode = self.sim.solver_mode;
-        rt.fluid.pressure_solver = self.sim.pressure_solver;
-        rt.fluid.boundary = self.scene.boundary.clone();
+        let mode_changed = rt.fluid.solver_mode != self.s.sim.solver_mode;
+        rt.fluid.solver_mode = self.s.sim.solver_mode;
+        rt.fluid.pressure_solver = self.s.sim.pressure_solver;
+        rt.fluid.boundary = self.s.scene.boundary.clone();
 
         let now = Instant::now();
         let dt = now
@@ -112,9 +85,10 @@ impl App {
             .clamp(1e-4, 0.25);
         rt.last_frame = now;
         rt.fps_ema = rt.fps_ema * 0.9 + (1.0 / dt) * 0.1;
+        self.s.ui.tick_toast(dt);
 
         let mut substeps = 0u32;
-        if !self.sim.paused {
+        if !self.s.sim.paused {
             rt.sim_accumulator = (rt.sim_accumulator + dt).min(FIXED_DT * MAX_SUBSTEPS as f32);
             while rt.sim_accumulator >= FIXED_DT && substeps < MAX_SUBSTEPS {
                 rt.sim_accumulator -= FIXED_DT;
@@ -130,13 +104,13 @@ impl App {
         rt.layout = WorkspaceLayout::compute_with_panes(
             size.width as f32 / ppp,
             size.height as f32 / ppp,
-            self.ui.left_open,
-            self.ui.right_open,
-            self.ui.right_tab == RightTab::Lenses,
+            self.s.ui.left_open,
+            self.s.ui.right_open,
+            self.s.ui.right_tab == RightTab::Lenses,
         );
 
-        if let Some(pt) = self.canvas_input.pointer_pt {
-            self.canvas_input.pointer_uv = if self.pointer_over_ui {
+        if let Some(pt) = self.s.canvas_input.pointer_pt {
+            self.s.canvas_input.pointer_uv = if self.s.pointer_over_ui {
                 None
             } else {
                 rt.layout.map_pointer_to_sim(pt)
@@ -146,26 +120,29 @@ impl App {
         let stats = rt.fluid.cached_stats();
         let sim_side_pt = rt.layout.sim_viewport.w;
         let emitter_preview = self
+            .s
             .canvas_input
-            .active_emitter_preview(&self.tool, sim_side_pt);
+            .active_emitter_preview(&self.s.tool, sim_side_pt);
         let hovered_emitter = self
+            .s
             .canvas_input
-            .hovered_emitter(&self.tool, &self.scene.emitters);
+            .hovered_emitter(&self.s.tool, &self.s.scene.emitters);
         let raw_input = rt.egui_state.take_egui_input(&rt.window);
         let mut ui_out = None;
         let full_output = rt.egui_ctx.run_ui(raw_input, |ui| {
             ui_out = Some(ui::build_ui(
                 ui.ctx(),
                 &rt.layout,
-                &mut self.sim,
-                &self.views,
-                &mut self.tool,
-                &mut self.scene,
-                &self.ui,
+                &mut self.s.sim,
+                &self.s.views,
+                &mut self.s.tool,
+                &mut self.s.scene,
+                &self.s.ui,
+                &self.s.projects,
+                self.s.history.can_undo(),
                 emitter_preview,
                 hovered_emitter,
                 stats,
-                self.active_preset,
                 rt.fps_ema,
             ));
         });
@@ -175,26 +152,24 @@ impl App {
 
         let mut pending_actions = Vec::new();
         if let Some(out) = ui_out {
-            self.pointer_over_ui = out.pointer_over_ui;
+            self.s.pointer_over_ui = out.pointer_over_ui;
             pending_actions = out.actions;
-            if self.pointer_over_ui {
-                self.canvas_input.pointer_uv = None;
-                self.prev_sim_uv = None;
+            if self.s.pointer_over_ui {
+                self.s.canvas_input.pointer_uv = None;
+                self.s.prev_sim_uv = None;
             }
         }
 
         let dims = rt.fluid.dims();
-        let source_step = if substeps > 0 {
-            Some(self.canvas_input.build_source_uniform(
-                &self.tool,
-                &mut self.prev_sim_uv,
+        let source_step = (substeps > 0).then(|| {
+            self.s.canvas_input.build_source_uniform(
+                &self.s.tool,
+                &mut self.s.prev_sim_uv,
                 dims,
                 sim_side_pt,
                 substeps,
-            ))
-        } else {
-            None
-        };
+            )
+        });
 
         let frame = match rt.gpu.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(tex)
@@ -212,7 +187,6 @@ impl App {
         let view = frame
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
-
         let mut encoder = rt
             .gpu
             .device
@@ -220,39 +194,47 @@ impl App {
                 label: Some("gaslab-frame-encoder"),
             });
 
-        if let Some(preset) = self.pending_preset.take() {
-            preset
-                .build()
-                .apply(&mut self.sim, &mut rt.fluid, &mut self.scene, &mut encoder);
-            self.pending = PendingClears::default();
+        if let Some(recipe) = self.s.pending_recipe.take() {
+            recipe.apply(
+                &mut self.s.sim,
+                &mut self.s.views,
+                &mut rt.fluid,
+                &mut self.s.scene,
+                &mut encoder,
+            );
+            self.s.history.reset_to(&self.s.scene);
+            self.s.pending = PendingClears::default();
         } else {
             if mode_changed {
                 rt.fluid.clear_flow(&mut encoder);
                 rt.fluid.clear_temperature(&mut encoder);
             }
-            if self.pending.reset_all {
-                self.active_preset = None;
-            }
-            self.pending
-                .apply(&mut rt.fluid, &mut self.scene, &mut encoder);
+            self.s
+                .pending
+                .apply(&mut rt.fluid, &mut self.s.scene, &mut encoder);
         }
-        rt.fluid.boundary = self.scene.boundary.clone();
-        self.scene.sync_solid_flags();
-        self.canvas_input
-            .update_solid_drag_velocities(&mut self.scene, substeps);
+        if !self.s.canvas_input.is_dragging() {
+            self.s.history.commit_if_changed(&self.s.scene);
+        }
 
-        let preview = self.canvas_input.active_solid_preview(&self.tool);
+        rt.fluid.boundary = self.s.scene.boundary.clone();
+        self.s.scene.sync_solid_flags();
+        self.s
+            .canvas_input
+            .update_solid_drag_velocities(&mut self.s.scene, substeps);
+
+        let preview = self.s.canvas_input.active_solid_preview(&self.s.tool);
         rt.fluid.write_solid_uniform(
             &rt.gpu.queue,
             FIXED_DT,
-            self.tool.solid_soft_landing_ms * 0.001,
-            &self.scene.shapes,
+            self.s.tool.solid_soft_landing_ms * 0.001,
+            &self.s.scene.shapes,
             preview,
         );
         rt.fluid
-            .write_emitter_uniform(&rt.gpu.queue, FIXED_DT, &self.scene.emitters);
-        let bc_hover = self.canvas_input.active_boundary_hover(&self.tool);
-        let bc_sel = self.scene.selected_boundary_idx();
+            .write_emitter_uniform(&rt.gpu.queue, FIXED_DT, &self.s.scene.emitters);
+        let bc_hover = self.s.canvas_input.active_boundary_hover(&self.s.tool);
+        let bc_sel = self.s.scene.selected_boundary_idx();
         rt.fluid
             .write_boundary_uniform(&rt.gpu.queue, bc_hover, bc_sel);
 
@@ -260,16 +242,16 @@ impl App {
             rt.fluid.write_step_uniforms(
                 &rt.gpu.queue,
                 FIXED_DT,
-                self.sim.vorticity,
-                self.sim.buoyancy,
-                self.sim.temp_relax,
+                self.s.sim.vorticity,
+                self.s.sim.buoyancy,
+                self.s.sim.temp_relax,
                 src_uniform,
             );
             for _ in 0..substeps {
                 rt.fluid.encode_step(
                     &mut encoder,
-                    self.sim.vorticity,
-                    self.sim.buoyancy,
+                    self.s.sim.vorticity,
+                    self.s.sim.buoyancy,
                     has_source,
                 );
             }
@@ -278,22 +260,22 @@ impl App {
 
         let panel_uniforms = build_panel_uniforms(
             &rt.layout,
-            &self.views,
+            &self.s.views,
             [dims.vel_n, dims.tracer_n],
             ppp,
-            self.canvas_input.pointer_uv.unwrap_or([-1.0, -1.0]),
-            (self.tool.active_brush_radius_px() / sim_side_pt.max(1.0)).clamp(0.01, 0.25),
-            (self.sim.refraction_pct / 100.0).clamp(0.0, 1.0),
-            self.sim.bloom.clamp(0.0, 1.0),
-            self.tool.accent_rgb_f32(self.canvas_input.rmb_down),
-            self.canvas_input.panel_flags(
-                &self.tool,
-                self.sim.tone_map,
-                self.sim.solver_mode,
-                self.ui.chamber_mode.is_light(),
+            self.s.canvas_input.pointer_uv.unwrap_or([-1.0, -1.0]),
+            (self.s.tool.active_brush_radius_px() / sim_side_pt.max(1.0)).clamp(0.01, 0.25),
+            (self.s.sim.refraction_pct / 100.0).clamp(0.0, 1.0),
+            self.s.sim.bloom.clamp(0.0, 1.0),
+            self.s.tool.accent_rgb_f32(self.s.canvas_input.rmb_down),
+            self.s.canvas_input.panel_flags(
+                &self.s.tool,
+                self.s.sim.tone_map,
+                self.s.sim.solver_mode,
+                self.s.ui.chamber_mode.is_light(),
             ),
         );
-        let clear_color = Palette::for_theme(self.ui.theme).clear_color_wgpu();
+        let clear_color = Palette::for_theme(self.s.ui.theme).clear_color_wgpu();
         let (extra_cmds, freed_textures) = rt.renderer.encode_frame(
             &rt.gpu.device,
             &rt.gpu.queue,
@@ -322,10 +304,10 @@ impl App {
         let mut theme_changed = false;
         let egui_ctx = rt.egui_ctx.clone();
         for action in pending_actions {
-            theme_changed |= apply_ui_action(action, &mut self.action_ctx());
+            theme_changed |= apply_ui_action(action, &mut self.s.action_ctx());
         }
         if theme_changed {
-            ui::theme::apply_theme(&egui_ctx, self.ui.theme);
+            ui::theme::apply_theme(&egui_ctx, self.s.ui.theme);
         }
     }
 }
@@ -335,7 +317,6 @@ impl ApplicationHandler for App {
         if self.runtime.is_some() {
             return;
         }
-
         let attrs = Window::default_attributes()
             .with_title("GasLab")
             .with_inner_size(LogicalSize::new(
@@ -345,7 +326,7 @@ impl ApplicationHandler for App {
             .with_min_inner_size(LogicalSize::new(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT));
         let window = Arc::new(event_loop.create_window(attrs).expect("create main window"));
         let gpu = GpuContext::new(window.clone());
-        let dims = GridDims::new(self.sim.vel_grid, self.sim.tracer_grid);
+        let dims = GridDims::new(self.s.sim.vel_grid, self.s.sim.tracer_grid);
         let fluid = GpuFluid::new(&gpu.device, dims);
         let renderer = Renderer::new(
             &gpu.device,
@@ -357,7 +338,7 @@ impl ApplicationHandler for App {
 
         let egui_ctx = egui::Context::default();
         ui::theme::configure_fonts(&egui_ctx);
-        ui::theme::apply_theme(&egui_ctx, self.ui.theme);
+        ui::theme::apply_theme(&egui_ctx, self.s.ui.theme);
         let ppp = window.scale_factor() as f32;
         let egui_state = egui_winit::State::new(
             egui_ctx.clone(),
@@ -374,9 +355,9 @@ impl ApplicationHandler for App {
             "[GasLab] Startup: {} ({:?}) | VEL {} | TRACER {} | {:?} (MG {}x{}, RBGS {})",
             gpu.adapter_info.name,
             gpu.adapter_info.backend,
-            self.sim.vel_grid,
-            self.sim.tracer_grid,
-            self.sim.pressure_solver,
+            self.s.sim.vel_grid,
+            self.s.sim.tracer_grid,
+            self.s.sim.pressure_solver,
             fluid.mg_level_count(),
             fluid.mg_vcycles(),
             fluid.rbgs_iters,
@@ -405,7 +386,6 @@ impl ApplicationHandler for App {
         let Some(rt) = self.runtime.as_mut() else {
             return;
         };
-
         let egui_resp = rt.egui_state.on_window_event(&rt.window, &event);
         if egui_resp.repaint {
             rt.window.request_redraw();
@@ -425,39 +405,40 @@ impl ApplicationHandler for App {
             WindowEvent::CursorMoved { position, .. } => {
                 let ppp = rt.window.scale_factor() as f32;
                 let pt = [position.x as f32 / ppp, position.y as f32 / ppp];
-                self.canvas_input.pointer_pt = Some(pt);
-                self.canvas_input.pointer_uv = (!egui_resp.consumed && !self.pointer_over_ui)
+                self.s.canvas_input.pointer_pt = Some(pt);
+                self.s.canvas_input.pointer_uv = (!egui_resp.consumed && !self.s.pointer_over_ui)
                     .then(|| rt.layout.map_pointer_to_sim(pt))
                     .flatten();
-                self.canvas_input
-                    .handle_cursor_moved(&self.tool, &mut self.scene);
+                self.s
+                    .canvas_input
+                    .handle_cursor_moved(&self.s.tool, &mut self.s.scene);
             }
             WindowEvent::CursorLeft { .. } => {
-                self.canvas_input.pointer_pt = None;
-                self.canvas_input.pointer_uv = None;
-                self.prev_sim_uv = None;
+                self.s.canvas_input.pointer_pt = None;
+                self.s.canvas_input.pointer_uv = None;
+                self.s.prev_sim_uv = None;
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 let pressed = state == ElementState::Pressed;
-                let over_ui = egui_resp.consumed || self.pointer_over_ui;
-                if pressed && !over_ui && self.ui.any_popover_open() {
-                    self.ui.close_popovers();
+                let over_ui = egui_resp.consumed || self.s.pointer_over_ui;
+                if pressed && !over_ui && self.s.ui.any_popover_open() {
+                    self.s.ui.close_popovers();
                     return;
                 }
-                if pressed && (over_ui || self.canvas_input.pointer_uv.is_none()) {
+                if pressed && (over_ui || self.s.canvas_input.pointer_uv.is_none()) {
                     return;
                 }
-                self.canvas_input.handle_mouse_button(
-                    &mut self.tool,
-                    &mut self.scene,
-                    &mut self.prev_sim_uv,
+                self.s.canvas_input.handle_mouse_button(
+                    &mut self.s.tool,
+                    &mut self.s.scene,
+                    &mut self.s.prev_sim_uv,
                     rt.layout.sim_viewport.w,
                     button,
                     pressed,
                 );
             }
             WindowEvent::MouseWheel { delta, .. } => {
-                if egui_resp.consumed || self.pointer_over_ui {
+                if egui_resp.consumed || self.s.pointer_over_ui {
                     return;
                 }
                 let lines = match delta {
@@ -465,14 +446,15 @@ impl ApplicationHandler for App {
                     MouseScrollDelta::PixelDelta(pos) => (pos.y as f32) / 32.0,
                 };
                 if lines.abs() > 0.0 {
-                    self.canvas_input.handle_mouse_wheel(
-                        &mut self.tool,
-                        &mut self.scene,
+                    self.s.canvas_input.handle_mouse_wheel(
+                        &mut self.s.tool,
+                        &mut self.s.scene,
                         lines,
                         rt.layout.sim_viewport.w,
                     );
                 }
             }
+            WindowEvent::ModifiersChanged(mods) => self.s.modifiers = mods.state(),
             WindowEvent::KeyboardInput { event, .. } => {
                 if event.state == ElementState::Pressed
                     && !event.repeat
@@ -480,7 +462,7 @@ impl ApplicationHandler for App {
                     && !rt.egui_ctx.egui_wants_keyboard_input()
                     && let PhysicalKey::Code(code) = event.physical_key
                 {
-                    handle_key_code(code, &mut self.action_ctx());
+                    handle_key_code(code, self.s.modifiers, &mut self.s.action_ctx());
                 }
             }
             WindowEvent::RedrawRequested => self.render(),

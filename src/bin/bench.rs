@@ -112,6 +112,7 @@ fn run_case(
     };
     let mut tool = ToolState::default();
     let mut bench_scene = SceneObjects::default();
+    let bench_projects = gaslab::project::ProjectStore::default();
 
     let shapes = [ShapeGpu::circle(0.62, 0.48, 0.09)];
     let cyan = srgb_to_oklab([98.0 / 255.0, 234.0 / 255.0, 211.0 / 255.0]);
@@ -172,10 +173,11 @@ fn run_case(
                 &mut tool,
                 &mut bench_scene,
                 &bench_ui,
+                &bench_projects,
+                false,
                 None,
                 None,
                 fluid.cached_stats(),
-                None,
                 60.0,
             );
         });

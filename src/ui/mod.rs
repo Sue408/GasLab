@@ -20,7 +20,7 @@ use crate::config::{SimConfig, SolverMode, ViewLayoutState};
 use crate::fluid::emitter::EmitterGpu;
 use crate::fluid::fields::SimStats;
 use crate::layout::WorkspaceLayout;
-use crate::presets::PresetId;
+use crate::project::ProjectStore;
 use crate::scene::SceneObjects;
 use crate::tool::{ToolKind, ToolState};
 use crate::ui::state::{RightTab, UiState, UiTheme};
@@ -43,10 +43,11 @@ pub fn build_ui(
     tool: &mut ToolState,
     scene: &mut SceneObjects,
     ui_state: &UiState,
+    projects: &ProjectStore,
+    can_undo: bool,
     emitter_preview: Option<EmitterGpu>,
     hovered_emitter: Option<usize>,
     stats: SimStats,
-    active_preset: Option<PresetId>,
     fps: f32,
 ) -> UiOutput {
     let pal = Palette::for_theme(ui_state.theme);
@@ -63,22 +64,17 @@ pub fn build_ui(
     );
 
     draw_chamber_border(ctx, layout, pal);
-    let preset_anchor_x = draw_topbar(
-        ctx,
-        layout,
-        sim,
-        ui_state,
-        active_preset,
-        fps,
-        pal,
-        &mut actions,
-    );
+    let (preset_anchor_x, regime_anchor_x) =
+        draw_topbar(ctx, layout, sim, ui_state, projects, fps, pal, &mut actions);
     canvas_hud::draw_canvas_hud(
         ctx,
         layout,
         views,
         sim.solver_mode,
         ui_state.chamber_mode,
+        &projects.active.experiment_note,
+        ui_state.note_open,
+        ui_state.toast_msg.as_deref(),
         stats,
         pal,
         &mut actions,
@@ -91,16 +87,27 @@ pub fn build_ui(
         tool.active,
         sim.solver_mode,
         ui_state,
+        can_undo,
         pal,
         &mut actions,
     );
 
     if ui_state.presets_open {
-        presets_ui::draw_presets_popover(
+        presets_ui::draw_projects_popover(
             ctx,
             layout,
             preset_anchor_x,
-            active_preset,
+            projects,
+            ui_state.theme,
+            pal,
+            &mut actions,
+        );
+    } else if ui_state.regime_menu_open {
+        presets_ui::draw_regime_popover(
+            ctx,
+            layout,
+            regime_anchor_x,
+            sim.solver_mode,
             ui_state.theme,
             pal,
             &mut actions,
@@ -136,15 +143,16 @@ fn draw_chamber_border(ctx: &Context, layout: &WorkspaceLayout, pal: Palette) {
 fn draw_topbar(
     ctx: &Context,
     layout: &WorkspaceLayout,
-    sim: &mut SimConfig,
+    sim: &SimConfig,
     ui_state: &UiState,
-    active_preset: Option<PresetId>,
+    projects: &ProjectStore,
     fps: f32,
     pal: Palette,
     actions: &mut Vec<UiAction>,
-) -> f32 {
+) -> (f32, f32) {
     let rect = layout.topbar.to_egui();
     let mut preset_x = 42.0_f32;
+    let mut regime_x = 180.0_f32;
 
     Area::new(Id::unique("topbar"))
         .fixed_pos(rect.min)
@@ -190,8 +198,7 @@ fn draw_topbar(
 
                         // Active Project / Scene selector trigger
                         preset_x = ui.cursor().min.x;
-                        let scene_title =
-                            active_preset.map(PresetId::title).unwrap_or("Free Chamber");
+                        let scene_title = projects.active.title.as_str();
                         let scene_btn = Button::new(
                             RichText::new(format!("{scene_title}  ▾"))
                                 .size(12.0)
@@ -219,13 +226,14 @@ fn draw_topbar(
                         .min_size(vec2(128.0, 28.0));
                         if ui
                             .add(scene_btn)
-                            .on_hover_text("Switch experiment / preset (P)")
+                            .on_hover_text("Projects & experiments (P)")
                             .clicked()
                         {
                             actions.push(UiAction::TogglePresetsMenu);
                         }
 
-                        // Physics regime pill
+                        // Physics regime pill (opens explanatory popover instead of abrupt wipe)
+                        regime_x = ui.cursor().min.x;
                         let is_comp = sim.solver_mode == SolverMode::Compressible;
                         let reg_col = if is_comp { pal.mach } else { pal.accent };
                         let reg_fill = if is_comp {
@@ -238,36 +246,53 @@ fn draw_topbar(
                         } else {
                             pal.accent_stroke
                         };
-                        let reg_lbl = if is_comp { "Supersonic" } else { "Low-Mach" };
+                        let reg_lbl = if is_comp {
+                            "Supersonic ▾"
+                        } else {
+                            "Low-Mach ▾"
+                        };
                         let reg_btn = Button::new(
                             RichText::new(reg_lbl).monospace().size(11.0).color(reg_col),
                         )
                         .fill(reg_fill)
                         .stroke(Stroke::new(1.0, reg_stroke))
                         .corner_radius(CornerRadius::same(4))
-                        .min_size(vec2(84.0, 28.0));
+                        .min_size(vec2(92.0, 28.0));
                         if ui
                             .add(reg_btn)
-                            .on_hover_text("Switch solver regime: Low-Mach <-> Supersonic Euler")
+                            .on_hover_text("Project physics regime (keeps obstacles on switch)")
                             .clicked()
                         {
-                            sim.solver_mode = if is_comp {
-                                SolverMode::Incompressible
-                            } else {
-                                SolverMode::Compressible
-                            };
+                            actions.push(UiAction::ToggleRegimeMenu);
                         }
 
-                        // Reset current scene button
+                        // Reset current project button
                         if icon_btn(
                             ui,
                             pal,
                             vec2(28.0, 28.0),
                             false,
-                            "Reset current scene (R)",
+                            "Reset current project (R)",
                             icons::draw_reset_icon,
                         ) {
                             actions.push(UiAction::ResetCurrentScene);
+                        }
+
+                        // Quick Save button
+                        if !layout.compact_topbar {
+                            let save_btn =
+                                Button::new(RichText::new("Save").size(11.0).color(pal.muted))
+                                    .fill(Color32::TRANSPARENT)
+                                    .stroke(Stroke::new(1.0, pal.hairline))
+                                    .corner_radius(CornerRadius::same(4))
+                                    .min_size(vec2(46.0, 28.0));
+                            if ui
+                                .add(save_btn)
+                                .on_hover_text("Save current setup as .gaslab recipe")
+                                .clicked()
+                            {
+                                actions.push(UiAction::SaveCurrentProject);
+                            }
                         }
 
                         // Right-aligned controls
@@ -388,5 +413,5 @@ fn draw_topbar(
                 });
         });
 
-    preset_x
+    (preset_x, regime_x)
 }
