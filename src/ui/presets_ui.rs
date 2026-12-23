@@ -97,15 +97,28 @@ pub fn draw_presets_drawer(
                                     ui.set_max_width(inner_w - 22.0);
                                     ui.vertical(|ui| {
                                         ui.spacing_mut().item_spacing.y = 2.0;
-                                        ui.label(
-                                            RichText::new(id.title()).size(12.5).strong().color(
-                                                if is_active {
-                                                    theme::ACCENT
-                                                } else {
-                                                    theme::TEXT
-                                                },
-                                            ),
-                                        );
+                                        ui.horizontal(|ui| {
+                                            ui.label(
+                                                RichText::new(id.title())
+                                                    .size(12.5)
+                                                    .strong()
+                                                    .color(if is_active {
+                                                        theme::ACCENT
+                                                    } else {
+                                                        theme::TEXT
+                                                    }),
+                                            );
+                                            if id.is_supersonic() {
+                                                ui.label(
+                                                    RichText::new("EULER")
+                                                        .monospace()
+                                                        .size(8.5)
+                                                        .color(egui::Color32::from_rgb(
+                                                            246, 189, 79,
+                                                        )),
+                                                );
+                                            }
+                                        });
                                         ui.label(
                                             RichText::new(id.subtitle())
                                                 .size(10.0)

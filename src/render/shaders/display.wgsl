@@ -1,3 +1,4 @@
+// Prepended at runtime with SOLID_SDF_WGSL (ShapeGpu, SolidUniform, shape_sdf).
 struct PanelUniform {
     rect_px: vec4<f32>,      // x, y, w, h in physical pixels
     grid_dims: vec2<u32>,    // vel_n, tracer_n
@@ -32,24 +33,6 @@ struct SimStats {
     max_temp: f32,
     max_smoke: f32,
     _pad: f32,
-};
-
-struct ShapeGpu {
-    geom: vec4<f32>,
-    kind_flags: vec4<u32>,
-};
-
-struct SolidUniform {
-    vel_n: u32,
-    tracer_n: u32,
-    dt: f32,
-    dx: f32,
-    tau_land: f32,
-    tau_drag: f32,
-    shape_count: u32,
-    _pad: u32,
-    preview: ShapeGpu,
-    shapes: array<ShapeGpu, 64>,
 };
 
 @group(0) @binding(0) var<uniform> panel: PanelUniform;
@@ -210,18 +193,6 @@ fn sample_solid(uv: vec2<f32>) -> f32 {
     return mix(mix(solid_fraction[b.idx00], solid_fraction[b.idx10], b.tx), mix(solid_fraction[b.idx01], solid_fraction[b.idx11], b.tx), b.ty);
 }
 
-fn shape_sdf(p: vec2<f32>, s: ShapeGpu) -> f32 {
-    let rel = p - s.geom.xy;
-    if s.kind_flags.x == 1u {
-        return length(rel) - s.geom.z;
-    }
-    if s.kind_flags.x == 2u {
-        let q = abs(rel) - s.geom.zw;
-        return length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0);
-    }
-    return 1e6;
-}
-
 fn overlay_solids(base_col: vec3<f32>, uv: vec2<f32>, px_uv: f32, is_main: bool) -> vec3<f32> {
     var col = base_col;
     let s_val = clamp(sample_solid(uv), 0.0, 1.0);
@@ -341,14 +312,22 @@ fn eval_tracer_hdr(uv: vec2<f32>, is_main: bool) -> vec3<f32> {
         hdr = mix(bg_lin, smoke_lit, opacity);
     }
 
-    // Subtle unburned fuel mist + emissive HDR blackbody flame front (optically distinct from smoke).
-    let th = sample_cell_thermal(uv);
-    if th.y > 0.005 {
-        let fuel_alpha = (1.0 - exp(-1.1 * th.y)) * 0.15;
-        hdr = mix(hdr, vec3<f32>(0.12, 0.42, 0.72), fuel_alpha);
-    }
-    if th.z > 0.02 {
-        hdr += eval_fire_hdr(th.z) * exp(-0.55 * smoke);
+    // Subtle unburned fuel mist + emissive HDR blackbody flame front (incompressible)
+    // OR subtle optical Schlieren density-gradient overlay (compressible supersonic mode).
+    let is_comp = (panel.flags & 128u) != 0u;
+    if is_comp {
+        let sch = eval_schlieren_intensity(uv);
+        let sch_lin = vec3<f32>(0.55, 0.72, 0.92) * (sch * 0.42);
+        hdr = max(hdr, vec3<f32>(0.015, 0.022, 0.032)) + sch_lin;
+    } else {
+        let th = sample_cell_thermal(uv);
+        if th.y > 0.005 {
+            let fuel_alpha = (1.0 - exp(-1.1 * th.y)) * 0.15;
+            hdr = mix(hdr, vec3<f32>(0.12, 0.42, 0.72), fuel_alpha);
+        }
+        if th.z > 0.02 {
+            hdr += eval_fire_hdr(th.z) * exp(-0.55 * smoke);
+        }
     }
     return hdr;
 }
@@ -368,7 +347,40 @@ fn fs_tracer_hdr(in: VsOut) -> @location(0) vec4<f32> {
     return vec4<f32>(eval_tracer_hdr(uv, true), 1.0);
 }
 
+fn eval_schlieren_intensity(uv: vec2<f32>) -> f32 {
+    let eps = 1.0 / f32(panel.grid_dims.x);
+    let rl = sample_cell_thermal(vec2<f32>(max(uv.x - eps, 0.0), uv.y)).y;
+    let rr = sample_cell_thermal(vec2<f32>(min(uv.x + eps, 1.0), uv.y)).y;
+    let ru = sample_cell_thermal(vec2<f32>(uv.x, max(uv.y - eps, 0.0))).y;
+    let rd = sample_cell_thermal(vec2<f32>(uv.x, min(uv.y + eps, 1.0))).y;
+    let g = length(vec2<f32>(rr - rl, rd - ru)) / (2.0 * eps);
+    return 1.0 - exp(-g * 0.075);
+}
+
+fn eval_schlieren_view(uv: vec2<f32>) -> vec3<f32> {
+    let eps = 1.0 / f32(panel.grid_dims.x);
+    let rl = sample_cell_thermal(vec2<f32>(max(uv.x - eps, 0.0), uv.y)).y;
+    let rr = sample_cell_thermal(vec2<f32>(min(uv.x + eps, 1.0), uv.y)).y;
+    let ru = sample_cell_thermal(vec2<f32>(uv.x, max(uv.y - eps, 0.0))).y;
+    let rd = sample_cell_thermal(vec2<f32>(uv.x, min(uv.y + eps, 1.0))).y;
+    let gx = (rr - rl) / (2.0 * eps);
+    let gy = (rd - ru) / (2.0 * eps);
+    let knife = clamp(0.68 + 0.14 * tanh(gx * 0.09) - 0.58 * (1.0 - exp(-length(vec2<f32>(gx, gy)) * 0.085)), 0.03, 0.96);
+    return vec3<f32>(knife * 0.94, knife * 0.97, knife);
+}
+
+fn eval_mach(uv: vec2<f32>) -> vec3<f32> {
+    let m = sample_cell_thermal(uv).z;
+    let c0 = mix(vec3<f32>(0.03, 0.05, 0.11), vec3<f32>(0.10, 0.56, 0.84), clamp(m / 0.85, 0.0, 1.0));
+    let c1 = mix(c0, vec3<f32>(0.88, 0.96, 0.98), smoothstep(0.82, 1.02, m));
+    let c2 = mix(c1, vec3<f32>(0.97, 0.54, 0.16), smoothstep(1.02, 1.65, m));
+    return mix(c2, vec3<f32>(0.99, 0.92, 0.55), smoothstep(1.65, 2.6, m));
+}
+
 fn eval_velocity(uv: vec2<f32>) -> vec3<f32> {
+    if (panel.flags & 128u) != 0u {
+        return eval_mach(uv);
+    }
     let v = sample_vel(uv);
     let norm = max(stats.max_speed, 0.25);
     let speed = clamp(length(v) / norm, 0.0, 1.0);
@@ -386,6 +398,9 @@ fn eval_pressure(uv: vec2<f32>) -> vec3<f32> {
 }
 
 fn eval_vorticity(uv: vec2<f32>) -> vec3<f32> {
+    if (panel.flags & 128u) != 0u {
+        return eval_schlieren_view(uv);
+    }
     return diverging_map(sample_cell_omega(uv), max(stats.max_vort, 1.0), vec3<f32>(0.04, 0.05, 0.08), vec3<f32>(0.64, 0.36, 0.94), vec3<f32>(0.96, 0.78, 0.28));
 }
 

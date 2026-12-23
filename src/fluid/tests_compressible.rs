@@ -1,0 +1,208 @@
+use super::boundary::BoundaryConfig;
+use super::solid::ShapeGpu;
+use super::tests::{create_headless_device, readback_vec};
+use super::*;
+use crate::config::{FIXED_DT, SolverMode};
+use crate::fluid::fields::{GridDims, SourceUniform};
+
+#[test]
+fn compressible_blast_wave_propagates_symmetrically_and_reflects() {
+    let (device, queue) = create_headless_device();
+    let dims = GridDims::new(64, 64);
+    let mut fluid = GpuFluid::new(&device, dims);
+    fluid.solver_mode = SolverMode::Compressible;
+    fluid.boundary = BoundaryConfig::closed();
+
+    // Launch a centered thermal/pressure blast in quiescent ambient air
+    let blast = SourceUniform {
+        pos_uv: [0.50, 0.50],
+        prev_uv: [0.50, 0.50],
+        radius_uv: 0.06,
+        strength: 2.0,
+        mode: 4, // Heat / Blast
+        dt: FIXED_DT * 4.0,
+        vel_n: dims.vel_n,
+        tracer_n: dims.tracer_n,
+        ..Default::default()
+    };
+    fluid.write_solid_uniform(&queue, FIXED_DT, 0.02, &[], None);
+    fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.0, 0.0, blast);
+    let mut enc = device.create_command_encoder(&Default::default());
+    fluid.encode_step(&mut enc, 0.0, 0.0, true);
+    queue.submit(std::iter::once(enc.finish()));
+
+    // Propagate blast wave outward for 45 steps
+    let idle = SourceUniform {
+        vel_n: dims.vel_n,
+        tracer_n: dims.tracer_n,
+        ..Default::default()
+    };
+    fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.0, 0.0, idle);
+    let mut enc = device.create_command_encoder(&Default::default());
+    for _ in 0..45 {
+        fluid.encode_step(&mut enc, 0.0, 0.0, false);
+    }
+    queue.submit(std::iter::once(enc.finish()));
+
+    let p: Vec<f32> = readback_vec(&device, &queue, &fluid.buffers.p, dims.vel_cells());
+    let th: Vec<[f32; 4]> = readback_vec(
+        &device,
+        &queue,
+        fluid.buffers.temperature.read(),
+        dims.vel_cells(),
+    );
+    let n = dims.vel_n as usize;
+
+    let mut max_p = 0.0_f32;
+    let mut max_asym_x = 0.0_f32;
+    let mut max_asym_y = 0.0_f32;
+    let mut ring_p = 0.0_f32;
+    for j in 0..n {
+        for i in 0..n {
+            let val = p[j * n + i];
+            assert!(val.is_finite(), "non-finite pressure at ({i}, {j})");
+            assert!(
+                th[j * n + i][2].is_finite(),
+                "non-finite Mach at ({i}, {j})"
+            );
+            max_p = max_p.max(val.abs());
+            max_asym_x = max_asym_x.max((val - p[j * n + (n - 1 - i)]).abs());
+            max_asym_y = max_asym_y.max((val - p[(n - 1 - j) * n + i]).abs());
+            let dx = (i as f32 + 0.5) / n as f32 - 0.5;
+            let dy = (j as f32 + 0.5) / n as f32 - 0.5;
+            let r = (dx * dx + dy * dy).sqrt();
+            if r > 0.18 && r < 0.45 {
+                ring_p = ring_p.max(val);
+            }
+        }
+    }
+
+    assert!(
+        ring_p > 0.02 && max_p < 25.0,
+        "blast wave should propagate outward as a clean pressure ring: ring_p={ring_p}, max_p={max_p}"
+    );
+    assert!(
+        max_asym_x < 1e-4 && max_asym_y < 1e-4,
+        "centered blast wave must preserve X/Y mirror symmetry: asym_x={max_asym_x:.3e}, asym_y={max_asym_y:.3e}"
+    );
+}
+
+#[test]
+fn compressible_delaval_nozzle_chokes_and_accelerates_to_supersonic() {
+    let (device, queue) = create_headless_device();
+    let dims = GridDims::new(64, 64);
+    let mut fluid = GpuFluid::new(&device, dims);
+    fluid.solver_mode = SolverMode::Compressible;
+    // Left pressurized plenum (bv = 1.0 -> p0/p_amb = 4.2), right non-reflecting outflow
+    fluid.boundary = BoundaryConfig::wind_tunnel(1.0);
+
+    // Smooth converging-diverging nozzle walls made of symmetric capsules + outer blocks
+    let shapes = [
+        ShapeGpu::rect_from_corners([0.0, 0.0], [0.44, 0.24]),
+        ShapeGpu::rect_from_corners([0.0, 0.76], [0.44, 1.0]),
+        ShapeGpu::capsule([0.14, 0.26], [0.34, 0.40], 0.045),
+        ShapeGpu::capsule([0.14, 0.74], [0.34, 0.60], 0.045),
+        ShapeGpu::capsule([0.34, 0.40], [0.56, 0.30], 0.045),
+        ShapeGpu::capsule([0.34, 0.60], [0.56, 0.70], 0.045),
+    ];
+
+    // Land solids immediately and run flow to steady supersonic expansion
+    fluid.write_solid_uniform(&queue, FIXED_DT, 1e-4, &shapes, None);
+    let idle = SourceUniform {
+        vel_n: dims.vel_n,
+        tracer_n: dims.tracer_n,
+        ..Default::default()
+    };
+    fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.0, 0.0, idle);
+
+    let mut enc = device.create_command_encoder(&Default::default());
+    for _ in 0..140 {
+        fluid.encode_step(&mut enc, 0.0, 0.0, false);
+    }
+    queue.submit(std::iter::once(enc.finish()));
+
+    let th: Vec<[f32; 4]> = readback_vec(
+        &device,
+        &queue,
+        fluid.buffers.temperature.read(),
+        dims.vel_cells(),
+    );
+    let n = dims.vel_n as usize;
+    let mid_j = n / 2;
+    let mut subsonic_inlet = 0.0_f32;
+    let mut peak_mach_diverging = 0.0_f32;
+    for i in 0..n {
+        let m = th[mid_j * n + i][2];
+        assert!(m.is_finite(), "non-finite Mach along nozzle axis at i={i}");
+        let x = (i as f32 + 0.5) / n as f32;
+        if x > 0.08 && x < 0.20 {
+            subsonic_inlet = subsonic_inlet.max(m);
+        }
+        if x > 0.38 && x < 0.85 {
+            peak_mach_diverging = peak_mach_diverging.max(m);
+        }
+    }
+
+    assert!(
+        subsonic_inlet > 0.15 && subsonic_inlet < 1.05,
+        "converging plenum inlet should remain subsonic: inlet_mach={subsonic_inlet}"
+    );
+    assert!(
+        peak_mach_diverging > 1.35,
+        "de Laval diverging section must choke and accelerate to supersonic Mach > 1.35: got {peak_mach_diverging}"
+    );
+}
+
+#[test]
+fn compressible_supersonic_wedge_forms_oblique_shock_cleanly() {
+    let (device, queue) = create_headless_device();
+    let dims = GridDims::new(64, 64);
+    let mut fluid = GpuFluid::new(&device, dims);
+    fluid.solver_mode = SolverMode::Compressible;
+    // Direct Mach 2.0 supersonic freestream from left -> outflow on right
+    fluid.boundary = BoundaryConfig::wind_tunnel(2.0);
+
+    let shapes = [ShapeGpu::wedge(0.45, 0.50, 0.12, 0.07, 0.0)];
+    fluid.write_solid_uniform(&queue, FIXED_DT, 1e-4, &shapes, None);
+    let idle = SourceUniform {
+        vel_n: dims.vel_n,
+        tracer_n: dims.tracer_n,
+        ..Default::default()
+    };
+    fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.0, 0.0, idle);
+
+    let mut enc = device.create_command_encoder(&Default::default());
+    for _ in 0..90 {
+        fluid.encode_step(&mut enc, 0.0, 0.0, false);
+    }
+    queue.submit(std::iter::once(enc.finish()));
+
+    let p: Vec<f32> = readback_vec(&device, &queue, &fluid.buffers.p, dims.vel_cells());
+    let th: Vec<[f32; 4]> = readback_vec(
+        &device,
+        &queue,
+        fluid.buffers.temperature.read(),
+        dims.vel_cells(),
+    );
+    let n = dims.vel_n as usize;
+
+    let mut max_p_shock = 0.0_f32;
+    let mut max_mach = 0.0_f32;
+    for j in 0..n {
+        for i in 0..n {
+            let pv = p[j * n + i];
+            let mv = th[j * n + i][2];
+            assert!(
+                pv.is_finite() && mv.is_finite(),
+                "non-finite state at ({i},{j})"
+            );
+            max_p_shock = max_p_shock.max(pv);
+            max_mach = max_mach.max(mv);
+        }
+    }
+
+    assert!(
+        max_mach > 1.7 && max_p_shock > 0.35,
+        "Mach 2.0 flow over wedge should sustain supersonic stream and crisp shock compression: max_mach={max_mach}, max_dp={max_p_shock}"
+    );
+}

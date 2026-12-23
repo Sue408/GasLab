@@ -46,10 +46,9 @@ pub fn draw_selected_solid(ui: &mut egui::Ui, scene: &mut SceneObjects) {
         return;
     };
     let shape = scene.shapes[idx];
-    let title = if shape.is_circle() { "Circle" } else { "Rect" };
     ui.add_space(4.0);
     ui.separator();
-    label_row(ui, "Selected", title);
+    label_row(ui, "Selected", shape.label());
 
     if shape.is_circle() {
         let mut r_pct = shape.geom[2] * 100.0;
@@ -58,9 +57,19 @@ pub fn draw_selected_solid(ui: &mut egui::Ui, scene: &mut SceneObjects) {
     } else {
         let mut w_pct = shape.geom[2] * 200.0;
         let mut h_pct = shape.geom[3] * 200.0;
-        slider_row(ui, "Width", format!("{w_pct:.0}%"), &mut w_pct, 2.4..=90.0);
-        slider_row(ui, "Height", format!("{h_pct:.0}%"), &mut h_pct, 2.4..=90.0);
+        slider_row(ui, "Length", format!("{w_pct:.0}%"), &mut w_pct, 1.6..=96.0);
+        slider_row(
+            ui,
+            "Thickness",
+            format!("{h_pct:.0}%"),
+            &mut h_pct,
+            1.6..=96.0,
+        );
         scene.shapes[idx].set_half_extents(w_pct / 200.0, h_pct / 200.0);
+
+        let mut deg = shape.angle_deg();
+        slider_row(ui, "Angle", format!("{deg:.0}°"), &mut deg, -180.0..=180.0);
+        scene.shapes[idx].set_angle_deg(deg);
     }
 
     ui.add_space(2.0);

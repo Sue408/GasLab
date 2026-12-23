@@ -16,23 +16,28 @@ pub enum ViewKind {
 }
 
 impl ViewKind {
-    pub const fn badge_label(self) -> &'static str {
-        match self {
-            Self::Tracer => "TRACER VIEW",
-            Self::Velocity => "VELOCITY VIEW",
-            Self::Pressure => "PRESSURE VIEW",
-            Self::Vorticity => "VORTICITY VIEW",
-            Self::Temperature => "TEMPERATURE VIEW",
+    pub const fn badge_label_for(self, mode: SolverMode) -> &'static str {
+        match (mode, self) {
+            (SolverMode::Compressible, Self::Tracer) => "SCHLIEREN + TRACER",
+            (SolverMode::Compressible, Self::Velocity) => "MACH VIEW",
+            (SolverMode::Compressible, Self::Vorticity) => "SCHLIEREN VIEW",
+            (_, Self::Tracer) => "TRACER VIEW",
+            (_, Self::Velocity) => "VELOCITY VIEW",
+            (_, Self::Pressure) => "PRESSURE VIEW",
+            (_, Self::Vorticity) => "VORTICITY VIEW",
+            (_, Self::Temperature) => "TEMPERATURE VIEW",
         }
     }
 
-    pub const fn card_name(self) -> &'static str {
-        match self {
-            Self::Tracer => "Tracer",
-            Self::Velocity => "Velocity",
-            Self::Pressure => "Pressure",
-            Self::Vorticity => "Vorticity",
-            Self::Temperature => "Temperature",
+    pub const fn card_name_for(self, mode: SolverMode) -> &'static str {
+        match (mode, self) {
+            (SolverMode::Compressible, Self::Velocity) => "Mach",
+            (SolverMode::Compressible, Self::Vorticity) => "Schlieren",
+            (_, Self::Tracer) => "Tracer",
+            (_, Self::Velocity) => "Velocity",
+            (_, Self::Pressure) => "Pressure",
+            (_, Self::Vorticity) => "Vorticity",
+            (_, Self::Temperature) => "Temperature",
         }
     }
 
@@ -85,6 +90,21 @@ impl ViewLayoutState {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SolverMode {
+    Incompressible,
+    Compressible,
+}
+
+impl SolverMode {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Incompressible => "Incompressible",
+            Self::Compressible => "Supersonic",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PressureSolverKind {
     Rbgs,
     Multigrid,
@@ -119,6 +139,7 @@ impl ToneMapKind {
 #[derive(Debug, Clone)]
 pub struct SimConfig {
     pub paused: bool,
+    pub solver_mode: SolverMode,
     pub vel_grid: u32,
     pub tracer_grid: u32,
     pub pressure_solver: PressureSolverKind,
@@ -135,6 +156,7 @@ impl Default for SimConfig {
     fn default() -> Self {
         Self {
             paused: false,
+            solver_mode: SolverMode::Incompressible,
             vel_grid: 512,
             tracer_grid: 1024,
             pressure_solver: PressureSolverKind::Multigrid,

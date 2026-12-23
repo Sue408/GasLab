@@ -1,4 +1,4 @@
-use crate::config::SimConfig;
+use crate::config::{SimConfig, SolverMode};
 use crate::fluid::GpuFluid;
 use crate::fluid::boundary::BoundaryConfig;
 use crate::fluid::emitter::{EmitterGpu, MatterKind};
@@ -17,10 +17,13 @@ pub enum PresetId {
     VenturiJet,
     TwinJets,
     TubeBank,
+    DeLavalNozzle,
+    SupersonicWedge,
+    SupersonicAirfoil,
 }
 
 impl PresetId {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 11] = [
         Self::FreeChamber,
         Self::KarmanVortex,
         Self::ThermalPlume,
@@ -29,7 +32,17 @@ impl PresetId {
         Self::VenturiJet,
         Self::TwinJets,
         Self::TubeBank,
+        Self::DeLavalNozzle,
+        Self::SupersonicWedge,
+        Self::SupersonicAirfoil,
     ];
+
+    pub const fn is_supersonic(self) -> bool {
+        matches!(
+            self,
+            Self::DeLavalNozzle | Self::SupersonicWedge | Self::SupersonicAirfoil
+        )
+    }
 
     pub const fn title(self) -> &'static str {
         match self {
@@ -41,6 +54,9 @@ impl PresetId {
             Self::VenturiJet => "Venturi Jet",
             Self::TwinJets => "Twin Colliding Jets",
             Self::TubeBank => "Tube Bank",
+            Self::DeLavalNozzle => "de Laval Nozzle",
+            Self::SupersonicWedge => "Supersonic Wedge",
+            Self::SupersonicAirfoil => "Transonic Airfoil",
         }
     }
 
@@ -54,6 +70,9 @@ impl PresetId {
             Self::VenturiJet => "Converging throat · Bernoulli speed-up & low-p core",
             Self::TwinJets => "Closed cavity · opposing fans & shear roll-up",
             Self::TubeBank => "Wind tunnel · staggered 5-cylinder wake interference",
+            Self::DeLavalNozzle => "Euler · choked throat, Mach > 1.5 & shock diamonds",
+            Self::SupersonicWedge => "Euler · Mach 2.0 oblique shock & expansion fan",
+            Self::SupersonicAirfoil => "Euler · Mach 1.65 bow shock on 8° NACA airfoil",
         }
     }
 
@@ -61,32 +80,36 @@ impl PresetId {
         let swatch = |idx: usize| srgb_to_oklab(TRACER_SWATCHES[idx].rgb_f32());
         let smoke =
             |x: f32, y: f32, r: f32, s: f32, sw: usize| EmitterGpu::smoke([x, y], r, s, swatch(sw));
-
-        match self {
-            Self::FreeChamber => PresetScene {
-                boundary: BoundaryConfig::closed(),
-                shapes: Vec::new(),
-                emitters: Vec::new(),
-                buoyancy: 0.85,
-                vorticity: 0.35,
-                temp_relax: 0.05,
-            },
-            Self::KarmanVortex => PresetScene {
-                boundary: BoundaryConfig::wind_tunnel(0.95),
-                shapes: vec![ShapeGpu::circle(0.28, 0.493, 0.068)],
-                emitters: vec![
+        let solver_mode = if self.is_supersonic() {
+            SolverMode::Compressible
+        } else {
+            SolverMode::Incompressible
+        };
+        let mut s = match self {
+            Self::FreeChamber => PresetScene::incomp(
+                BoundaryConfig::closed(),
+                Vec::new(),
+                Vec::new(),
+                0.85,
+                0.35,
+                0.05,
+            ),
+            Self::KarmanVortex => PresetScene::incomp(
+                BoundaryConfig::wind_tunnel(0.95),
+                vec![ShapeGpu::circle(0.28, 0.493, 0.068)],
+                vec![
                     smoke(0.11, 0.44, 0.016, 0.80, 0),
                     smoke(0.11, 0.50, 0.016, 0.80, 1),
                     smoke(0.11, 0.56, 0.016, 0.80, 2),
                 ],
-                buoyancy: 0.85,
-                vorticity: 0.55,
-                temp_relax: 0.05,
-            },
-            Self::ThermalPlume => PresetScene {
-                boundary: BoundaryConfig::open_top(),
-                shapes: Vec::new(),
-                emitters: vec![
+                0.85,
+                0.55,
+                0.05,
+            ),
+            Self::ThermalPlume => PresetScene::incomp(
+                BoundaryConfig::open_top(),
+                Vec::new(),
+                vec![
                     EmitterGpu::build(
                         [0.50, 0.85],
                         [0.0, 0.0],
@@ -100,59 +123,59 @@ impl PresetId {
                     smoke(0.36, 0.82, 0.015, 0.60, 0),
                     smoke(0.64, 0.82, 0.015, 0.60, 2),
                 ],
-                buoyancy: 1.25,
-                vorticity: 0.45,
-                temp_relax: 0.04,
-            },
-            Self::BunsenBurner => PresetScene {
-                boundary: BoundaryConfig::open_top(),
-                shapes: vec![
+                1.25,
+                0.45,
+                0.04,
+            ),
+            Self::BunsenBurner => PresetScene::incomp(
+                BoundaryConfig::open_top(),
+                vec![
                     ShapeGpu::rect_from_corners([0.4296875, 0.84], [0.4609375, 0.99]),
                     ShapeGpu::rect_from_corners([0.5390625, 0.84], [0.5703125, 0.99]),
                 ],
-                emitters: vec![
+                vec![
                     EmitterGpu::fuel_jet([0.50, 0.86], [0.0, -1.0], 0.70, 0.028, 1.15),
                     EmitterGpu::thermal([0.50, 0.79], 0.022, 1.35),
                 ],
-                buoyancy: 1.20,
-                vorticity: 0.50,
-                temp_relax: 0.14,
-            },
-            Self::Afterburner => PresetScene {
-                boundary: BoundaryConfig::wind_tunnel(0.85),
-                shapes: vec![
+                1.20,
+                0.50,
+                0.14,
+            ),
+            Self::Afterburner => PresetScene::incomp(
+                BoundaryConfig::wind_tunnel(0.85),
+                vec![
                     ShapeGpu::rect_from_corners([0.28, 0.0], [0.46, 0.34]),
                     ShapeGpu::rect_from_corners([0.28, 0.66], [0.46, 1.0]),
                     ShapeGpu::circle(0.24, 0.50, 0.032),
                 ],
-                emitters: vec![
+                vec![
                     EmitterGpu::fuel_jet([0.16, 0.46], [1.0, 0.0], 0.60, 0.024, 1.10),
                     EmitterGpu::fuel_jet([0.16, 0.54], [1.0, 0.0], 0.60, 0.024, 1.10),
                     EmitterGpu::thermal([0.30, 0.50], 0.024, 1.45),
                 ],
-                buoyancy: 0.35,
-                vorticity: 0.45,
-                temp_relax: 0.18,
-            },
-            Self::VenturiJet => PresetScene {
-                boundary: BoundaryConfig::wind_tunnel(0.75),
-                shapes: vec![
+                0.35,
+                0.45,
+                0.18,
+            ),
+            Self::VenturiJet => PresetScene::incomp(
+                BoundaryConfig::wind_tunnel(0.75),
+                vec![
                     ShapeGpu::rect_from_corners([0.30, 0.0], [0.46, 0.36]),
                     ShapeGpu::rect_from_corners([0.30, 0.64], [0.46, 1.0]),
                 ],
-                emitters: vec![
+                vec![
                     smoke(0.10, 0.40, 0.018, 0.80, 0),
                     smoke(0.10, 0.50, 0.018, 0.80, 4),
                     smoke(0.10, 0.60, 0.018, 0.80, 3),
                 ],
-                buoyancy: 0.85,
-                vorticity: 0.40,
-                temp_relax: 0.05,
-            },
-            Self::TwinJets => PresetScene {
-                boundary: BoundaryConfig::closed(),
-                shapes: Vec::new(),
-                emitters: vec![
+                0.85,
+                0.40,
+                0.05,
+            ),
+            Self::TwinJets => PresetScene::incomp(
+                BoundaryConfig::closed(),
+                Vec::new(),
+                vec![
                     EmitterGpu::smoke_jet([0.16, 0.46], [0.98, 0.18], 1.10, 0.034, 0.90, swatch(0)),
                     EmitterGpu::smoke_jet(
                         [0.84, 0.54],
@@ -163,34 +186,82 @@ impl PresetId {
                         swatch(2),
                     ),
                 ],
-                buoyancy: 0.85,
-                vorticity: 0.50,
-                temp_relax: 0.05,
-            },
-            Self::TubeBank => PresetScene {
-                boundary: BoundaryConfig::wind_tunnel(0.90),
-                shapes: vec![
+                0.85,
+                0.50,
+                0.05,
+            ),
+            Self::TubeBank => PresetScene::incomp(
+                BoundaryConfig::wind_tunnel(0.90),
+                vec![
                     ShapeGpu::circle(0.30, 0.34, 0.055),
                     ShapeGpu::circle(0.30, 0.66, 0.055),
                     ShapeGpu::circle(0.52, 0.22, 0.055),
                     ShapeGpu::circle(0.52, 0.50, 0.055),
                     ShapeGpu::circle(0.52, 0.78, 0.055),
                 ],
-                emitters: vec![
+                vec![
                     smoke(0.10, 0.26, 0.015, 0.78, 0),
                     smoke(0.10, 0.42, 0.015, 0.78, 1),
                     smoke(0.10, 0.58, 0.015, 0.78, 2),
                     smoke(0.10, 0.74, 0.015, 0.78, 3),
                 ],
-                buoyancy: 0.85,
-                vorticity: 0.45,
-                temp_relax: 0.05,
-            },
-        }
+                0.85,
+                0.45,
+                0.05,
+            ),
+            Self::DeLavalNozzle => PresetScene::incomp(
+                BoundaryConfig::wind_tunnel(1.05),
+                vec![
+                    ShapeGpu::rect_from_corners([0.0, 0.0], [0.44, 0.23]),
+                    ShapeGpu::rect_from_corners([0.0, 0.77], [0.44, 1.0]),
+                    ShapeGpu::capsule([0.12, 0.25], [0.32, 0.405], 0.044),
+                    ShapeGpu::capsule([0.12, 0.75], [0.32, 0.595], 0.044),
+                    ShapeGpu::capsule([0.32, 0.405], [0.55, 0.295], 0.044),
+                    ShapeGpu::capsule([0.32, 0.595], [0.55, 0.705], 0.044),
+                ],
+                vec![smoke(0.08, 0.50, 0.022, 0.75, 0)],
+                0.0,
+                0.0,
+                0.0,
+            ),
+            Self::SupersonicWedge => PresetScene::incomp(
+                BoundaryConfig::wind_tunnel(2.0),
+                vec![ShapeGpu::wedge(0.42, 0.50, 0.13, 0.068, 0.0)],
+                vec![
+                    smoke(0.08, 0.43, 0.015, 0.70, 0),
+                    smoke(0.08, 0.50, 0.015, 0.70, 1),
+                    smoke(0.08, 0.57, 0.015, 0.70, 2),
+                ],
+                0.0,
+                0.0,
+                0.0,
+            ),
+            Self::SupersonicAirfoil => PresetScene::incomp(
+                BoundaryConfig::wind_tunnel(1.65),
+                vec![ShapeGpu::airfoil(
+                    0.42,
+                    0.50,
+                    0.15,
+                    0.028,
+                    8.0_f32.to_radians(),
+                )],
+                vec![
+                    smoke(0.08, 0.44, 0.015, 0.70, 0),
+                    smoke(0.08, 0.50, 0.015, 0.70, 4),
+                    smoke(0.08, 0.56, 0.015, 0.70, 2),
+                ],
+                0.0,
+                0.0,
+                0.0,
+            ),
+        };
+        s.solver_mode = solver_mode;
+        s
     }
 }
 
 pub struct PresetScene {
+    pub solver_mode: SolverMode,
     pub boundary: BoundaryConfig,
     pub shapes: Vec<ShapeGpu>,
     pub emitters: Vec<EmitterGpu>,
@@ -200,6 +271,25 @@ pub struct PresetScene {
 }
 
 impl PresetScene {
+    fn incomp(
+        boundary: BoundaryConfig,
+        shapes: Vec<ShapeGpu>,
+        emitters: Vec<EmitterGpu>,
+        buoyancy: f32,
+        vorticity: f32,
+        temp_relax: f32,
+    ) -> Self {
+        Self {
+            solver_mode: SolverMode::Incompressible,
+            boundary,
+            shapes,
+            emitters,
+            buoyancy,
+            vorticity,
+            temp_relax,
+        }
+    }
+
     pub fn apply(
         self,
         sim: &mut SimConfig,
@@ -207,6 +297,7 @@ impl PresetScene {
         scene: &mut SceneObjects,
         encoder: &mut wgpu::CommandEncoder,
     ) {
+        sim.solver_mode = self.solver_mode;
         sim.buoyancy = self.buoyancy;
         sim.vorticity = self.vorticity;
         sim.temp_relax = self.temp_relax;
@@ -216,6 +307,7 @@ impl PresetScene {
         scene.shapes = self.shapes;
         scene.emitters = self.emitters;
         scene.selection = None;
+        fluid.solver_mode = self.solver_mode;
         fluid.boundary = scene.boundary.clone();
         fluid.reset(encoder);
         fluid.schedule_stats_copy(encoder);

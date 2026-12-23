@@ -7,17 +7,22 @@ use crate::tool::SolidShapeKind;
 pub const MAX_SOLID_SHAPES: usize = 64;
 pub const DEFAULT_DRAG_TAU_SEC: f32 = 0.004;
 
+/// Single-source WGSL SDF library prepended to solid, display, and compressible shaders.
+pub const SOLID_SDF_WGSL: &str = include_str!("shaders/solid_sdf.wgsl");
+
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable, Default)]
 pub struct ShapeGpu {
-    pub geom: [f32; 4], // [cx, cy, hx, hy]
-    pub meta: [u32; 4], // [kind: 0=none/1=circle/2=rect, flags: bit0=selected, vel_x_bits, vel_y_bits]
+    pub geom: [f32; 4],  // [cx, cy, p0, p1]
+    pub xform: [f32; 4], // [cos_a, sin_a, vx, vy]
+    pub meta: [u32; 4],  // [kind, flags: bit0=selected, aux_bits, pad]
 }
 
 impl ShapeGpu {
     pub const fn none() -> Self {
         Self {
             geom: [0.0; 4],
+            xform: [1.0, 0.0, 0.0, 0.0],
             meta: [0; 4],
         }
     }
@@ -26,7 +31,22 @@ impl ShapeGpu {
         let r = radius.clamp(0.012, 0.45);
         Self {
             geom: [cx.clamp(0.0, 1.0), cy.clamp(0.0, 1.0), r, r],
-            meta: [1, 0, 0, 0],
+            xform: [1.0, 0.0, 0.0, 0.0],
+            meta: [SolidShapeKind::Circle.gpu_id(), 0, 0, 0],
+        }
+    }
+
+    pub fn rect_rotated(cx: f32, cy: f32, hx: f32, hy: f32, angle_rad: f32) -> Self {
+        let (sn, cs) = angle_rad.sin_cos();
+        Self {
+            geom: [
+                cx.clamp(0.0, 1.0),
+                cy.clamp(0.0, 1.0),
+                hx.clamp(0.008, 0.48),
+                hy.clamp(0.008, 0.48),
+            ],
+            xform: [cs, sn, 0.0, 0.0],
+            meta: [SolidShapeKind::Rect.gpu_id(), 0, 0, 0],
         }
     }
 
@@ -35,26 +55,73 @@ impl ShapeGpu {
         let x1 = a[0].max(b[0]).clamp(0.0, 1.0);
         let y0 = a[1].min(b[1]).clamp(0.0, 1.0);
         let y1 = a[1].max(b[1]).clamp(0.0, 1.0);
-        let cx = 0.5 * (x0 + x1);
-        let cy = 0.5 * (y0 + y1);
-        let hx = (0.5 * (x1 - x0)).clamp(0.012, 0.45);
-        let hy = (0.5 * (y1 - y0)).clamp(0.012, 0.45);
+        Self::rect_rotated(
+            0.5 * (x0 + x1),
+            0.5 * (y0 + y1),
+            (0.5 * (x1 - x0)).clamp(0.012, 0.45),
+            (0.5 * (y1 - y0)).clamp(0.012, 0.45),
+            0.0,
+        )
+    }
+
+    pub fn capsule(a: [f32; 2], b: [f32; 2], radius: f32) -> Self {
+        let cx = 0.5 * (a[0] + b[0]);
+        let cy = 0.5 * (a[1] + b[1]);
+        let dx = b[0] - a[0];
+        let dy = b[1] - a[1];
+        let half_len = (0.5 * (dx * dx + dy * dy).sqrt()).clamp(0.01, 0.46);
+        let angle = dy.atan2(dx);
+        let (sn, cs) = angle.sin_cos();
         Self {
-            geom: [cx, cy, hx, hy],
-            meta: [2, 0, 0, 0],
+            geom: [
+                cx.clamp(0.0, 1.0),
+                cy.clamp(0.0, 1.0),
+                half_len,
+                radius.clamp(0.008, 0.16),
+            ],
+            xform: [cs, sn, 0.0, 0.0],
+            meta: [SolidShapeKind::Capsule.gpu_id(), 0, 0, 0],
+        }
+    }
+
+    pub fn wedge(cx: f32, cy: f32, half_len: f32, half_height: f32, angle_rad: f32) -> Self {
+        let (sn, cs) = angle_rad.sin_cos();
+        Self {
+            geom: [
+                cx.clamp(0.0, 1.0),
+                cy.clamp(0.0, 1.0),
+                half_len.clamp(0.02, 0.35),
+                half_height.clamp(0.012, 0.25),
+            ],
+            xform: [cs, sn, 0.0, 0.0],
+            meta: [SolidShapeKind::Wedge.gpu_id(), 0, 0, 0],
+        }
+    }
+
+    pub fn airfoil(cx: f32, cy: f32, half_chord: f32, half_thick: f32, angle_rad: f32) -> Self {
+        let (sn, cs) = angle_rad.sin_cos();
+        Self {
+            geom: [
+                cx.clamp(0.0, 1.0),
+                cy.clamp(0.0, 1.0),
+                half_chord.clamp(0.025, 0.35),
+                half_thick.clamp(0.008, 0.12),
+            ],
+            xform: [cs, sn, 0.0, 0.0],
+            meta: [SolidShapeKind::Airfoil.gpu_id(), 0, 0, 0],
         }
     }
 
     pub fn from_drag(kind: SolidShapeKind, origin: [f32; 2], current: [f32; 2]) -> Option<Self> {
         let dx = current[0] - origin[0];
         let dy = current[1] - origin[1];
+        let dist = (dx * dx + dy * dy).sqrt();
         match kind {
             SolidShapeKind::Circle => {
-                let r = (dx * dx + dy * dy).sqrt();
-                if r < 0.008 {
+                if dist < 0.008 {
                     return None;
                 }
-                Some(Self::circle(origin[0], origin[1], r))
+                Some(Self::circle(origin[0], origin[1], dist))
             }
             SolidShapeKind::Rect => {
                 if dx.abs() < 0.01 && dy.abs() < 0.01 {
@@ -62,30 +129,113 @@ impl ShapeGpu {
                 }
                 Some(Self::rect_from_corners(origin, current))
             }
+            SolidShapeKind::Capsule => {
+                if dist < 0.012 {
+                    return None;
+                }
+                Some(Self::capsule(origin, current, 0.015))
+            }
+            SolidShapeKind::Wedge => {
+                if dist < 0.015 {
+                    return None;
+                }
+                let cx = 0.5 * (origin[0] + current[0]);
+                let cy = 0.5 * (origin[1] + current[1]);
+                let half_len = (0.5 * dist).clamp(0.025, 0.30);
+                let half_h = (half_len * 0.45).clamp(0.014, 0.18);
+                Some(Self::wedge(cx, cy, half_len, half_h, dy.atan2(dx)))
+            }
+            SolidShapeKind::Airfoil => {
+                if dist < 0.02 {
+                    return None;
+                }
+                let cx = 0.5 * (origin[0] + current[0]);
+                let cy = 0.5 * (origin[1] + current[1]);
+                let half_chord = (0.5 * dist).clamp(0.03, 0.32);
+                let half_thick = (half_chord * 0.20).clamp(0.009, 0.08);
+                Some(Self::airfoil(cx, cy, half_chord, half_thick, dy.atan2(dx)))
+            }
         }
     }
 
+    pub fn kind(self) -> Option<SolidShapeKind> {
+        SolidShapeKind::from_gpu_id(self.meta[0])
+    }
+
+    pub fn label(self) -> &'static str {
+        self.kind().map_or("Solid", SolidShapeKind::label)
+    }
+
+    pub fn is_circle(self) -> bool {
+        self.meta[0] == SolidShapeKind::Circle.gpu_id()
+    }
+
+    pub fn to_local(self, uv: [f32; 2]) -> [f32; 2] {
+        let rx = uv[0] - self.geom[0];
+        let ry = uv[1] - self.geom[1];
+        let (cs, sn) = (self.xform[0], self.xform[1]);
+        [cs * rx + sn * ry, -sn * rx + cs * ry]
+    }
+
     pub fn signed_distance(self, uv: [f32; 2]) -> f32 {
-        let px = uv[0] - self.geom[0];
-        let py = uv[1] - self.geom[1];
-        match self.meta[0] {
-            1 => (px * px + py * py).sqrt() - self.geom[2],
-            2 => {
-                let qx = px.abs() - self.geom[2];
-                let qy = py.abs() - self.geom[3];
-                let out_len = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt();
-                out_len + qx.max(qy).min(0.0)
+        let Some(kind) = self.kind() else {
+            return 1e6;
+        };
+        let (p0, p1) = (self.geom[2], self.geom[3]);
+        if kind == SolidShapeKind::Circle {
+            let rx = uv[0] - self.geom[0];
+            let ry = uv[1] - self.geom[1];
+            return (rx * rx + ry * ry).sqrt() - p0;
+        }
+        let [lx, ly] = self.to_local(uv);
+        match kind {
+            SolidShapeKind::Circle => unreachable!(),
+            SolidShapeKind::Rect => {
+                let qx = lx.abs() - p0;
+                let qy = ly.abs() - p1;
+                (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt() + qx.max(qy).min(0.0)
             }
-            _ => 1e6,
+            SolidShapeKind::Capsule => {
+                let qx = lx - lx.clamp(-p0, p0);
+                (qx * qx + ly * ly).sqrt() - p1
+            }
+            SolidShapeKind::Wedge => {
+                let (ex, ey) = (2.0 * p0, p1);
+                let (wx, wy) = (lx + p0, ly.abs());
+                let t = ((wx * ex + wy * ey) / (ex * ex + ey * ey).max(1e-8)).clamp(0.0, 1.0);
+                let d_sl = ((wx - ex * t).powi(2) + (wy - ey * t).powi(2)).sqrt();
+                let d_bk = ((lx - p0).powi(2) + (ly.abs() - p1).max(0.0).powi(2)).sqrt();
+                let inside = (wy * ex - wx * ey <= 0.0) && (lx <= p0);
+                let d = d_sl.min(d_bk);
+                if inside { -d } else { d }
+            }
+            SolidShapeKind::Airfoil => {
+                let chord = (2.0 * p0).max(1e-4);
+                if lx < -p0 {
+                    return ((lx + p0).powi(2) + ly * ly).sqrt();
+                }
+                if lx > p0 {
+                    return ((lx - p0).powi(2) + ly * ly).sqrt();
+                }
+                let u = ((lx + p0) / chord).clamp(0.0, 1.0);
+                let sq = u.max(1e-6).sqrt();
+                let (u2, u3, u4) = (u * u, u * u * u, u * u * u * u);
+                let yt = (p1 / 0.10)
+                    * (0.2969 * sq - 0.1260 * u - 0.3516 * u2 + 0.2843 * u3 - 0.1036 * u4);
+                let dydx = (p1 / (0.10 * chord))
+                    * (0.14845 / sq.max(0.03) - 0.1260 - 0.7032 * u + 0.8529 * u2 - 0.4144 * u3);
+                let d_surf = (ly.abs() - yt) / (1.0 + dydx * dydx).sqrt();
+                if d_surf < 0.0 {
+                    d_surf.max(-(lx + p0).min(p0 - lx))
+                } else {
+                    d_surf
+                }
+            }
         }
     }
 
     pub fn contains(self, uv: [f32; 2]) -> bool {
         self.signed_distance(uv) <= 0.0
-    }
-
-    pub fn is_circle(self) -> bool {
-        self.meta[0] == 1
     }
 
     pub fn center(self) -> [f32; 2] {
@@ -97,22 +247,34 @@ impl ShapeGpu {
         self.geom[1] = uv[1].clamp(0.02, 0.98);
     }
 
+    pub fn angle_deg(self) -> f32 {
+        self.xform[1].atan2(self.xform[0]).to_degrees()
+    }
+
+    pub fn set_angle_deg(&mut self, deg: f32) {
+        let (sn, cs) = deg.to_radians().sin_cos();
+        self.xform[0] = cs;
+        self.xform[1] = sn;
+    }
+
     pub fn set_radius(&mut self, r: f32) {
         let clamped = r.clamp(0.012, 0.45);
         self.geom[2] = clamped;
         self.geom[3] = clamped;
     }
 
-    pub fn set_half_extents(&mut self, hx: f32, hy: f32) {
-        self.geom[2] = hx.clamp(0.012, 0.45);
-        self.geom[3] = hy.clamp(0.012, 0.45);
+    pub fn set_half_extents(&mut self, p0: f32, p1: f32) {
+        self.geom[2] = p0.clamp(0.008, 0.48);
+        self.geom[3] = p1.clamp(0.008, 0.48);
     }
 
     pub fn adjust_size(&mut self, delta: f32) {
-        if self.is_circle() {
-            self.set_radius(self.geom[2] + delta);
-        } else {
-            self.set_half_extents(self.geom[2] + delta, self.geom[3] + delta);
+        match self.kind() {
+            Some(SolidShapeKind::Circle) => self.set_radius(self.geom[2] + delta),
+            Some(SolidShapeKind::Capsule) => {
+                self.set_half_extents(self.geom[2] + delta, self.geom[3] + delta * 0.25);
+            }
+            _ => self.set_half_extents(self.geom[2] + delta, self.geom[3] + delta * 0.6),
         }
     }
 
@@ -125,12 +287,12 @@ impl ShapeGpu {
     }
 
     pub fn velocity(self) -> [f32; 2] {
-        [f32::from_bits(self.meta[2]), f32::from_bits(self.meta[3])]
+        [self.xform[2], self.xform[3]]
     }
 
     pub fn set_velocity(&mut self, vel: [f32; 2]) {
-        self.meta[2] = vel[0].clamp(-3.5, 3.5).to_bits();
-        self.meta[3] = vel[1].clamp(-3.5, 3.5).to_bits();
+        self.xform[2] = vel[0].clamp(-3.5, 3.5);
+        self.xform[3] = vel[1].clamp(-3.5, 3.5);
     }
 }
 
@@ -144,7 +306,7 @@ pub struct SolidUniform {
     pub tau_land: f32,
     pub tau_drag: f32,
     pub shape_count: u32,
-    pub moving_flag: u32, // bit0 = at least one shape has non-zero drag velocity
+    pub moving_flag: u32,
     pub preview: ShapeGpu,
     pub shapes: [ShapeGpu; MAX_SOLID_SHAPES],
 }
@@ -216,21 +378,21 @@ impl SolidPipelines {
             label: Some("solid-bgl"),
             entries: &[
                 uniform_entry(0),
-                storage_entry(1, false), // solid_fraction
-                storage_entry(2, false), // u
-                storage_entry(3, false), // v
-                storage_entry(4, false), // p
-                storage_entry(5, false), // temp
-                storage_entry(6, false), // omega
-                storage_entry(7, false), // tracer
+                storage_entry(1, false),
+                storage_entry(2, false),
+                storage_entry(3, false),
+                storage_entry(4, false),
+                storage_entry(5, false),
+                storage_entry(6, false),
+                storage_entry(7, false),
             ],
         });
 
+        let src = format!("{SOLID_SDF_WGSL}\n{}", include_str!("shaders/solid.wgsl"));
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("solid-shader"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/solid.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(src.into()),
         });
-
         let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("solid-pl"),
             bind_group_layouts: &[Some(&bgl)],
@@ -300,19 +462,28 @@ mod tests {
 
     #[test]
     fn solid_uniform_matches_wgsl_alignment() {
-        assert_eq!(std::mem::size_of::<ShapeGpu>(), 32);
-        assert_eq!(std::mem::size_of::<SolidUniform>(), 32 + 32 + 64 * 32);
+        assert_eq!(std::mem::size_of::<ShapeGpu>(), 48);
+        assert_eq!(std::mem::size_of::<SolidUniform>(), 32 + 48 + 64 * 48);
     }
 
     #[test]
-    fn shape_hit_test_matches_circle_and_rect() {
+    fn shape_hit_test_matches_all_five_shapes_and_rotation() {
         let c = ShapeGpu::circle(0.5, 0.5, 0.1);
-        assert!(c.contains([0.5, 0.5]));
-        assert!(c.contains([0.59, 0.5]));
-        assert!(!c.contains([0.62, 0.5]));
+        assert!(c.contains([0.5, 0.5]) && c.contains([0.59, 0.5]) && !c.contains([0.62, 0.5]));
 
-        let r = ShapeGpu::rect_from_corners([0.2, 0.3], [0.4, 0.6]);
-        assert!(r.contains([0.3, 0.45]));
-        assert!(!r.contains([0.19, 0.45]));
+        let mut r = ShapeGpu::rect_from_corners([0.2, 0.3], [0.4, 0.6]);
+        assert!(r.contains([0.3, 0.45]) && !r.contains([0.19, 0.45]));
+        r.set_angle_deg(90.0);
+        assert!((r.angle_deg() - 90.0).abs() < 1e-4);
+        assert!(r.contains([0.42, 0.45]) && !r.contains([0.3, 0.58]));
+
+        let cap = ShapeGpu::capsule([0.3, 0.5], [0.7, 0.5], 0.02);
+        assert!(cap.contains([0.5, 0.51]) && !cap.contains([0.5, 0.54]));
+
+        let w = ShapeGpu::wedge(0.5, 0.5, 0.10, 0.06, 0.0);
+        assert!(w.contains([0.55, 0.50]) && !w.contains([0.38, 0.50]) && !w.contains([0.45, 0.55]));
+
+        let af = ShapeGpu::airfoil(0.5, 0.5, 0.12, 0.025, 0.0);
+        assert!(af.contains([0.48, 0.50]) && !af.contains([0.50, 0.55]));
     }
 }

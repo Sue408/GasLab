@@ -74,6 +74,7 @@ impl App {
                 target_dims.vel_n, target_dims.tracer_n
             );
             rt.fluid = GpuFluid::new(&rt.gpu.device, target_dims);
+            rt.fluid.solver_mode = self.sim.solver_mode;
             rt.fluid.pressure_solver = self.sim.pressure_solver;
             rt.fluid.boundary = self.scene.boundary.clone();
             rt.renderer.rebind_fields(
@@ -83,6 +84,8 @@ impl App {
                 &rt.fluid.boundary_uniform_buf,
             );
         }
+        let mode_changed = rt.fluid.solver_mode != self.sim.solver_mode;
+        rt.fluid.solver_mode = self.sim.solver_mode;
         rt.fluid.pressure_solver = self.sim.pressure_solver;
         rt.fluid.boundary = self.scene.boundary.clone();
 
@@ -92,8 +95,7 @@ impl App {
             .as_secs_f32()
             .clamp(1e-4, 0.25);
         rt.last_frame = now;
-        let inst_fps = 1.0 / dt;
-        rt.fps_ema = rt.fps_ema * 0.9 + inst_fps * 0.1;
+        rt.fps_ema = rt.fps_ema * 0.9 + (1.0 / dt) * 0.1;
 
         let mut substeps = 0u32;
         if !self.sim.paused {
@@ -203,6 +205,10 @@ impl App {
                 .apply(&mut self.sim, &mut rt.fluid, &mut self.scene, &mut encoder);
             self.pending = PendingClears::default();
         } else {
+            if mode_changed {
+                rt.fluid.clear_flow(&mut encoder);
+                rt.fluid.clear_temperature(&mut encoder);
+            }
             if self.pending.reset_all {
                 self.active_preset = None;
             }
@@ -262,7 +268,8 @@ impl App {
             (self.sim.refraction_pct / 100.0).clamp(0.0, 1.0),
             self.sim.bloom.clamp(0.0, 1.0),
             self.tool.accent_rgb_f32(self.canvas_input.rmb_down),
-            self.canvas_input.panel_flags(&self.tool, self.sim.tone_map),
+            self.canvas_input
+                .panel_flags(&self.tool, self.sim.tone_map, self.sim.solver_mode),
         );
         let (extra_cmds, freed_textures) = rt.renderer.encode_frame(
             &rt.gpu.device,
@@ -422,19 +429,17 @@ impl ApplicationHandler for App {
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 let pressed = state == ElementState::Pressed;
-                if pressed
-                    && (egui_resp.consumed
-                        || self.pointer_over_ui
-                        || self.canvas_input.pointer_uv.is_none())
-                {
+                let blocked = egui_resp.consumed
+                    || self.pointer_over_ui
+                    || self.canvas_input.pointer_uv.is_none();
+                if pressed && blocked {
                     return;
                 }
-                let sim_side_pt = rt.layout.sim_viewport.w;
                 self.canvas_input.handle_mouse_button(
                     &mut self.tool,
                     &mut self.scene,
                     &mut self.prev_sim_uv,
-                    sim_side_pt,
+                    rt.layout.sim_viewport.w,
                     button,
                     pressed,
                 );
@@ -448,12 +453,11 @@ impl ApplicationHandler for App {
                     MouseScrollDelta::PixelDelta(pos) => (pos.y as f32) / 32.0,
                 };
                 if lines.abs() > 0.0 {
-                    let sim_side_pt = rt.layout.sim_viewport.w;
                     self.canvas_input.handle_mouse_wheel(
                         &mut self.tool,
                         &mut self.scene,
                         lines,
-                        sim_side_pt,
+                        rt.layout.sim_viewport.w,
                     );
                 }
             }
@@ -478,9 +482,7 @@ impl ApplicationHandler for App {
                     );
                 }
             }
-            WindowEvent::RedrawRequested => {
-                self.render();
-            }
+            WindowEvent::RedrawRequested => self.render(),
             _ => {}
         }
     }

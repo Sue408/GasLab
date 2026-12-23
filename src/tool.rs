@@ -72,6 +72,50 @@ impl ToolKind {
 pub enum SolidShapeKind {
     Circle,
     Rect,
+    Capsule,
+    Wedge,
+    Airfoil,
+}
+
+impl SolidShapeKind {
+    pub const ALL: [Self; 5] = [
+        Self::Circle,
+        Self::Rect,
+        Self::Capsule,
+        Self::Wedge,
+        Self::Airfoil,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Circle => "Circle",
+            Self::Rect => "Rect",
+            Self::Capsule => "Capsule",
+            Self::Wedge => "Wedge",
+            Self::Airfoil => "Airfoil",
+        }
+    }
+
+    pub const fn gpu_id(self) -> u32 {
+        match self {
+            Self::Circle => 1,
+            Self::Rect => 2,
+            Self::Capsule => 3,
+            Self::Wedge => 4,
+            Self::Airfoil => 5,
+        }
+    }
+
+    pub const fn from_gpu_id(id: u32) -> Option<Self> {
+        match id {
+            1 => Some(Self::Circle),
+            2 => Some(Self::Rect),
+            3 => Some(Self::Capsule),
+            4 => Some(Self::Wedge),
+            5 => Some(Self::Airfoil),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

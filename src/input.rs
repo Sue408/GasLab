@@ -1,4 +1,4 @@
-use crate::config::{FIXED_DT, ToneMapKind};
+use crate::config::{FIXED_DT, SolverMode, ToneMapKind};
 use crate::fluid::boundary::{BoundaryConfig, BoundaryEdge, BoundaryKind};
 use crate::fluid::emitter::EmitterGpu;
 use crate::fluid::fields::{GridDims, SourceUniform, srgb_to_oklab};
@@ -49,7 +49,12 @@ pub struct CanvasInputState {
 }
 
 impl CanvasInputState {
-    pub fn panel_flags(&self, tool: &ToolState, tone_map: ToneMapKind) -> u32 {
+    pub fn panel_flags(
+        &self,
+        tool: &ToolState,
+        tone_map: ToneMapKind,
+        solver_mode: SolverMode,
+    ) -> u32 {
         let tone_bits = match tone_map {
             ToneMapKind::Agx => 0u32,
             ToneMapKind::Filmic => 1u32,
@@ -58,11 +63,13 @@ impl CanvasInputState {
         let bc_tool = tool.active == ToolKind::Boundary;
         let hide_brush = matches!(tool.active, ToolKind::Solid | ToolKind::Boundary)
             || (tool.active == ToolKind::Emitter && !matches!(self.drag, DragMode::None));
+        let is_comp = solver_mode == SolverMode::Compressible;
         u32::from(self.lmb_down)
             | (u32::from(self.rmb_down) << 1)
             | (tone_bits << 3)
             | (u32::from(bc_tool) << 5)
             | (u32::from(hide_brush) << 6)
+            | (u32::from(is_comp) << 7)
     }
 
     pub fn cancel_interaction(&mut self) {

@@ -1,21 +1,4 @@
-struct ShapeGpu {
-    geom: vec4<f32>,       // (cx, cy, hx, hy)
-    kind_flags: vec4<u32>, // (kind: 0=none, 1=circle, 2=rect)
-};
-
-struct SolidUniform {
-    vel_n: u32,
-    tracer_n: u32,
-    dt: f32,
-    dx: f32,
-    tau_land: f32,
-    tau_drag: f32,
-    shape_count: u32,
-    moving_flag: u32,
-    preview: ShapeGpu,
-    shapes: array<ShapeGpu, 64>,
-};
-
+// Prepended at runtime with SOLID_SDF_WGSL (ShapeGpu, SolidUniform, shape_sdf).
 const FULL_SOLID: f32 = 0.98;
 
 @group(0) @binding(0) var<uniform> solid: SolidUniform;
@@ -26,18 +9,6 @@ const FULL_SOLID: f32 = 0.98;
 @group(0) @binding(5) var<storage, read_write> temp_field: array<vec4<f32>>;
 @group(0) @binding(6) var<storage, read_write> omega_field: array<f32>;
 @group(0) @binding(7) var<storage, read_write> tracer_field: array<vec4<f32>>;
-
-fn shape_sdf(p: vec2<f32>, s: ShapeGpu) -> f32 {
-    let rel = p - s.geom.xy;
-    if s.kind_flags.x == 1u {
-        return length(rel) - s.geom.z;
-    }
-    if s.kind_flags.x == 2u {
-        let q = abs(rel) - s.geom.zw;
-        return length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0);
-    }
-    return 1e6;
-}
 
 fn scene_target_s(p: vec2<f32>) -> f32 {
     var min_d = 1e6;
@@ -75,7 +46,7 @@ fn moving_solid_target_vel(p: vec2<f32>) -> vec3<f32> {
     var best_v = vec2<f32>(0.0);
     for (var k = 0u; k < count; k += 1u) {
         let s = solid.shapes[k];
-        let v = vec2<f32>(bitcast<f32>(s.kind_flags.z), bitcast<f32>(s.kind_flags.w));
+        let v = s.xform.zw;
         if dot(v, v) < 1e-6 {
             continue;
         }

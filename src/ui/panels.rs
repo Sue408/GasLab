@@ -221,17 +221,30 @@ pub fn draw_context_card(
                             );
                         }
                         ToolKind::Solid => {
-                            let shape_name = match tool.solid_shape {
-                                SolidShapeKind::Circle => "Circle",
-                                SolidShapeKind::Rect => "Rect",
-                            };
-                            label_row(ui, "Shape", shape_name);
-                            segmented_pair(
-                                ui,
-                                ("Circle", SolidShapeKind::Circle),
-                                ("Rect", SolidShapeKind::Rect),
-                                &mut tool.solid_shape,
-                            );
+                            label_row(ui, "Shape", tool.solid_shape.label());
+                            let w3 = (ui.available_width() - 8.0) / 3.0;
+                            ui.horizontal(|ui| {
+                                for k in [
+                                    SolidShapeKind::Circle,
+                                    SolidShapeKind::Rect,
+                                    SolidShapeKind::Capsule,
+                                ] {
+                                    if seg_btn(ui, k.label(), tool.solid_shape == k, vec2(w3, 22.0))
+                                    {
+                                        tool.solid_shape = k;
+                                    }
+                                }
+                            });
+                            ui.add_space(3.0);
+                            let w2 = (ui.available_width() - 6.0) * 0.5;
+                            ui.horizontal(|ui| {
+                                for k in [SolidShapeKind::Wedge, SolidShapeKind::Airfoil] {
+                                    if seg_btn(ui, k.label(), tool.solid_shape == k, vec2(w2, 22.0))
+                                    {
+                                        tool.solid_shape = k;
+                                    }
+                                }
+                            });
                             ui.add_space(4.0);
                             slider_row(
                                 ui,

@@ -1,7 +1,9 @@
 pub mod boundary;
+mod compressible;
 mod diagnostics;
 pub mod emitter;
 pub mod fields;
+mod incompressible;
 pub mod multigrid;
 mod pipelines;
 pub mod solid;
@@ -9,6 +11,8 @@ pub mod solid;
 mod tests;
 #[cfg(test)]
 mod tests_bc;
+#[cfg(test)]
+mod tests_compressible;
 #[cfg(test)]
 mod tests_emitter;
 #[cfg(test)]
@@ -19,25 +23,27 @@ mod tests_mg;
 mod tests_solid;
 mod thermal;
 
-use crate::config::PressureSolverKind;
+use crate::config::{PressureSolverKind, SolverMode};
 use crate::gpu::profiler::StepTsWriter;
 use boundary::{BoundaryConfig, BoundaryEdge, BoundaryKind, BoundaryUniform};
+use compressible::CompressibleSolver;
 use diagnostics::{DiagnosticsPipelines, StatsReadback};
 use emitter::{EmitterGpu, EmitterPipelines, EmitterUniform};
 use fields::{FluidBuffers, GridDims, SimParamsUniform, SimStats, SourceUniform, TEMP_MAX};
-use multigrid::MultigridSolver;
+use incompressible::{IncompressibleSolver, IncompressibleStepArgs};
 use pipelines::FluidPipelines;
 use solid::{ShapeGpu, SolidPipelines, SolidUniform};
-use thermal::ThermalPipelines;
 
 pub const DEFAULT_RBGS_ITERS: u32 = 64;
 
+/// Shared fluid simulation host owning domain buffers, uniforms, common passes (solids,
+/// OKLab tracer advection, stats reduction), and delegating fluid dynamics to the active solver.
 pub struct GpuFluid {
     pub buffers: FluidBuffers,
     pipelines: FluidPipelines,
-    multigrid: MultigridSolver,
+    incompressible: IncompressibleSolver,
+    compressible: CompressibleSolver,
     diagnostics: DiagnosticsPipelines,
-    thermal: ThermalPipelines,
     solid: SolidPipelines,
     emitters: EmitterPipelines,
     params_buf: wgpu::Buffer,
@@ -47,9 +53,9 @@ pub struct GpuFluid {
     emitter_uniform_buf: wgpu::Buffer,
     emitter_count: u32,
     readback: StatsReadback,
+    pub solver_mode: SolverMode,
     pub pressure_solver: PressureSolverKind,
     pub rbgs_iters: u32,
-    rbgs_flip: bool,
     pub boundary: BoundaryConfig,
 }
 
@@ -79,18 +85,26 @@ impl GpuFluid {
             &source_buf,
             &boundary_uniform_buf,
         );
-        let multigrid = MultigridSolver::new(device, &buffers, &params_buf, &boundary_uniform_buf);
+        let incompressible =
+            IncompressibleSolver::new(device, &buffers, &params_buf, &boundary_uniform_buf);
+        let compressible = CompressibleSolver::new(
+            device,
+            &buffers,
+            &source_buf,
+            &solid_uniform_buf,
+            &boundary_uniform_buf,
+            &emitter_uniform_buf,
+        );
         let diagnostics = DiagnosticsPipelines::new(device, &buffers, &params_buf);
-        let thermal = ThermalPipelines::new(device, &buffers, &params_buf, &boundary_uniform_buf);
         let solid = SolidPipelines::new(device, &buffers, &solid_uniform_buf);
         let emitters = EmitterPipelines::new(device, &buffers, &emitter_uniform_buf);
 
         Self {
             buffers,
             pipelines,
-            multigrid,
+            incompressible,
+            compressible,
             diagnostics,
-            thermal,
             solid,
             emitters,
             params_buf,
@@ -100,19 +114,19 @@ impl GpuFluid {
             emitter_uniform_buf,
             emitter_count: 0,
             readback,
+            solver_mode: SolverMode::Incompressible,
             pressure_solver: PressureSolverKind::Multigrid,
             rbgs_iters: DEFAULT_RBGS_ITERS,
-            rbgs_flip: false,
             boundary: BoundaryConfig::closed(),
         }
     }
 
     pub fn mg_level_count(&self) -> usize {
-        self.multigrid.level_count()
+        self.incompressible.mg_level_count()
     }
 
     pub fn mg_vcycles(&self) -> u32 {
-        self.multigrid.vcycles
+        self.incompressible.mg_vcycles()
     }
 
     pub fn dims(&self) -> GridDims {
@@ -133,17 +147,34 @@ impl GpuFluid {
 
     pub fn clear_tracer(&self, encoder: &mut wgpu::CommandEncoder) {
         self.buffers.clear_tracer(encoder);
-        let (n, vs) = (self.buffers.dims.vel_n, self.vel_swap_index());
-        self.thermal.encode_clear_channel(encoder, n, vs, true);
+        if self.solver_mode == SolverMode::Incompressible {
+            self.incompressible.clear_channel(
+                encoder,
+                self.buffers.dims.vel_n,
+                self.vel_swap_index(),
+                true,
+            );
+        }
     }
 
-    pub fn clear_flow(&self, encoder: &mut wgpu::CommandEncoder) {
+    pub fn clear_flow(&mut self, encoder: &mut wgpu::CommandEncoder) {
         self.buffers.clear_flow(encoder);
+        self.compressible.encode_reset_ambient(encoder);
     }
 
-    pub fn clear_temperature(&self, encoder: &mut wgpu::CommandEncoder) {
-        let (n, vs) = (self.buffers.dims.vel_n, self.vel_swap_index());
-        self.thermal.encode_clear_channel(encoder, n, vs, false);
+    pub fn clear_temperature(&mut self, encoder: &mut wgpu::CommandEncoder) {
+        if self.solver_mode == SolverMode::Incompressible {
+            self.incompressible.clear_channel(
+                encoder,
+                self.buffers.dims.vel_n,
+                self.vel_swap_index(),
+                false,
+            );
+        } else {
+            self.buffers.clear_flow(encoder);
+            self.buffers.clear_temperature(encoder);
+            self.compressible.encode_reset_ambient(encoder);
+        }
     }
 
     pub fn clear_solids(&self, encoder: &mut wgpu::CommandEncoder) {
@@ -152,6 +183,7 @@ impl GpuFluid {
 
     pub fn reset(&mut self, encoder: &mut wgpu::CommandEncoder) {
         self.buffers.clear_all(encoder);
+        self.compressible.encode_reset_ambient(encoder);
         self.readback.cached = SimStats::default();
     }
 
@@ -239,11 +271,10 @@ impl GpuFluid {
         );
         let dims = self.buffers.dims;
         let wg_vel = dims.vel_n.div_ceil(16);
-        let wg_vel_faces = (dims.vel_n + 1).div_ceil(16);
         let wg_tracer = dims.tracer_n.div_ceil(16);
         let ts_w = |slot: u32| ts.map(|t| t.compute_writes(slot));
 
-        // 0. Soft solid fraction linear progression toward shape target SDF
+        // 0. Shared pre-step: soft solid fraction progression toward shape SDFs
         {
             let vs = self.vel_swap_index();
             let ts_idx = self.tracer_swap_index();
@@ -256,154 +287,40 @@ impl GpuFluid {
             pass.dispatch_workgroups(wg_vel, wg_vel, 1);
         }
 
-        // 1. Sources + persistent emitters (in-place on current read buffers)
-        let has_emitters = self.emitter_count > 0;
-        if has_source || has_emitters {
-            let vs = self.vel_swap_index();
-            let ts_idx = self.tracer_swap_index();
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("sources-pass"),
-                timestamp_writes: ts_w(1),
-            });
-            if has_source {
-                pass.set_bind_group(0, &self.pipelines.sources_bgs[vs][ts_idx], &[]);
-                pass.set_pipeline(&self.pipelines.apply_vel_sources);
-                pass.dispatch_workgroups(wg_vel_faces, wg_vel_faces, 1);
-                pass.set_pipeline(&self.pipelines.apply_tracer_sources);
-                pass.dispatch_workgroups(wg_tracer, wg_tracer, 1);
-                pass.set_pipeline(&self.pipelines.apply_temp_sources);
-                pass.dispatch_workgroups(wg_vel, wg_vel, 1);
+        // 1. Solver-specific dynamics step (swaps u/v/temperature as needed)
+        match self.solver_mode {
+            SolverMode::Incompressible => {
+                self.incompressible.encode_flow_step(
+                    encoder,
+                    &mut self.buffers,
+                    &self.pipelines,
+                    &self.solid,
+                    &self.emitters,
+                    IncompressibleStepArgs {
+                        pressure_solver: self.pressure_solver,
+                        rbgs_iters: self.rbgs_iters,
+                        vorticity_eps,
+                        buoyancy,
+                        has_source,
+                        has_emitters: self.emitter_count > 0,
+                    },
+                    ts,
+                );
             }
-            if has_emitters {
-                pass.set_bind_group(0, &self.emitters.bgs[vs][ts_idx], &[]);
-                pass.set_pipeline(&self.emitters.apply_vel);
-                pass.dispatch_workgroups(wg_vel_faces, wg_vel_faces, 1);
-                pass.set_pipeline(&self.emitters.apply_tracer);
-                pass.dispatch_workgroups(wg_tracer, wg_tracer, 1);
-                pass.set_pipeline(&self.emitters.apply_temp);
-                pass.dispatch_workgroups(wg_vel, wg_vel, 1);
-            }
-        }
-
-        // 2. MAC velocity semi-Lagrangian RK2 self-advection -> swap u, v
-        {
-            let vs = self.vel_swap_index();
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("advect-vel-pass"),
-                timestamp_writes: ts_w(2),
-            });
-            pass.set_bind_group(0, &self.pipelines.advect_vel_bgs[vs], &[]);
-            pass.set_pipeline(&self.pipelines.advect_u);
-            pass.dispatch_workgroups(wg_vel_faces, wg_vel, 1);
-            pass.set_pipeline(&self.pipelines.advect_v);
-            pass.dispatch_workgroups(wg_vel, wg_vel_faces, 1);
-        }
-        self.buffers.u.swap();
-        self.buffers.v.swap();
-
-        // 3. Boussinesq buoyancy + implicit soft-solid drag on advected velocity
-        if buoyancy > 0.0 {
-            let vs = self.vel_swap_index();
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("buoyancy-pass"),
-                timestamp_writes: ts_w(3),
-            });
-            pass.set_bind_group(0, &self.thermal.bgs[vs], &[]);
-            pass.set_pipeline(&self.thermal.apply_buoyancy);
-            pass.dispatch_workgroups(wg_vel, wg_vel_faces, 1);
-        }
-        {
-            let vs = self.vel_swap_index();
-            let ts_idx = self.tracer_swap_index();
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("solid-drag-pass"),
-                timestamp_writes: ts_w(4),
-            });
-            pass.set_bind_group(0, &self.solid.bgs[vs][ts_idx], &[]);
-            pass.set_pipeline(&self.solid.apply_drag);
-            pass.dispatch_workgroups(wg_vel_faces, wg_vel_faces, 1);
-        }
-
-        // 4. Optional vorticity confinement force + boundaries + divergence
-        {
-            let vs = self.vel_swap_index();
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("pre-project-pass"),
-                timestamp_writes: ts_w(5),
-            });
-            pass.set_bind_group(0, &self.pipelines.project_bgs[vs], &[]);
-            if vorticity_eps > 0.0 {
-                pass.set_pipeline(&self.pipelines.compute_vorticity);
-                pass.dispatch_workgroups(wg_vel, wg_vel, 1);
-                pass.set_pipeline(&self.pipelines.apply_vorticity_faces);
-                pass.dispatch_workgroups(wg_vel_faces, wg_vel_faces, 1);
-            }
-            pass.set_pipeline(&self.pipelines.enforce_boundaries);
-            pass.dispatch_workgroups(wg_vel_faces, wg_vel_faces, 1);
-            pass.set_pipeline(&self.pipelines.compute_divergence);
-            pass.dispatch_workgroups(wg_vel, wg_vel, 1);
-        }
-
-        // 5. Pressure solve (Multigrid V-cycles or Red-Black SOR, warm-started)
-        {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("pressure-solve-pass"),
-                timestamp_writes: ts_w(6),
-            });
-            match self.pressure_solver {
-                PressureSolverKind::Multigrid => {
-                    self.multigrid.encode_solve(&mut pass);
-                }
-                PressureSolverKind::Rbgs => {
-                    let (p0, p1) = if self.rbgs_flip {
-                        (&self.pipelines.rbgs_black, &self.pipelines.rbgs_red)
-                    } else {
-                        (&self.pipelines.rbgs_red, &self.pipelines.rbgs_black)
-                    };
-                    self.rbgs_flip = !self.rbgs_flip;
-                    pass.set_bind_group(0, &self.pipelines.rbgs_bg, &[]);
-                    for _ in 0..self.rbgs_iters {
-                        pass.set_pipeline(p0);
-                        pass.dispatch_workgroups(wg_vel, wg_vel, 1);
-                        pass.set_pipeline(p1);
-                        pass.dispatch_workgroups(wg_vel, wg_vel, 1);
-                    }
-                }
+            SolverMode::Compressible => {
+                self.compressible.encode_flow_step(
+                    encoder,
+                    &self.buffers,
+                    &self.pipelines,
+                    &self.emitters,
+                    has_source,
+                    self.emitter_count > 0,
+                    ts,
+                );
             }
         }
 
-        // 6. Subtract pressure gradient + post-projection vorticity
-        {
-            let vs = self.vel_swap_index();
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("post-project-pass"),
-                timestamp_writes: ts_w(7),
-            });
-            pass.set_bind_group(0, &self.pipelines.project_bgs[vs], &[]);
-            pass.set_pipeline(&self.pipelines.subtract_gradient);
-            pass.dispatch_workgroups(wg_vel_faces, wg_vel_faces, 1);
-            pass.set_pipeline(&self.pipelines.compute_vorticity);
-            pass.dispatch_workgroups(wg_vel, wg_vel, 1);
-        }
-
-        // 7. Temperature MacCormack advection + environmental relaxation -> swap temperature
-        {
-            let vs = self.vel_swap_index();
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("advect-temp-pass"),
-                timestamp_writes: ts_w(8),
-            });
-            pass.set_bind_group(0, &self.thermal.bgs[vs], &[]);
-            pass.set_pipeline(&self.thermal.temp_forward);
-            pass.dispatch_workgroups(wg_vel, wg_vel, 1);
-            pass.set_pipeline(&self.thermal.temp_backward);
-            pass.dispatch_workgroups(wg_vel, wg_vel, 1);
-            pass.set_pipeline(&self.thermal.temp_combine);
-            pass.dispatch_workgroups(wg_vel, wg_vel, 1);
-        }
-        self.buffers.temperature.swap();
-
-        // 8. Tracer MacCormack / BFECC advection -> swap tracer
+        // 2. Shared post-step: 1024^2 OKLab tracer advection -> swap tracer
         {
             let vs = self.vel_swap_index();
             let ts_idx = self.tracer_swap_index();
@@ -421,7 +338,7 @@ impl GpuFluid {
         }
         self.buffers.tracer.swap();
 
-        // 9. Clean residual fields inside full solids (s >= 0.98)
+        // 3. Shared post-step: clean residual fields inside full solids (s >= 0.98)
         {
             let vs = self.vel_swap_index();
             let ts_idx = self.tracer_swap_index();
@@ -436,17 +353,11 @@ impl GpuFluid {
             pass.dispatch_workgroups(wg_tracer, wg_tracer, 1);
         }
 
-        // 10. GPU parallel reduction -> SimStats + subtract mean pressure
+        // 4. Shared post-step: GPU parallel reduction -> SimStats (+ incompressible zero-mean p)
         self.encode_reduce_with_ts(encoder, ts_w(11));
-        {
-            let vs = self.vel_swap_index();
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("subtract-mean-p-pass"),
-                timestamp_writes: ts_w(12),
-            });
-            pass.set_bind_group(0, &self.pipelines.project_bgs[vs], &[]);
-            pass.set_pipeline(&self.pipelines.subtract_mean_p);
-            pass.dispatch_workgroups(wg_vel, wg_vel, 1);
+        if self.solver_mode == SolverMode::Incompressible {
+            self.incompressible
+                .encode_subtract_mean_p(encoder, &self.buffers, &self.pipelines, ts);
         }
 
         debug_assert_eq!(

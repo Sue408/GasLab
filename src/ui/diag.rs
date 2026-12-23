@@ -1,4 +1,4 @@
-use crate::config::{ViewKind, ViewLayoutState};
+use crate::config::{SolverMode, ViewKind, ViewLayoutState};
 use crate::fluid::fields::SimStats;
 use crate::layout::WorkspaceLayout;
 use crate::ui::{UiAction, theme};
@@ -7,13 +7,17 @@ use egui::{
     pos2,
 };
 
-fn format_metric(view: ViewKind, stats: SimStats) -> (&'static str, String) {
-    match view {
-        ViewKind::Tracer => ("smoke", format!("{:.2}", stats.max_smoke)),
-        ViewKind::Velocity => ("max", format!("{:.2} u/s", stats.max_speed)),
-        ViewKind::Pressure => ("Δp", format!("{:.3}", stats.max_pressure)),
-        ViewKind::Vorticity => ("peak", format!("{:.1} ω", stats.max_vort)),
-        ViewKind::Temperature => (
+fn format_metric(view: ViewKind, mode: SolverMode, stats: SimStats) -> (&'static str, String) {
+    match (mode, view) {
+        (SolverMode::Compressible, ViewKind::Velocity) => {
+            ("max", format!("{:.2} c₀", stats.max_speed))
+        }
+        (SolverMode::Compressible, ViewKind::Vorticity) => ("ω", format!("{:.1}", stats.max_vort)),
+        (_, ViewKind::Tracer) => ("smoke", format!("{:.2}", stats.max_smoke)),
+        (_, ViewKind::Velocity) => ("max", format!("{:.2} u/s", stats.max_speed)),
+        (_, ViewKind::Pressure) => ("Δp", format!("{:.3}", stats.max_pressure)),
+        (_, ViewKind::Vorticity) => ("peak", format!("{:.1} ω", stats.max_vort)),
+        (_, ViewKind::Temperature) => (
             "range",
             format!("{:+.1} … {:+.1}", stats.min_temp, stats.max_temp),
         ),
@@ -24,6 +28,7 @@ pub fn draw_diag_rail(
     ctx: &Context,
     layout: &WorkspaceLayout,
     views: &ViewLayoutState,
+    solver_mode: SolverMode,
     stats: SimStats,
     actions: &mut Vec<UiAction>,
 ) {
@@ -150,7 +155,7 @@ pub fn draw_diag_rail(
                 painter.text(
                     pos2(card_rect.min.x + 10.0, card_rect.min.y + 9.0),
                     Align2::LEFT_TOP,
-                    view.card_name(),
+                    view.card_name_for(solver_mode),
                     FontId::proportional(11.0),
                     theme::TEXT,
                 );
@@ -162,7 +167,7 @@ pub fn draw_diag_rail(
                     theme::MUTED,
                 );
 
-                let (metric_k, metric_v) = format_metric(view, stats);
+                let (metric_k, metric_v) = format_metric(view, solver_mode, stats);
                 painter.text(
                     pos2(card_rect.min.x + 10.0, card_rect.max.y - 8.0),
                     Align2::LEFT_BOTTOM,

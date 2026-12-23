@@ -248,9 +248,14 @@ impl PanelRenderer {
             boundary_uniform_buf,
         );
 
+        let display_src = format!(
+            "{}\n{}",
+            crate::fluid::solid::SOLID_SDF_WGSL,
+            include_str!("shaders/display.wgsl")
+        );
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("display-shader"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/display.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(display_src.into()),
         });
 
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {

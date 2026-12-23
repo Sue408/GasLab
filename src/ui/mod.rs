@@ -8,7 +8,7 @@ pub mod theme;
 mod tune;
 mod widgets;
 
-use crate::config::{SimConfig, ViewLayoutState};
+use crate::config::{SimConfig, SolverMode, ViewLayoutState};
 use crate::fluid::emitter::EmitterGpu;
 use crate::fluid::fields::SimStats;
 use crate::layout::WorkspaceLayout;
@@ -74,9 +74,9 @@ pub fn build_ui(
     );
     draw_topbar(ctx, layout, sim, presets_open, fps, &mut actions);
     draw_tool_rail(ctx, layout, tool.active, &mut actions);
-    draw_viewport_hud(ctx, layout, views, &mut actions);
+    draw_viewport_hud(ctx, layout, views, sim.solver_mode, &mut actions);
     panels::draw_context_card(ctx, layout, tool, scene, &mut actions);
-    diag::draw_diag_rail(ctx, layout, views, stats, &mut actions);
+    diag::draw_diag_rail(ctx, layout, views, sim.solver_mode, stats, &mut actions);
 
     if tune_open {
         tune::draw_tune_drawer(ctx, layout, sim, &mut actions);
@@ -95,7 +95,7 @@ pub fn build_ui(
 fn draw_topbar(
     ctx: &Context,
     layout: &WorkspaceLayout,
-    sim: &SimConfig,
+    sim: &mut SimConfig,
     presets_open: bool,
     fps: f32,
     actions: &mut Vec<UiAction>,
@@ -212,6 +212,44 @@ fn draw_topbar(
                             .min_size(vec2(72.0, 32.0));
                             if ui.add(pause_btn).clicked() {
                                 actions.push(UiAction::TogglePause);
+                            }
+
+                            let is_comp = sim.solver_mode == SolverMode::Compressible;
+                            let mode_lbl = if is_comp { "Supersonic" } else { "Incomp" };
+                            let mode_col = if is_comp {
+                                Color32::from_rgb(246, 189, 79)
+                            } else {
+                                theme::TEXT
+                            };
+                            let mode_btn =
+                                Button::new(RichText::new(mode_lbl).size(11.0).color(mode_col))
+                                    .fill(if is_comp {
+                                        Color32::from_rgba_unmultiplied_const(246, 189, 79, 26)
+                                    } else {
+                                        theme::BG_BUTTON
+                                    })
+                                    .stroke(Stroke::new(
+                                        1.0,
+                                        if is_comp {
+                                            Color32::from_rgba_unmultiplied_const(246, 189, 79, 130)
+                                        } else {
+                                            theme::LINE
+                                        },
+                                    ))
+                                    .corner_radius(CornerRadius::same(10))
+                                    .min_size(vec2(82.0, 32.0));
+                            if ui
+                                .add(mode_btn)
+                                .on_hover_text(
+                                    "Switch solver: Incompressible (MAC) <-> Supersonic (Euler)",
+                                )
+                                .clicked()
+                            {
+                                sim.solver_mode = if is_comp {
+                                    SolverMode::Incompressible
+                                } else {
+                                    SolverMode::Compressible
+                                };
                             }
 
                             if !layout.compact_topbar {
@@ -385,6 +423,7 @@ fn draw_viewport_hud(
     ctx: &Context,
     layout: &WorkspaceLayout,
     views: &ViewLayoutState,
+    solver_mode: SolverMode,
     actions: &mut Vec<UiAction>,
 ) {
     let sim_rect = layout.sim_viewport.to_egui();
@@ -404,7 +443,7 @@ fn draw_viewport_hud(
                         ui.painter()
                             .circle_filled(dot_r.center(), 3.0, theme::ACCENT);
                         ui.label(
-                            RichText::new(views.main.badge_label())
+                            RichText::new(views.main.badge_label_for(solver_mode))
                                 .monospace()
                                 .size(10.5)
                                 .color(theme::TEXT),

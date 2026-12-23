@@ -1,4 +1,4 @@
-use crate::config::{PressureSolverKind, SimConfig, ToneMapKind};
+use crate::config::{PressureSolverKind, SimConfig, SolverMode, ToneMapKind};
 use crate::layout::WorkspaceLayout;
 use crate::ui::widgets::{
     icon_button, label_row, section_title, seg_btn, segmented_pair, segmented_triple, slider_row,
@@ -110,6 +110,15 @@ pub fn draw_tune_drawer(
 
                         ui.add_space(10.0);
                         section_title(ui, "SOLVER");
+                        label_row(ui, "Physics engine", sim.solver_mode.label());
+                        segmented_pair(
+                            ui,
+                            ("Incompressible", SolverMode::Incompressible),
+                            ("Supersonic", SolverMode::Compressible),
+                            &mut sim.solver_mode,
+                        );
+
+                        ui.add_space(4.0);
                         label_row(
                             ui,
                             "Velocity grid",
@@ -125,14 +134,16 @@ pub fn draw_tune_drawer(
                         );
                         segmented_triple(ui, &[512, 1024, 2048], &mut sim.tracer_grid);
 
-                        ui.add_space(4.0);
-                        label_row(ui, "Pressure solve", sim.pressure_solver.label());
-                        segmented_pair(
-                            ui,
-                            ("RBGS", PressureSolverKind::Rbgs),
-                            ("MG", PressureSolverKind::Multigrid),
-                            &mut sim.pressure_solver,
-                        );
+                        if sim.solver_mode == SolverMode::Incompressible {
+                            ui.add_space(4.0);
+                            label_row(ui, "Pressure solve", sim.pressure_solver.label());
+                            segmented_pair(
+                                ui,
+                                ("RBGS", PressureSolverKind::Rbgs),
+                                ("MG", PressureSolverKind::Multigrid),
+                                &mut sim.pressure_solver,
+                            );
+                        }
 
                         ui.add_space(10.0);
                         section_title(ui, "APPEARANCE");
