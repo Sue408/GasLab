@@ -79,6 +79,8 @@ pub struct BloomPipeline {
     _dummy_tex: wgpu::Texture,
     dummy_display_bg: wgpu::BindGroup,
     targets: Option<BloomTargets>,
+    pending_size: Option<(u32, u32)>,
+    cap_warned: bool,
 }
 
 impl BloomPipeline {
@@ -150,6 +152,16 @@ impl BloomPipeline {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
 
@@ -213,6 +225,10 @@ impl BloomPipeline {
                     binding: 1,
                     resource: wgpu::BindingResource::Sampler(&sampler),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&dummy_view),
+                },
             ],
         });
 
@@ -226,18 +242,38 @@ impl BloomPipeline {
             _dummy_tex: dummy_tex,
             dummy_display_bg,
             targets: None,
+            pending_size: None,
+            cap_warned: false,
         }
     }
 
     pub fn ensure_targets(&mut self, device: &wgpu::Device, width: u32, height: u32) {
-        let w = width.clamp(32, 2048);
-        let h = height.clamp(32, 2048);
-        if let Some(t) = &self.targets
-            && t.width == w
-            && t.height == h
-        {
-            return;
+        let requested_w = width.max(32);
+        let requested_h = height.max(32);
+        let clamped = requested_w > 2048 || requested_h > 2048;
+        if clamped && !self.cap_warned {
+            println!(
+                "[GasLab] HDR/Bloom target capped at 2048x2048 (requested {}x{})",
+                requested_w, requested_h
+            );
+            self.cap_warned = true;
+        } else if !clamped {
+            self.cap_warned = false;
         }
+        let w = requested_w.min(2048);
+        let h = requested_h.min(2048);
+        if let Some(t) = &self.targets {
+            if t.width == w && t.height == h {
+                self.pending_size = None;
+                return;
+            }
+            // Debounce drag-resize: rebuild only after the new size persists for a frame.
+            if self.pending_size != Some((w, h)) {
+                self.pending_size = Some((w, h));
+                return;
+            }
+        }
+        self.pending_size = None;
 
         let (hdr_tex, hdr_view) = create_hdr_tex(device, "tracer-hdr-tex", w, h);
         let mut mip_texs = Vec::with_capacity(BLOOM_MIPS);
@@ -341,6 +377,10 @@ impl BloomPipeline {
                     binding: 1,
                     resource: wgpu::BindingResource::Sampler(&self.sampler),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&hdr_view),
+                },
             ],
         });
 
@@ -357,6 +397,10 @@ impl BloomPipeline {
             up_bgs,
             display_bg,
         });
+    }
+
+    pub fn target_size(&self) -> Option<(u32, u32)> {
+        self.targets.as_ref().map(|t| (t.width, t.height))
     }
 
     pub fn hdr_target(&self) -> Option<(&wgpu::TextureView, u32, u32)> {

@@ -204,11 +204,9 @@ impl FluidPipelines {
                 uniform_entry(6),
             ],
         );
-        let advect_mod = make_wgsl(
-            device,
-            "advect-vel-shader",
-            include_str!("shaders/advect_velocity.wgsl"),
-        );
+        let advect_src =
+            crate::fluid::with_sym_sample(include_str!("shaders/advect_velocity.wgsl"));
+        let advect_mod = make_wgsl(device, "advect-vel-shader", &advect_src);
         let advect_pl = make_pl(device, "advect-vel-pl", &[Some(&advect_bgl)]);
         let advect_u = make_compute(device, "advect-u", &advect_pl, &advect_mod, "advect_u");
         let advect_v = make_compute(device, "advect-v", &advect_pl, &advect_mod, "advect_v");
@@ -365,7 +363,8 @@ impl FluidPipelines {
                 storage_entry(9, true),
             ],
         );
-        let dye_mod = make_wgsl(device, "dye-shader", include_str!("shaders/dye_bfecc.wgsl"));
+        let dye_src = crate::fluid::with_sym_sample(include_str!("shaders/dye_bfecc.wgsl"));
+        let dye_mod = make_wgsl(device, "dye-shader", &dye_src);
         let dye_pl = make_pl(device, "dye-pl", &[Some(&dye_bgl)]);
         let dye_forward = make_compute(device, "dye-fwd", &dye_pl, &dye_mod, "advect_forward");
         let dye_backward = make_compute(device, "dye-bwd", &dye_pl, &dye_mod, "advect_backward");

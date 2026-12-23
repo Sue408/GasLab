@@ -14,6 +14,7 @@ pub struct Renderer {
     bloom: BloomPipeline,
     panels: PanelRenderer,
     egui: EguiRenderer,
+    pending_free: Vec<egui::TextureId>,
 }
 
 impl Renderer {
@@ -38,6 +39,29 @@ impl Renderer {
             bloom,
             panels,
             egui,
+            pending_free: Vec::new(),
+        }
+    }
+
+    /// Applies egui texture uploads immediately so they survive a failed surface acquisition.
+    pub fn apply_textures(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        delta: &mut egui::TexturesDelta,
+    ) {
+        for (id, deltas) in &delta.set {
+            for d in deltas {
+                self.egui.update_texture(device, queue, *id, d);
+            }
+        }
+        delta.set.clear();
+        self.pending_free.extend(delta.free.drain());
+    }
+
+    pub fn free_pending_textures(&mut self) {
+        for id in self.pending_free.drain(..) {
+            self.egui.free_texture(&id);
         }
     }
 
@@ -174,13 +198,11 @@ impl Renderer {
                     occlusion_query_set: None,
                     multiview_mask: None,
                 });
-                let main_end = usize::from(!panel_uniforms.is_empty());
-                self.panels.render_range(
+                self.panels.render_main(
                     &mut pass,
                     panel_uniforms,
-                    0,
-                    main_end,
                     bloom_bg,
+                    bloom_active,
                     vel_swap,
                     tracer_swap,
                     surface_w,
@@ -237,6 +259,7 @@ impl Renderer {
                 &mut pass,
                 panel_uniforms,
                 bloom_bg,
+                bloom_active,
                 vel_swap,
                 tracer_swap,
                 surface_w,

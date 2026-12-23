@@ -1,79 +1,12 @@
-use bytemuck::{Pod, Zeroable};
-
-use crate::config::ViewLayoutState;
 use crate::fluid::fields::FluidBuffers;
-use crate::layout::WorkspaceLayout;
 use crate::render::bloom::HDR_FORMAT;
 
-pub const MAX_PANELS: usize = 5;
-
-#[repr(C)]
-#[derive(Debug, Clone, Copy, Pod, Zeroable)]
-pub struct PanelUniform {
-    pub rect_px: [f32; 4],
-    pub grid_dims: [u32; 2],
-    pub corner_radius_px: f32,
-    pub view_mode: u32,
-    pub pointer_uv: [f32; 2],
-    pub brush_radius_uv: f32,
-    pub refraction: f32,
-    pub accent_rgb: [f32; 3],
-    pub flags: u32,
-    pub bloom: f32,
-    pub _pad: [u32; 3],
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn build_panel_uniforms(
-    layout: &WorkspaceLayout,
-    views: &ViewLayoutState,
-    grid_dims: [u32; 2],
-    ppp: f32,
-    pointer_uv: [f32; 2],
-    brush_radius_uv: f32,
-    refraction: f32,
-    bloom: f32,
-    accent_rgb: [f32; 3],
-    base_flags: u32,
-) -> Vec<PanelUniform> {
-    let mut out = Vec::with_capacity(MAX_PANELS);
-    let main_px = layout.sim_viewport.scale(ppp);
-    out.push(PanelUniform {
-        rect_px: [main_px.x, main_px.y, main_px.w, main_px.h],
-        grid_dims,
-        corner_radius_px: 4.0 * ppp,
-        view_mode: views.main as u32,
-        pointer_uv,
-        brush_radius_uv,
-        refraction,
-        accent_rgb,
-        flags: base_flags | 4,
-        bloom,
-        _pad: [0; 3],
-    });
-
-    for (i, card_opt) in layout.diag_cards.iter().enumerate() {
-        let Some(card) = card_opt else { continue };
-        let px = card.scale(ppp);
-        out.push(PanelUniform {
-            rect_px: [px.x, px.y, px.w, px.h],
-            grid_dims,
-            corner_radius_px: 0.0,
-            view_mode: views.diag_slots[i] as u32,
-            pointer_uv,
-            brush_radius_uv,
-            refraction,
-            accent_rgb,
-            flags: base_flags,
-            bloom: 0.0,
-            _pad: [0; 3],
-        });
-    }
-    out
-}
+pub use uniform::{MAX_PANELS, PanelUniform, build_panel_uniforms};
+mod uniform;
 
 pub struct PanelRenderer {
     pipeline: wgpu::RenderPipeline,
+    composite_pipeline: wgpu::RenderPipeline,
     hdr_pipeline: wgpu::RenderPipeline,
     uniform_buffer: wgpu::Buffer,
     panel_bind_group: wgpu::BindGroup,
@@ -297,6 +230,32 @@ impl PanelRenderer {
             cache: None,
         });
 
+        let composite_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("panel-composite-pipeline"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_main"),
+                buffers: &[],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_tracer_composite"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: target_format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
         let hdr_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("panel-hdr-pipeline"),
             layout: Some(&hdr_pipeline_layout),
@@ -325,6 +284,7 @@ impl PanelRenderer {
 
         Self {
             pipeline,
+            composite_pipeline,
             hdr_pipeline,
             uniform_buffer,
             panel_bind_group,
@@ -376,20 +336,57 @@ impl PanelRenderer {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn render<'a>(
+    pub fn render_main<'a>(
         &'a self,
         pass: &mut wgpu::RenderPass<'a>,
         panels: &[PanelUniform],
         bloom_bg: &'a wgpu::BindGroup,
+        composite: bool,
         vel_swap: usize,
         tracer_swap: usize,
         surface_w: u32,
         surface_h: u32,
     ) {
+        let Some(panel) = panels.first() else {
+            return;
+        };
+        pass.set_pipeline(if composite {
+            &self.composite_pipeline
+        } else {
+            &self.pipeline
+        });
+        pass.set_bind_group(1, &self.field_bgs[vel_swap][tracer_swap], &[]);
+        pass.set_bind_group(2, bloom_bg, &[]);
+        self.draw_panel(pass, 0, panel, surface_w, surface_h);
+        pass.set_scissor_rect(0, 0, surface_w, surface_h);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn render<'a>(
+        &'a self,
+        pass: &mut wgpu::RenderPass<'a>,
+        panels: &[PanelUniform],
+        bloom_bg: &'a wgpu::BindGroup,
+        composite_main: bool,
+        vel_swap: usize,
+        tracer_swap: usize,
+        surface_w: u32,
+        surface_h: u32,
+    ) {
+        self.render_main(
+            pass,
+            panels,
+            bloom_bg,
+            composite_main,
+            vel_swap,
+            tracer_swap,
+            surface_w,
+            surface_h,
+        );
         self.render_range(
             pass,
             panels,
-            0,
+            1,
             panels.len(),
             bloom_bg,
             vel_swap,
@@ -417,75 +414,34 @@ impl PanelRenderer {
         pass.set_bind_group(2, bloom_bg, &[]);
         let end = end.min(panels.len());
         for (i, panel) in panels.iter().enumerate().take(end).skip(start) {
-            let x = (panel.rect_px[0].floor().max(0.0) as u32).min(surface_w);
-            let y = (panel.rect_px[1].floor().max(0.0) as u32).min(surface_h);
-            let max_w = surface_w.saturating_sub(x);
-            let max_h = surface_h.saturating_sub(y);
-            let w = (panel.rect_px[2].ceil().max(0.0) as u32).min(max_w);
-            let h = (panel.rect_px[3].ceil().max(0.0) as u32).min(max_h);
-            if w == 0 || h == 0 {
-                continue;
-            }
-            let dynamic_offset = self.slot_stride * i as u32;
-            pass.set_scissor_rect(x, y, w, h);
-            pass.set_bind_group(0, &self.panel_bind_group, &[dynamic_offset]);
-            pass.draw(0..3, 0..1);
+            self.draw_panel(pass, i, panel, surface_w, surface_h);
         }
         pass.set_scissor_rect(0, 0, surface_w, surface_h);
+    }
+
+    fn draw_panel<'a>(
+        &'a self,
+        pass: &mut wgpu::RenderPass<'a>,
+        index: usize,
+        panel: &PanelUniform,
+        surface_w: u32,
+        surface_h: u32,
+    ) {
+        let x = (panel.rect_px[0].floor().max(0.0) as u32).min(surface_w);
+        let y = (panel.rect_px[1].floor().max(0.0) as u32).min(surface_h);
+        let max_w = surface_w.saturating_sub(x);
+        let max_h = surface_h.saturating_sub(y);
+        let w = (panel.rect_px[2].ceil().max(0.0) as u32).min(max_w);
+        let h = (panel.rect_px[3].ceil().max(0.0) as u32).min(max_h);
+        if w == 0 || h == 0 {
+            return;
+        }
+        let dynamic_offset = self.slot_stride * index as u32;
+        pass.set_scissor_rect(x, y, w, h);
+        pass.set_bind_group(0, &self.panel_bind_group, &[dynamic_offset]);
+        pass.draw(0..3, 0..1);
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::fluid::fields::GridDims;
-    use crate::test_support::create_headless_device;
-
-    #[test]
-    fn panel_uniform_matches_wgsl_layout() {
-        assert_eq!(std::mem::size_of::<PanelUniform>(), 80);
-        assert_eq!(std::mem::align_of::<PanelUniform>(), 4);
-    }
-
-    #[test]
-    fn headless_panel_pipeline_builds_on_gpu() {
-        let (device, queue) = create_headless_device();
-
-        let buffers = FluidBuffers::new(&device, GridDims::new(64, 64));
-        let solid_buf = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("test-solid-uniform"),
-            size: std::mem::size_of::<crate::fluid::solid::SolidUniform>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let bc_buf = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("test-bc-uniform"),
-            size: std::mem::size_of::<crate::fluid::boundary::BoundaryUniform>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let bloom = crate::render::bloom::BloomPipeline::new(&device);
-        let renderer = PanelRenderer::new(
-            &device,
-            wgpu::TextureFormat::Bgra8Unorm,
-            &bloom.display_bgl,
-            &buffers,
-            &solid_buf,
-            &bc_buf,
-        );
-        let sample = PanelUniform {
-            rect_px: [0.0, 0.0, 256.0, 256.0],
-            grid_dims: [64, 64],
-            corner_radius_px: 12.0,
-            view_mode: 0,
-            pointer_uv: [0.5, 0.5],
-            brush_radius_uv: 0.05,
-            refraction: 0.45,
-            accent_rgb: [0.38, 0.92, 0.83],
-            flags: 4,
-            bloom: 0.25,
-            _pad: [0; 3],
-        };
-        renderer.write_panels(&queue, &[sample]);
-    }
-}
+mod tests;

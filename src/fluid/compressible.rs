@@ -330,6 +330,7 @@ impl CompressibleSolver {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)]
     pub fn encode_flow_step(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
@@ -337,7 +338,10 @@ impl CompressibleSolver {
         pipelines: &FluidPipelines,
         emitters: &EmitterPipelines,
         has_source: bool,
+        source_mode: u32,
         has_emitters: bool,
+        emitter_euler: bool,
+        emitter_tracer: bool,
         ts: Option<StepTsWriter<'_>>,
     ) {
         if !self.initialized {
@@ -356,20 +360,22 @@ impl CompressibleSolver {
                 label: Some("euler-sources-pass"),
                 timestamp_writes: ts_w(1),
             });
-            if has_source {
+            if has_source && (3..=6).contains(&source_mode) {
                 pass.set_pipeline(&self.sources_pipe);
                 pass.set_bind_group(0, &self.sources_bgs[es], &[]);
                 pass.dispatch_workgroups(wg_vel, wg_vel, 1);
-
+            }
+            if has_source && matches!(source_mode, 1 | 2) {
                 pass.set_bind_group(0, &pipelines.sources_bgs[vs][ts_idx], &[]);
                 pass.set_pipeline(&pipelines.apply_tracer_sources);
                 pass.dispatch_workgroups(wg_tracer, wg_tracer, 1);
             }
-            if has_emitters {
+            if has_emitters && emitter_euler {
                 pass.set_pipeline(&self.emitters_pipe);
                 pass.set_bind_group(0, &self.emitters_bgs[es], &[]);
                 pass.dispatch_workgroups(wg_vel, wg_vel, 1);
-
+            }
+            if has_emitters && emitter_tracer {
                 pass.set_bind_group(0, &emitters.bgs[vs][ts_idx], &[]);
                 pass.set_pipeline(&emitters.apply_tracer);
                 pass.dispatch_workgroups(wg_tracer, wg_tracer, 1);

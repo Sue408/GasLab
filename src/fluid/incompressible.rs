@@ -21,6 +21,11 @@ pub struct IncompressibleStepArgs {
     pub viscosity: f32,
     pub has_source: bool,
     pub has_emitters: bool,
+    pub has_solids: bool,
+    pub source_mode: u32,
+    pub emitter_vel: bool,
+    pub emitter_tracer: bool,
+    pub emitter_temp: bool,
     pub diff_substeps: u32,
 }
 
@@ -164,22 +169,40 @@ impl IncompressibleSolver {
                 timestamp_writes: ts_w(1),
             });
             if args.has_source {
-                pass.set_bind_group(0, &pipelines.sources_bgs[vs][ts_idx], &[]);
-                pass.set_pipeline(&pipelines.apply_vel_sources);
-                pass.dispatch_workgroups(wg_vel_faces, wg_vel_faces, 1);
-                pass.set_pipeline(&pipelines.apply_tracer_sources);
-                pass.dispatch_workgroups(wg_tracer, wg_tracer, 1);
-                pass.set_pipeline(&pipelines.apply_temp_sources);
-                pass.dispatch_workgroups(wg_vel, wg_vel, 1);
+                let sm = args.source_mode;
+                let vel = matches!(sm, 1 | 3 | 6 | 7);
+                let tracer = matches!(sm, 1 | 2);
+                let temp = matches!(sm, 4 | 5 | 7 | 8);
+                if vel || tracer || temp {
+                    pass.set_bind_group(0, &pipelines.sources_bgs[vs][ts_idx], &[]);
+                }
+                if vel {
+                    pass.set_pipeline(&pipelines.apply_vel_sources);
+                    pass.dispatch_workgroups(wg_vel_faces, wg_vel_faces, 1);
+                }
+                if tracer {
+                    pass.set_pipeline(&pipelines.apply_tracer_sources);
+                    pass.dispatch_workgroups(wg_tracer, wg_tracer, 1);
+                }
+                if temp {
+                    pass.set_pipeline(&pipelines.apply_temp_sources);
+                    pass.dispatch_workgroups(wg_vel, wg_vel, 1);
+                }
             }
             if args.has_emitters {
                 pass.set_bind_group(0, &emitters.bgs[vs][ts_idx], &[]);
-                pass.set_pipeline(&emitters.apply_vel);
-                pass.dispatch_workgroups(wg_vel_faces, wg_vel_faces, 1);
-                pass.set_pipeline(&emitters.apply_tracer);
-                pass.dispatch_workgroups(wg_tracer, wg_tracer, 1);
-                pass.set_pipeline(&emitters.apply_temp);
-                pass.dispatch_workgroups(wg_vel, wg_vel, 1);
+                if args.emitter_vel {
+                    pass.set_pipeline(&emitters.apply_vel);
+                    pass.dispatch_workgroups(wg_vel_faces, wg_vel_faces, 1);
+                }
+                if args.emitter_tracer {
+                    pass.set_pipeline(&emitters.apply_tracer);
+                    pass.dispatch_workgroups(wg_tracer, wg_tracer, 1);
+                }
+                if args.emitter_temp {
+                    pass.set_pipeline(&emitters.apply_temp);
+                    pass.dispatch_workgroups(wg_vel, wg_vel, 1);
+                }
             }
         }
 
@@ -249,7 +272,7 @@ impl IncompressibleSolver {
             pass.set_pipeline(&self.thermal.apply_buoyancy);
             pass.dispatch_workgroups(wg_vel, wg_vel_faces, 1);
         }
-        {
+        if args.has_solids {
             let vs = usize::from(buffers.u.is_swapped());
             let ts_idx = usize::from(buffers.tracer.is_swapped());
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -259,6 +282,11 @@ impl IncompressibleSolver {
             pass.set_bind_group(0, &solid.bgs[vs][ts_idx], &[]);
             pass.set_pipeline(&solid.apply_drag);
             pass.dispatch_workgroups(wg_vel_faces, wg_vel_faces, 1);
+        } else if let Some(ts) = ts {
+            let _pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("skipped-pass"),
+                timestamp_writes: Some(ts.compute_writes(4)),
+            });
         }
 
         // 4. Optional vorticity confinement force + boundaries + divergence

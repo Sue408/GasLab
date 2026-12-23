@@ -111,6 +111,7 @@ fn headless_hdr_bloom_pipeline_executes_cleanly_on_gpu() {
             &mut pass,
             &[u],
             bloom.display_bind_group(true),
+            true,
             fluid.vel_swap_index(),
             fluid.tracer_swap_index(),
             128,
@@ -156,6 +157,7 @@ fn headless_hdr_bloom_pipeline_executes_cleanly_on_gpu() {
             &mut pass,
             &light_panels,
             bloom.display_bind_group(false),
+            false,
             fluid.vel_swap_index(),
             fluid.tracer_swap_index(),
             128,
@@ -167,4 +169,23 @@ fn headless_hdr_bloom_pipeline_executes_cleanly_on_gpu() {
         submission_index: None,
         timeout: None,
     });
+}
+
+#[test]
+fn bloom_targets_debounce_resize_and_clamp_explicitly() {
+    let (device, _queue) = create_headless_device();
+    let mut bloom = BloomPipeline::new(&device);
+    bloom.ensure_targets(&device, 320, 240);
+    assert_eq!(bloom.target_size(), Some((320, 240)));
+
+    // First request at a new size is held; a second identical request commits it.
+    bloom.ensure_targets(&device, 400, 300);
+    assert_eq!(bloom.target_size(), Some((320, 240)));
+    bloom.ensure_targets(&device, 400, 300);
+    assert_eq!(bloom.target_size(), Some((400, 300)));
+
+    // Oversized targets clamp to 2048 and require the debounce frame as well.
+    bloom.ensure_targets(&device, 3000, 1200);
+    bloom.ensure_targets(&device, 3000, 1200);
+    assert_eq!(bloom.target_size(), Some((2048, 1200)));
 }

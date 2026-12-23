@@ -61,14 +61,14 @@
 - **后果**：按钮/提示仍写 “Clear temperature (H)”，实际行为是全流场重置，语义危险。
 - **修复方向**：Supersonic 下改名并提示为全场重置，或基于温度相关通道实现局部清除；当前至少必须让 UI 行为和文案一致。
 
-### [ ] BUG-06 光标离开窗口或失焦时鼠标状态卡死
+### [x] BUG-06 光标离开窗口或失焦时鼠标状态卡死
 
 - **位置**：`src/app.rs:425-429`（`CursorLeft`）；`src/app.rs:402-487`（未处理 `Focused(false)`）
 - **现象**：`CursorLeft` 只清 `pointer_pt/pointer_uv/prev_sim_uv`，不清 `lmb_down`、`rmb_down`、`lmb_just_pressed`、`drag`。
 - **后果**：画布按下后拖出窗口并在窗口外松手，回到画布后仍处于按下状态，会持续喷烟 / 继续拖拽 / 继续绘制边界；Alt+Tab 失焦同理。
 - **修复方向**：在 `CursorLeft` 和 `WindowEvent::Focused(false)` 调用 `canvas_input.cancel_interaction()`、清 `prev_sim_uv` 并结束当前 drag。
 
-### [ ] BUG-07 选中发射器时 Inspector 每帧把半径夹回 8–48 px，覆盖滚轮与预设
+### [~] BUG-07 选中发射器时 Inspector 每帧把半径夹回 8–48 px，覆盖滚轮与预设
 
 - **位置**：`src/ui/inspector.rs:234-236`；`src/input.rs:226-233`；`src/fluid/emitter.rs:314-316`
 - **现象**：滚轮允许把半径调到 `0.008..0.16 UV`，但 Inspector 每帧计算 `r_px = (radius_uv * sim_side).clamp(8.0, 48.0)` 后无条件 `set_radius_uv(r_px / sim_side)`。
@@ -99,14 +99,14 @@
 - **后果**：`config.rs` 的 `MAX_SUBSTEPS` 容量测试不能代表存在 4× 速度能力；UI Demo/设计文档承诺的功能缺失。
 - **修复方向**：确认是否要恢复；若要恢复，在 `SimConfig` 增加单一真源 `speed`，累加 `dt * speed`，顶栏加分段速度控件和 sim Hz，补测试；若确定移除，则同步删除文档/Demo 承诺。
 
-### [ ] BUG-11 表面获取失败早退会丢弃当前帧 UI actions / egui 纹理增量 / 输入边沿
+### [~] BUG-11 表面获取失败早退会丢弃当前帧 UI actions / egui 纹理增量 / 输入边沿
 
 - **位置**：`src/app.rs:178-189, 274-312`；`src/render/mod.rs:145-149`
 - **现象**：`Timeout | Occluded | Outdated | Lost` 早退时，`build_ui` 已生成的 `pending_actions` 未应用，`full_output.textures_delta` 未提交；`build_source_uniform` 在此之前已推进 `prev_sim_uv` / 清 `lmb_just_pressed`。
 - **后果**：丢动作、丢首帧字体/纹理增量、丢一次点击边沿。
 - **修复方向**：surface 获取前先处理纹理 delta 或保留到下一帧重试；UI actions 在早退前应用；输入状态在确认提交帧后再推进。
 
-### [ ] BUG-12 非 Boundary 工具下边界选中态不可见，但 Delete 仍会删它
+### [x] BUG-12 非 Boundary 工具下边界选中态不可见，但 Delete 仍会删它
 
 - **位置**：`src/render/shaders/display.wgsl:475-486`；`src/actions.rs:57-62, 101-104`；`src/input.rs:314-318`
 - **现象**：选中边框/悬停描边只在 `bc_tool` 下绘制；`scene.selection` 是全局单一选择。切到 Tracer 等工具后端口高亮消失，但 `Delete/Backspace` 仍调用 `scene.delete_selected()` 删除不可见端口。
@@ -130,13 +130,13 @@
 - **现象**：宽度 >1050 但高度约 520 时，`card_side` 被高度压到约 78px，温度卡名称/编号和底部 `range −8.0 … +8.0` 文本宽度不足，产生重叠。
 - **修复方向**：按卡片边长隐藏次要文本/缩小字号，或设置最小卡片尺寸并在不足时隐藏诊断栏。
 
-### [ ] BUG-16 Bloom HDR 目标在拖动窗口时每帧重建，且静默封顶 2048
+### [x] BUG-16 Bloom HDR 目标在拖动窗口时每帧重建，且静默封顶 2048
 
 - **位置**：`src/render/mod.rs:107-136`；`src/render/bloom.rs:232-360`
 - **现象**：`ensure_targets` 只要 main viewport 像素尺寸变化就重建 HDR 纹理、5 级 mip、uniform buffer 和全部 bind group；窗口 resize 的每一帧都会创建/丢弃约 10 个纹理与 bind group；物理尺寸 >2048 时静默降低 bloom 分辨率。
 - **修复方向**：resize 稳定后或按档位延迟重建；2048 上限改为显式策略/日志。
 
-### [ ] BUG-17 快速点击/帧边界下的输入细节
+### [~] BUG-17 快速点击/帧边界下的输入细节
 
 - **位置**：`src/input.rs:249, 377-432`；`src/app.rs:116-122, 157-162, 417-423`
 - **现象**：`lmb_just_pressed` 只在 `substeps > 0` 且调用 `build_source_uniform` 时消费，高刷新率下短于一帧的点击可能先松开再进入下一次步进而被丢弃；`pointer_over_ui` 是上一帧结果，从 UI 移回画布并同帧点击可能被旧状态吞掉一次。
@@ -207,7 +207,7 @@
 - **风险**：改一处漏另一处会造成静默不一致；2.6 在投影和稀释两处必须相等。
 - **修复方向**：必须同步的常数进 uniform 或共享 `constants.wgsl`；`FULL_SOLID` 等同样处理。
 
-### [ ] BUG-28 同一组对称采样/边界函数在 3 个 shader 整段复制
+### [x] BUG-28 同一组对称采样/边界函数在 3 个 shader 整段复制
 
 - **位置**：`src/fluid/shaders/advect_velocity.wgsl:35-116`；`dye_bfecc.wgsl:38-115`；`thermal.wgsl:40-132`（约 90 行 ×3）
 - **风险**：改采样约定要同步改 3 处，漏一处破坏镜像对称/bit-exact 断言。

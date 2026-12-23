@@ -60,6 +60,7 @@ struct SimStats {
 
 @group(2) @binding(0) var bloom_tex: texture_2d<f32>;
 @group(2) @binding(1) var bloom_sampler: sampler;
+@group(2) @binding(2) var hdr_tex: texture_2d<f32>;
 
 struct VsOut {
     @builtin(position) pos: vec4<f32>,
@@ -142,36 +143,37 @@ fn sample_density_grad(uv: vec2<f32>) -> vec2<f32> {
 
 fn overlay_solids(base_col: vec3<f32>, uv: vec2<f32>, px_uv: f32, is_main: bool, is_light: bool) -> vec3<f32> {
     var col = base_col;
-    let s_val = clamp(sample_solid(uv), 0.0, 1.0);
-    if s_val > 0.01 {
-        var min_d = 1e6;
-        var sel_d = 1e6;
-        let count = min(solid_cfg.shape_count, 64u);
-        for (var k = 0u; k < count; k += 1u) {
-            let s = solid_cfg.shapes[k];
-            let d = shape_sdf(uv, s);
-            min_d = min(min_d, d);
-            if (s.kind_flags.y & 1u) != 0u {
-                sel_d = min(sel_d, d);
+    let has_shapes = solid_cfg.shape_count > 0u;
+    if has_shapes {
+        let s_val = clamp(sample_solid(uv), 0.0, 1.0);
+        if s_val > 0.01 {
+            var min_d = 1e6;
+            var sel_d = 1e6;
+            let count = min(solid_cfg.shape_count, 64u);
+            for (var k = 0u; k < count; k += 1u) {
+                let s = solid_cfg.shapes[k];
+                let d = shape_sdf(uv, s);
+                min_d = min(min_d, d);
+                if (s.kind_flags.y & 1u) != 0u {
+                    sel_d = min(sel_d, d);
+                }
             }
-        }
-        let bevel = clamp(0.5 + (-uv.x - uv.y + 1.0) * 0.25, 0.35, 0.85);
-        let dark_fill = vec3<f32>(0.10, 0.135, 0.185) * (0.85 + 0.35 * bevel);
-        let light_fill = vec3<f32>(0.155, 0.165, 0.185) * (0.90 + 0.18 * bevel);
-        let fill = select(dark_fill, light_fill, is_light);
-        let fill_alpha = smoothstep(0.02, 0.92, s_val) * select(0.92, 0.96, is_light);
-        col = mix(col, fill, fill_alpha);
+            let bevel = clamp(0.5 + (-uv.x - uv.y + 1.0) * 0.25, 0.35, 0.85);
+            let dark_fill = vec3<f32>(0.10, 0.135, 0.185) * (0.85 + 0.35 * bevel);
+            let light_fill = vec3<f32>(0.155, 0.165, 0.185) * (0.90 + 0.18 * bevel);
+            let fill = select(dark_fill, light_fill, is_light);
+            let fill_alpha = smoothstep(0.02, 0.92, s_val) * select(0.92, 0.96, is_light);
+            col = mix(col, fill, fill_alpha);
 
-        if count > 0u {
             let rim = 1.0 - smoothstep(px_uv * 0.7, px_uv * 2.0, abs(min_d));
             let rim_vis = smoothstep(0.05, 0.65, s_val);
             let rim_col = select(vec3<f32>(0.48, 0.62, 0.74), vec3<f32>(0.04, 0.05, 0.07), is_light);
             col = mix(col, rim_col, rim * rim_vis * select(0.75, 0.88, is_light));
-        }
-        if is_main && sel_d < 1e5 {
-            let sel_rim = 1.0 - smoothstep(px_uv * 0.9, px_uv * 2.6, abs(sel_d));
-            let sel_col = select(vec3<f32>(0.97, 0.98, 1.0), vec3<f32>(0.06, 0.56, 0.52), is_light);
-            col = mix(col, sel_col, sel_rim * 0.95);
+            if is_main && sel_d < 1e5 {
+                let sel_rim = 1.0 - smoothstep(px_uv * 0.9, px_uv * 2.6, abs(sel_d));
+                let sel_col = select(vec3<f32>(0.97, 0.98, 1.0), vec3<f32>(0.06, 0.56, 0.52), is_light);
+                col = mix(col, sel_col, sel_rim * 0.95);
+            }
         }
     }
 
@@ -305,6 +307,37 @@ fn fs_tracer_hdr(in: VsOut) -> @location(0) vec4<f32> {
     return vec4<f32>(eval_tracer_hdr(uv, true), 1.0);
 }
 
+fn finish_panel(base_color: vec3<f32>, uv: vec2<f32>, is_main: bool, is_light: bool) -> vec3<f32> {
+    var color = base_color;
+    let px_uv = 1.25 / max(panel.rect_px.z, 1.0);
+    color = overlay_solids(color, uv, px_uv, is_main, is_light);
+
+    let bc_tool = (panel.flags & 32u) != 0u;
+    let hide_brush = bc_tool || (panel.flags & 64u) != 0u;
+    if is_main && !hide_brush && solid_cfg.preview.kind_flags.x == 0u && panel.pointer_uv.x >= 0.0 && panel.pointer_uv.y >= 0.0 {
+        let dist = length(uv - panel.pointer_uv);
+        let r = max(panel.brush_radius_uv, 0.012);
+        let ring = 1.0 - smoothstep(px_uv * 0.8, px_uv * 2.2, abs(dist - r));
+        let pressed = (panel.flags & 3u) != 0u;
+        if is_light {
+            let rc = select(vec3<f32>(0.06, 0.46, 0.43), vec3<f32>(0.08, 0.10, 0.14), pressed);
+            color = mix(color, rc, ring * select(0.75, 0.92, pressed));
+        } else {
+            let rc = select(panel.accent_rgb, vec3<f32>(0.95, 0.98, 1.0), pressed);
+            color += rc * ring * select(0.55, 0.85, pressed);
+        }
+    }
+
+    if is_main {
+        if !is_light {
+            let v_dist = length((uv - vec2<f32>(0.5)) * vec2<f32>(1.2, 1.2));
+            color *= 1.0 - smoothstep(0.52, 1.08, v_dist) * 0.22;
+        }
+        color = overlay_boundary_edges(color, uv, bc_tool, is_light);
+    }
+    return color;
+}
+
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let local_px = in.pos.xy - panel.rect_px.xy;
@@ -349,35 +382,29 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
             color = colormap_temperature(sample_cell_thermal(uv).x, t_norm, is_light);
         }
     }
-
-    let px_uv = 1.25 / max(size_px.x, 1.0);
-    color = overlay_solids(color, uv, px_uv, is_main, is_light);
-
-    let bc_tool = (panel.flags & 32u) != 0u;
-    let hide_brush = bc_tool || (panel.flags & 64u) != 0u;
-    if is_main && !hide_brush && solid_cfg.preview.kind_flags.x == 0u && panel.pointer_uv.x >= 0.0 && panel.pointer_uv.y >= 0.0 {
-        let dist = length(uv - panel.pointer_uv);
-        let r = max(panel.brush_radius_uv, 0.012);
-        let ring = 1.0 - smoothstep(px_uv * 0.8, px_uv * 2.2, abs(dist - r));
-        let pressed = (panel.flags & 3u) != 0u;
-        if is_light {
-            let rc = select(vec3<f32>(0.06, 0.46, 0.43), vec3<f32>(0.08, 0.10, 0.14), pressed);
-            color = mix(color, rc, ring * select(0.75, 0.92, pressed));
-        } else {
-            let rc = select(panel.accent_rgb, vec3<f32>(0.95, 0.98, 1.0), pressed);
-            color += rc * ring * select(0.55, 0.85, pressed);
-        }
-    }
-
-    if is_main {
-        if !is_light {
-            let v_dist = length((uv - vec2<f32>(0.5)) * vec2<f32>(1.2, 1.2));
-            color *= 1.0 - smoothstep(0.52, 1.08, v_dist) * 0.22;
-        }
-        color = overlay_boundary_edges(color, uv, bc_tool, is_light);
-    }
-
+    color = finish_panel(color, uv, is_main, is_light);
     return vec4<f32>(color, alpha);
+}
+
+@fragment
+fn fs_tracer_composite(in: VsOut) -> @location(0) vec4<f32> {
+    let local_px = in.pos.xy - panel.rect_px.xy;
+    let size_px = max(panel.rect_px.zw, vec2<f32>(1.0));
+    let half_size = size_px * 0.5;
+    let sdf = rounded_box_sdf(local_px - half_size, half_size, panel.corner_radius_px);
+    let alpha = 1.0 - smoothstep(-0.75, 0.75, sdf);
+    if alpha <= 0.001 {
+        discard;
+    }
+    let uv = clamp(local_px / size_px, vec2<f32>(0.0), vec2<f32>(1.0));
+    let hdr_base = textureSampleLevel(hdr_tex, bloom_sampler, uv, 0.0).rgb;
+    let bloom_rgb = textureSampleLevel(bloom_tex, bloom_sampler, uv, 0.0).rgb;
+    let hdr = hdr_base + bloom_rgb * (panel.bloom * 0.85);
+    let tone_mode = (panel.flags >> 3u) & 3u;
+    let color = apply_tonemap_to_srgb(hdr, tone_mode);
+    let is_main = (panel.flags & 4u) != 0u;
+    let is_light = (panel.flags & 256u) != 0u;
+    return vec4<f32>(finish_panel(color, uv, is_main, is_light), alpha);
 }
 
 fn edge_strip_col(col: vec3<f32>, edge: u32, dist: f32, t: f32, strip: f32, bc_tool: bool, is_light: bool) -> vec3<f32> {

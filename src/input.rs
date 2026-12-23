@@ -1,10 +1,10 @@
 use crate::config::{FIXED_DT, SolverMode, ToneMapKind};
 use crate::fluid::boundary::{BoundaryConfig, BoundaryEdge, BoundaryKind};
-use crate::fluid::emitter::EmitterGpu;
-use crate::fluid::fields::{GridDims, SourceUniform, srgb_to_oklab};
+use crate::fluid::emitter::{EMITTER_RADIUS_UV_MAX, EMITTER_RADIUS_UV_MIN, EmitterGpu};
+use crate::fluid::fields::srgb_to_oklab;
 use crate::fluid::solid::ShapeGpu;
 use crate::scene::{SceneObjects, Selection};
-use crate::tool::{ToolKind, ToolState, TracerBrushMode};
+use crate::tool::{ToolKind, ToolState};
 
 pub use crate::actions::{ActionCtx, PendingClears, apply_ui_action, handle_key_code};
 
@@ -59,7 +59,7 @@ pub struct CanvasInputState {
     pub pointer_uv: Option<[f32; 2]>,
     pub lmb_down: bool,
     pub rmb_down: bool,
-    pub lmb_just_pressed: bool,
+    pub pending_clicks: Vec<PendingClick>,
     pub drag: DragMode,
 }
 
@@ -96,7 +96,7 @@ impl CanvasInputState {
     pub fn cancel_interaction(&mut self) {
         self.lmb_down = false;
         self.rmb_down = false;
-        self.lmb_just_pressed = false;
+        self.pending_clicks.clear();
         self.drag = DragMode::None;
     }
 
@@ -117,7 +117,8 @@ impl CanvasInputState {
             return None;
         };
         let cur = self.pointer_uv.unwrap_or(origin);
-        let r = (tool.emitter_radius_px / sim_side_pt.max(1.0)).clamp(0.008, 0.16);
+        let r = (tool.emitter_radius_px / sim_side_pt.max(1.0))
+            .clamp(EMITTER_RADIUS_UV_MIN, EMITTER_RADIUS_UV_MAX);
         let col = srgb_to_oklab(tool.emitter_color.resolve_rgb_f32(time_sec));
         Some(
             EmitterGpu::from_drag(
@@ -283,9 +284,6 @@ impl CanvasInputState {
     ) {
         match button {
             winit::event::MouseButton::Left => {
-                if pressed && !self.lmb_down {
-                    self.lmb_just_pressed = true;
-                }
                 self.lmb_down = pressed;
                 if pressed {
                     *prev_sim_uv = self.pointer_uv;
@@ -425,86 +423,9 @@ impl CanvasInputState {
             _ => {}
         }
     }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn build_source_uniform(
-        &mut self,
-        tool: &ToolState,
-        prev_sim_uv: &mut Option<[f32; 2]>,
-        _dims: GridDims,
-        sim_side_pt: f32,
-        substeps: u32,
-        time_sec: f32,
-        solver_mode: SolverMode,
-    ) -> (SourceUniform, bool) {
-        let mut src = SourceUniform {
-            dt: FIXED_DT,
-            ..Default::default()
-        };
-
-        let Some(pos) = self.pointer_uv else {
-            *prev_sim_uv = None;
-            self.lmb_just_pressed = false;
-            return (src, false);
-        };
-
-        let prev = prev_sim_uv.unwrap_or(pos);
-        *prev_sim_uv = Some(pos);
-
-        let inv_steps = 1.0 / (substeps.max(1) as f32);
-        let delta = [
-            (pos[0] - prev[0]) * inv_steps,
-            (pos[1] - prev[1]) * inv_steps,
-        ];
-        let radius_uv = (tool.active_brush_radius_px() / sim_side_pt.max(1.0)).clamp(0.008, 0.25);
-
-        let (mode, strength) = match tool.active {
-            ToolKind::Tracer
-                if tool.tracer_mode == TracerBrushMode::Fuel
-                    && self.lmb_down
-                    && solver_mode != SolverMode::Compressible =>
-            {
-                (7u32, tool.tracer_release)
-            }
-            ToolKind::Tracer
-                if tool.tracer_mode == TracerBrushMode::Fuel
-                    && self.rmb_down
-                    && solver_mode != SolverMode::Compressible =>
-            {
-                (8u32, 1.0)
-            }
-            ToolKind::Tracer
-                if tool.tracer_mode == TracerBrushMode::Fuel
-                    && (self.lmb_down || self.rmb_down) =>
-            {
-                return (src, false);
-            }
-            ToolKind::Tracer if self.lmb_down => (1u32, tool.tracer_release),
-            ToolKind::Tracer if self.rmb_down => (2u32, 1.0),
-            ToolKind::Stir if self.lmb_down => (3u32, tool.stir_strength),
-            ToolKind::Stir if self.rmb_down => (6u32, tool.stir_strength),
-            ToolKind::Temperature if self.lmb_down => (4u32, tool.temp_power),
-            ToolKind::Temperature if self.rmb_down => (5u32, tool.temp_power),
-            _ => (0u32, 0.0),
-        };
-
-        let just_clicked = self.lmb_just_pressed;
-        self.lmb_just_pressed = false;
-        if mode == 0 {
-            return (src, false);
-        }
-
-        if (mode == 1 || mode == 7) && just_clicked {
-            src.dt = (FIXED_DT * 3.5).min(0.04);
-        }
-
-        src.pos_uv = pos;
-        src.prev_uv = prev;
-        src.delta_uv = delta;
-        src.radius_uv = radius_uv;
-        src.strength = strength;
-        src.color_oklab = srgb_to_oklab(tool.tracer_color.resolve_rgb_f32(time_sec));
-        src.mode = mode;
-        (src, true)
-    }
 }
+
+mod source;
+pub use source::PendingClick;
+#[cfg(test)]
+mod tests;

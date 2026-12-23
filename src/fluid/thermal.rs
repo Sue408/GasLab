@@ -38,9 +38,10 @@ impl ThermalPipelines {
             ],
         });
 
+        let thermal_src = crate::fluid::with_sym_sample(include_str!("shaders/thermal.wgsl"));
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("thermal-shader"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/thermal.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(thermal_src.into()),
         });
 
         let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {

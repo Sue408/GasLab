@@ -3,6 +3,7 @@ use crate::fluid::boundary::{
 };
 use crate::fluid::emitter::{EmitterGpu, MAX_EMITTERS};
 use crate::fluid::solid::{MAX_SOLID_SHAPES, ShapeGpu};
+use crate::tool::ToolKind;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Selection {
@@ -141,6 +142,29 @@ impl SceneObjects {
         }
     }
 
+    /// Deletes the selection only when it belongs to the active tool's visible context.
+    pub fn delete_selected_for_tool(&mut self, tool: ToolKind) -> bool {
+        if self.selection_tool() == Some(tool) {
+            self.delete_selected()
+        } else {
+            false
+        }
+    }
+
+    pub fn retain_selection_for_tool(&mut self, tool: ToolKind) {
+        if self.selection.is_some() && self.selection_tool() != Some(tool) {
+            self.selection = None;
+        }
+    }
+
+    fn selection_tool(&self) -> Option<ToolKind> {
+        match self.selection? {
+            Selection::Solid(_) => Some(ToolKind::Solid),
+            Selection::Emitter(_) => Some(ToolKind::Emitter),
+            Selection::Boundary(_) => Some(ToolKind::Boundary),
+        }
+    }
+
     pub fn clear_solids(&mut self) {
         self.shapes.clear();
         if matches!(self.selection, Some(Selection::Solid(_))) {
@@ -218,5 +242,22 @@ mod tests {
         assert!(scene.delete_selected());
         assert_eq!(scene.selection, None);
         assert!(scene.emitters.is_empty());
+    }
+
+    #[test]
+    fn delete_only_affects_selection_visible_for_active_tool() {
+        let mut scene = SceneObjects::default();
+        scene.paint_boundary_span(BoundaryEdge::Left, 0, 8, BoundaryKind::Inflow, 0.8);
+        assert!(matches!(scene.selection, Some(Selection::Boundary(_))));
+
+        scene.retain_selection_for_tool(ToolKind::Tracer);
+        assert_eq!(scene.selection, None);
+
+        scene.push_solid(ShapeGpu::circle(0.4, 0.5, 0.05));
+        scene.selection = Some(Selection::Solid(0));
+        assert!(!scene.delete_selected_for_tool(ToolKind::Tracer));
+        assert_eq!(scene.shapes.len(), 1);
+        assert!(scene.delete_selected_for_tool(ToolKind::Solid));
+        assert!(scene.shapes.is_empty());
     }
 }

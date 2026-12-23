@@ -28,6 +28,15 @@ pub struct AppSession {
 }
 
 impl AppSession {
+    pub fn cancel_pointer_interaction(&mut self) {
+        self.canvas_input.cancel_interaction();
+        self.canvas_input.pointer_pt = None;
+        self.canvas_input.pointer_uv = None;
+        self.prev_sim_uv = None;
+        self.pointer_over_ui = false;
+        self.scene.clear_solid_velocities();
+    }
+
     pub fn action_ctx(&mut self) -> ActionCtx<'_> {
         ActionCtx {
             sim: &mut self.sim,

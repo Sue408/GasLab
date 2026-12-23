@@ -31,110 +31,17 @@ struct BoundaryUniform {
 
 
 @group(0) @binding(0) var<uniform> params: SimParams;
-@group(0) @binding(1) var<storage, read> u_in: array<f32>;
-@group(0) @binding(2) var<storage, read> v_in: array<f32>;
+@group(0) @binding(1) var<storage, read> u_field: array<f32>;
+@group(0) @binding(2) var<storage, read> v_field: array<f32>;
 @group(0) @binding(3) var<storage, read_write> u_out: array<f32>;
 @group(0) @binding(4) var<storage, read_write> v_out: array<f32>;
 @group(0) @binding(5) var<storage, read> solid_fraction: array<f32>;
 @group(0) @binding(6) var<uniform> bc: BoundaryUniform;
 
-struct SymSpan {
-    i0: u32,
-    i1: u32,
-    w0: f32,
-    w1: f32,
-};
-
-fn sym_cell_idx(rel: f32, n: u32) -> u32 {
-    let h = n >> 1u;
-    let a = min(u32(floor(abs(rel) * f32(n))), h - 1u);
-    return select((h - 1u) - a, h + a, rel >= 0.0);
-}
-
-fn sym_cell_span(off: f32, n: u32) -> SymSpan {
-    let h = n >> 1u;
-    let abs_off = abs(off);
-    if abs_off <= 0.5 {
-        return SymSpan(h - 1u, h, 0.5 - off, 0.5 + off);
-    }
-    let a = clamp(abs_off - 0.5, 0.0, f32(h - 1u));
-    let k = min(u32(floor(a)), h - 1u);
-    let k1 = min(k + 1u, h - 1u);
-    let frac = a - f32(k);
-    if off >= 0.0 {
-        return SymSpan(h + k, h + k1, 1.0 - frac, frac);
-    }
-    return SymSpan((h - 1u) - k, (h - 1u) - k1, 1.0 - frac, frac);
-}
-
-fn sym_face_span(off: f32, n: u32) -> SymSpan {
-    let h = n >> 1u;
-    let a = clamp(abs(off), 0.0, f32(h));
-    let k = min(u32(floor(a)), h);
-    let k1 = min(k + 1u, h);
-    let frac = a - f32(k);
-    if off >= 0.0 {
-        return SymSpan(h + k, h + k1, 1.0 - frac, frac);
-    }
-    return SymSpan(h - k, h - k1, 1.0 - frac, frac);
-}
-
-fn edge_bin_rel(edge: u32, rel_t: f32) -> f32 {
-    let a = min(u32(floor(abs(rel_t) * 64.0)), 31u);
-    let k = select(31u - a, 32u + a, rel_t >= 0.0);
-    let raw = bc.bins[k][edge];
-    if raw > 0.0 && (bc.flags & 1u) == 0u {
-        return 0.0;
-    }
-    return raw;
-}
-
-fn is_solid_cell(i: u32, j: u32) -> bool {
-    return solid_fraction[j * params.vel_n + i] >= params.full_solid;
-}
-
-fn is_solid_rel(rel: vec2<f32>) -> bool {
-    let n = params.vel_n;
-    return is_solid_cell(sym_cell_idx(rel.x, n), sym_cell_idx(rel.y, n));
-}
-
-fn sample_u_rel(rel: vec2<f32>) -> f32 {
-    let n = params.vel_n;
-    let sx = sym_face_span(rel.x * f32(n), n);
-    let sy = sym_cell_span(rel.y * f32(n), n);
-    let stride = n + 1u;
-    let r0 = u_in[sy.i0 * stride + sx.i0] * sx.w0 + u_in[sy.i0 * stride + sx.i1] * sx.w1;
-    let r1 = u_in[sy.i1 * stride + sx.i0] * sx.w0 + u_in[sy.i1 * stride + sx.i1] * sx.w1;
-    return r0 * sy.w0 + r1 * sy.w1;
-}
-
-fn sample_v_rel(rel: vec2<f32>) -> f32 {
-    let n = params.vel_n;
-    let sx = sym_cell_span(rel.x * f32(n), n);
-    let sy = sym_face_span(rel.y * f32(n), n);
-    let r0 = v_in[sy.i0 * n + sx.i0] * sx.w0 + v_in[sy.i0 * n + sx.i1] * sx.w1;
-    let r1 = v_in[sy.i1 * n + sx.i0] * sx.w0 + v_in[sy.i1 * n + sx.i1] * sx.w1;
-    return r0 * sy.w0 + r1 * sy.w1;
-}
-
-fn sample_vel_rel(rel: vec2<f32>) -> vec2<f32> {
-    return vec2<f32>(sample_u_rel(rel), sample_v_rel(rel));
-}
+// __SYM_SAMPLE__
 
 fn trace_fluid_rel(rel: vec2<f32>) -> vec2<f32> {
-    let v0 = sample_vel_rel(rel);
-    let mid_raw = rel - 0.5 * params.dt * v0;
-    let mid = clamp(mid_raw, vec2<f32>(-0.5), vec2<f32>(0.5));
-    if is_solid_rel(mid) {
-        return rel;
-    }
-    let vm = sample_vel_rel(mid);
-    let back_raw = rel - params.dt * vm;
-    let back = clamp(back_raw, vec2<f32>(-0.5), vec2<f32>(0.5));
-    if is_solid_rel(back) {
-        return mid;
-    }
-    return back_raw;
+    return trace_rk2_rel(rel, params.dt);
 }
 
 @compute @workgroup_size(16, 16)

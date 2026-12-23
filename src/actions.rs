@@ -36,6 +36,15 @@ fn queue_recipe(c: &mut ActionCtx<'_>, recipe: ProjectRecipe, toast: String) {
     *c.prev_sim_uv = None;
 }
 
+fn select_tool(c: &mut ActionCtx<'_>, kind: ToolKind) {
+    c.tool.active = kind;
+    c.ui.clear_menu_open = false;
+    c.canvas_input.cancel_interaction();
+    c.scene.clear_solid_velocities();
+    c.scene.retain_selection_for_tool(kind);
+    *c.prev_sim_uv = None;
+}
+
 pub fn apply_ui_action(action: UiAction, c: &mut ActionCtx<'_>) -> bool {
     let mut theme_changed = false;
     match action {
@@ -205,13 +214,7 @@ pub fn apply_ui_action(action: UiAction, c: &mut ActionCtx<'_>) -> bool {
                 c.ui.show_toast("Redid scene edit");
             }
         }
-        UiAction::SelectTool(kind) => {
-            c.tool.active = kind;
-            c.ui.clear_menu_open = false;
-            c.canvas_input.cancel_interaction();
-            c.scene.clear_solid_velocities();
-            *c.prev_sim_uv = None;
-        }
+        UiAction::SelectTool(kind) => select_tool(c, kind),
     }
     theme_changed
 }
@@ -239,21 +242,14 @@ pub fn handle_key_code(code: KeyCode, mods: ModifiersState, c: &mut ActionCtx<'_
         }
     }
 
-    let mut select_tool = |kind: ToolKind| {
-        c.tool.active = kind;
-        c.ui.clear_menu_open = false;
-        c.canvas_input.cancel_interaction();
-        c.scene.clear_solid_velocities();
-        *c.prev_sim_uv = None;
-    };
     match code {
         KeyCode::Space => c.sim.paused = !c.sim.paused,
-        KeyCode::Digit1 => select_tool(ToolKind::Tracer),
-        KeyCode::Digit2 => select_tool(ToolKind::Stir),
-        KeyCode::Digit3 => select_tool(ToolKind::Temperature),
-        KeyCode::Digit4 => select_tool(ToolKind::Solid),
-        KeyCode::Digit5 => select_tool(ToolKind::Boundary),
-        KeyCode::Digit6 => select_tool(ToolKind::Emitter),
+        KeyCode::Digit1 => select_tool(c, ToolKind::Tracer),
+        KeyCode::Digit2 => select_tool(c, ToolKind::Stir),
+        KeyCode::Digit3 => select_tool(c, ToolKind::Temperature),
+        KeyCode::Digit4 => select_tool(c, ToolKind::Solid),
+        KeyCode::Digit5 => select_tool(c, ToolKind::Boundary),
+        KeyCode::Digit6 => select_tool(c, ToolKind::Emitter),
         KeyCode::Digit0 => c.views.restore_tracer(),
         KeyCode::KeyC => c.pending.tracer = true,
         KeyCode::KeyV => c.pending.flow = true,
@@ -273,7 +269,7 @@ pub fn handle_key_code(code: KeyCode, mods: ModifiersState, c: &mut ActionCtx<'_
         KeyCode::Tab => c.ui.right_open = !c.ui.right_open,
         KeyCode::Delete | KeyCode::Backspace => {
             c.canvas_input.cancel_interaction();
-            c.scene.delete_selected();
+            c.scene.delete_selected_for_tool(c.tool.active);
         }
         KeyCode::KeyT => {
             let _ = apply_ui_action(UiAction::TogglePhysicsTab, c);
@@ -361,3 +357,6 @@ impl PendingClears {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

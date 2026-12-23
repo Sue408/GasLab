@@ -10,6 +10,8 @@ pub const MAX_EMITTERS: usize = 32;
 pub const MAX_MATTER_RATE: f32 = 2.5;
 pub const MAX_HEAT_POWER: f32 = 3.0;
 pub const MAX_JET_POWER: f32 = 2.5;
+pub const EMITTER_RADIUS_UV_MIN: f32 = 0.008;
+pub const EMITTER_RADIUS_UV_MAX: f32 = 0.16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u32)]
@@ -105,7 +107,7 @@ impl EmitterGpu {
             pos_dir: [cx, cy, jx, jy],
             color_rate: [color_oklab[0], color_oklab[1], color_oklab[2], mr],
             geom_heat: [
-                radius_uv.clamp(0.008, 0.16),
+                radius_uv.clamp(EMITTER_RADIUS_UV_MIN, EMITTER_RADIUS_UV_MAX),
                 matter as u32 as f32,
                 signed_heat.clamp(-MAX_HEAT_POWER, MAX_HEAT_POWER),
                 1.0,
@@ -328,7 +330,7 @@ impl EmitterGpu {
     }
 
     pub fn set_radius_uv(&mut self, r: f32) {
-        self.geom_heat[0] = r.clamp(0.008, 0.16);
+        self.geom_heat[0] = r.clamp(EMITTER_RADIUS_UV_MIN, EMITTER_RADIUS_UV_MAX);
     }
 
     pub fn set_matter(&mut self, kind: MatterKind, default_rate: f32) {

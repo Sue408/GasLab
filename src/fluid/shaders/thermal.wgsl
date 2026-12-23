@@ -42,101 +42,7 @@ const T_IGNITION: f32 = 0.85;
 @group(0) @binding(7) var<storage, read> solid_fraction: array<f32>;
 @group(0) @binding(8) var<uniform> bc: BoundaryUniform;
 
-struct SymSpan {
-    i0: u32,
-    i1: u32,
-    w0: f32,
-    w1: f32,
-};
-
-fn sym_cell_idx(rel: f32, n: u32) -> u32 {
-    let h = n >> 1u;
-    let a = min(u32(floor(abs(rel) * f32(n))), h - 1u);
-    return select((h - 1u) - a, h + a, rel >= 0.0);
-}
-
-fn sym_cell_span(off: f32, n: u32) -> SymSpan {
-    let h = n >> 1u;
-    let abs_off = abs(off);
-    if abs_off <= 0.5 {
-        return SymSpan(h - 1u, h, 0.5 - off, 0.5 + off);
-    }
-    let a = clamp(abs_off - 0.5, 0.0, f32(h - 1u));
-    let k = min(u32(floor(a)), h - 1u);
-    let k1 = min(k + 1u, h - 1u);
-    let frac = a - f32(k);
-    if off >= 0.0 {
-        return SymSpan(h + k, h + k1, 1.0 - frac, frac);
-    }
-    return SymSpan((h - 1u) - k, (h - 1u) - k1, 1.0 - frac, frac);
-}
-
-fn sym_face_span(off: f32, n: u32) -> SymSpan {
-    let h = n >> 1u;
-    let a = clamp(abs(off), 0.0, f32(h));
-    let k = min(u32(floor(a)), h);
-    let k1 = min(k + 1u, h);
-    let frac = a - f32(k);
-    if off >= 0.0 {
-        return SymSpan(h + k, h + k1, 1.0 - frac, frac);
-    }
-    return SymSpan(h - k, h - k1, 1.0 - frac, frac);
-}
-
-fn is_open_edge_rel(edge: u32, rel_t: f32) -> bool {
-    let a = min(u32(floor(abs(rel_t) * 64.0)), 31u);
-    let k = select(31u - a, 32u + a, rel_t >= 0.0);
-    let raw = bc.bins[k][edge];
-    return raw < 0.0 || (raw > 0.0 && (bc.flags & 1u) != 0u);
-}
-
-fn crossed_open_edge_rel(rel: vec2<f32>) -> bool {
-    return (rel.x < -0.5 && is_open_edge_rel(0u, rel.y))
-        || (rel.x > 0.5 && is_open_edge_rel(1u, rel.y))
-        || (rel.y < -0.5 && is_open_edge_rel(2u, rel.x))
-        || (rel.y > 0.5 && is_open_edge_rel(3u, rel.x));
-}
-
-fn is_solid(i: u32, j: u32) -> bool {
-    return solid_fraction[j * params.vel_n + i] >= params.full_solid;
-}
-
-fn is_solid_rel(rel: vec2<f32>) -> bool {
-    let n = params.vel_n;
-    return is_solid(sym_cell_idx(rel.x, n), sym_cell_idx(rel.y, n));
-}
-
-fn sample_vel_rel(rel: vec2<f32>) -> vec2<f32> {
-    let n = params.vel_n;
-    let fn_f = f32(n);
-    let ux = sym_face_span(rel.x * fn_f, n);
-    let uy = sym_cell_span(rel.y * fn_f, n);
-    let u_stride = n + 1u;
-    let ur0 = u_field[uy.i0 * u_stride + ux.i0] * ux.w0 + u_field[uy.i0 * u_stride + ux.i1] * ux.w1;
-    let ur1 = u_field[uy.i1 * u_stride + ux.i0] * ux.w0 + u_field[uy.i1 * u_stride + ux.i1] * ux.w1;
-    let u_val = ur0 * uy.w0 + ur1 * uy.w1;
-
-    let vx = sym_cell_span(rel.x * fn_f, n);
-    let vy = sym_face_span(rel.y * fn_f, n);
-    let vr0 = v_field[vy.i0 * n + vx.i0] * vx.w0 + v_field[vy.i0 * n + vx.i1] * vx.w1;
-    let vr1 = v_field[vy.i1 * n + vx.i0] * vx.w0 + v_field[vy.i1 * n + vx.i1] * vx.w1;
-    let v_val = vr0 * vy.w0 + vr1 * vy.w1;
-
-    return vec2<f32>(u_val, v_val);
-}
-
-fn trace_rk2_rel(rel: vec2<f32>, dt: f32) -> vec2<f32> {
-    let v0 = sample_vel_rel(rel);
-    let mid_raw = rel - 0.5 * dt * v0;
-    let mid = clamp(mid_raw, vec2<f32>(-0.5), vec2<f32>(0.5));
-    if is_solid_rel(mid) {
-        return rel;
-    }
-    let vm = sample_vel_rel(mid);
-    let back_raw = rel - dt * vm;
-    let back = clamp(back_raw, vec2<f32>(-0.5), vec2<f32>(0.5));
-    return select(back_raw, mid, is_solid_rel(back));
-}
+// __SYM_SAMPLE__
 
 fn sample_th_in_rel(rel: vec2<f32>) -> vec2<f32> {
     let n = params.vel_n;
@@ -165,7 +71,7 @@ fn apply_buoyancy(@builtin(global_invocation_id) gid: vec3<u32>) {
     let n = params.vel_n;
     let i = gid.x;
     let j = gid.y;
-    if i >= n || j == 0u || j >= n || is_solid(i, j - 1u) || is_solid(i, j) {
+    if i >= n || j == 0u || j >= n || is_solid_cell(i, j - 1u) || is_solid_cell(i, j) {
         return;
     }
     let t_face = 0.5 * (temp_in[(j - 1u) * n + i].x + temp_in[j * n + i].x);
@@ -220,7 +126,7 @@ fn temp_maccormack_combine(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
     let idx = gid.y * n + gid.x;
-    if is_solid(gid.x, gid.y) {
+    if is_solid_cell(gid.x, gid.y) {
         temp_out[idx] = vec4<f32>(0.0);
         return;
     }

@@ -3,7 +3,8 @@ use egui::vec2;
 use crate::config::SolverMode;
 use crate::fluid::boundary::{BoundaryKind, InflowMode};
 use crate::fluid::emitter::{
-    MAX_EMITTERS, MAX_HEAT_POWER, MAX_JET_POWER, MAX_MATTER_RATE, MatterKind, ThermalMode,
+    EMITTER_RADIUS_UV_MAX, EMITTER_RADIUS_UV_MIN, MAX_EMITTERS, MAX_HEAT_POWER, MAX_JET_POWER,
+    MAX_MATTER_RATE, MatterKind, ThermalMode,
 };
 use crate::fluid::fields::srgb_to_oklab;
 use crate::scales::format_inflow_setting_explicit;
@@ -470,16 +471,20 @@ pub fn draw_selected_emitter(
             scene.emitters[idx].set_angle_deg(deg);
         }
 
-        let mut r_px = (em.radius_uv() * sim_side_pt.max(1.0)).clamp(8.0, 48.0);
+        let side = sim_side_pt.max(1.0);
+        let mut r_uv = scene.emitters[idx].radius_uv();
+        let old_r_uv = r_uv;
         slider_row(
             ui,
             pal,
             "Radius",
-            format!("{r_px:.0} px"),
-            &mut r_px,
-            8.0..=48.0,
+            format!("{:.0} px", r_uv * side),
+            &mut r_uv,
+            EMITTER_RADIUS_UV_MIN..=EMITTER_RADIUS_UV_MAX,
         );
-        scene.emitters[idx].set_radius_uv(r_px / sim_side_pt.max(1.0));
+        if (r_uv - old_r_uv).abs() > 1e-6 {
+            scene.emitters[idx].set_radius_uv(r_uv);
+        }
 
         if action_btn(
             ui,
