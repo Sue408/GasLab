@@ -107,8 +107,8 @@ impl PresetId {
             Self::BunsenBurner => PresetScene {
                 boundary: BoundaryConfig::open_top(),
                 shapes: vec![
-                    ShapeGpu::rect_from_corners([0.43, 0.84], [0.46, 0.99]),
-                    ShapeGpu::rect_from_corners([0.54, 0.84], [0.57, 0.99]),
+                    ShapeGpu::rect_from_corners([0.4296875, 0.84], [0.4609375, 0.99]),
+                    ShapeGpu::rect_from_corners([0.5390625, 0.84], [0.5703125, 0.99]),
                 ],
                 emitters: vec![
                     EmitterGpu::fuel_jet([0.50, 0.86], [0.0, -1.0], 0.70, 0.028, 1.15),

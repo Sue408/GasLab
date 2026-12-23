@@ -101,11 +101,12 @@ fn mg_coarsen_faces(@builtin(global_invocation_id) gid: vec3<u32>) {
     faces_out[cj * nc + ci] = vec2<f32>(wx, wy);
 }
 
-// --- Group 0: Red-Black smoother on a single level ---
-@group(0) @binding(1) var<storage, read_write> x_lvl: array<f32>;
-@group(0) @binding(2) var<storage, read> rhs_lvl: array<f32>;
-@group(0) @binding(3) var<storage, read> faces_lvl: array<vec2<f32>>;
-@group(0) @binding(4) var<uniform> bc_smooth: BoundaryUniform;
+// --- Group 0: Symmetric Weighted-Jacobi smoother on a single level ---
+@group(0) @binding(1) var<storage, read> x_lvl_in: array<f32>;
+@group(0) @binding(2) var<storage, read_write> x_lvl_out: array<f32>;
+@group(0) @binding(3) var<storage, read> rhs_lvl: array<f32>;
+@group(0) @binding(4) var<storage, read> faces_lvl: array<vec2<f32>>;
+@group(0) @binding(5) var<uniform> bc_smooth: BoundaryUniform;
 
 fn edge_open_frac_smooth(edge: u32, cell_idx: u32, n: u32) -> f32 {
     if n >= 64u {
@@ -135,11 +136,12 @@ fn open_diag_smooth(i: u32, j: u32, n: u32) -> f32 {
     return extra;
 }
 
-fn smooth_color(gid: vec3<u32>, color: u32) {
+@compute @workgroup_size(8, 8)
+fn mg_smooth_jacobi(@builtin(global_invocation_id) gid: vec3<u32>) {
     let n = lvl.n_fine;
     let i = gid.x;
     let j = gid.y;
-    if i >= n || j >= n || ((i + j) & 1u) != color {
+    if i >= n || j >= n {
         return;
     }
 
@@ -149,54 +151,59 @@ fn smooth_color(gid: vec3<u32>, color: u32) {
     let wd = f_self.y;
     let wl = select(0.0, faces_lvl[idx - 1u].x, i > 0u);
     let wu = select(0.0, faces_lvl[idx - n].y, j > 0u);
-    let interior_diag = wl + wr + wu + wd;
+    let interior_diag = (wl + wr) + (wu + wd);
     if interior_diag < DIAG_EPS {
-        x_lvl[idx] = 0.0;
+        x_lvl_out[idx] = 0.0;
         return;
     }
     let diag = interior_diag + open_diag_smooth(i, j, n);
 
-    var sum_nb = 0.0;
-    if wl > 0.0 {
-        sum_nb += wl * x_lvl[idx - 1u];
-    }
-    if wr > 0.0 {
-        sum_nb += wr * x_lvl[idx + 1u];
-    }
-    if wu > 0.0 {
-        sum_nb += wu * x_lvl[idx - n];
-    }
-    if wd > 0.0 {
-        sum_nb += wd * x_lvl[idx + n];
-    }
+    var xl = 0.0;
+    var xr = 0.0;
+    var xu = 0.0;
+    var xd = 0.0;
+    if wl > 0.0 { xl = wl * x_lvl_in[idx - 1u]; }
+    if wr > 0.0 { xr = wr * x_lvl_in[idx + 1u]; }
+    if wu > 0.0 { xu = wu * x_lvl_in[idx - n]; }
+    if wd > 0.0 { xd = wd * x_lvl_in[idx + n]; }
 
-    let gs = (sum_nb + rhs_lvl[idx]) / diag;
-    x_lvl[idx] = mix(x_lvl[idx], gs, lvl.omega);
+    let sum_nb = (xl + xr) + (xu + xd);
+    let jac = (sum_nb + rhs_lvl[idx]) / diag;
+    let cur = x_lvl_in[idx];
+    x_lvl_out[idx] = cur * (1.0 - lvl.omega) + jac * lvl.omega;
 }
 
-@compute @workgroup_size(8, 8)
-fn mg_smooth_red(@builtin(global_invocation_id) gid: vec3<u32>) {
-    smooth_color(gid, 0u);
+// --- Group 0: Symmetric coarsest 4x4 solver (in-place read_write x_coarse) ---
+@group(0) @binding(1) var<storage, read_write> x_coarse_rw: array<f32>;
+@group(0) @binding(2) var<storage, read> rhs_coarse_in: array<f32>;
+@group(0) @binding(3) var<storage, read> faces_coarse_in: array<vec2<f32>>;
+@group(0) @binding(4) var<uniform> bc_coarse: BoundaryUniform;
+
+fn edge_open_frac_coarse(edge: u32, cell_idx: u32) -> f32 {
+    let k0 = cell_idx * 16u;
+    var open = 0u;
+    for (var d = 0u; d < 16u; d += 1u) {
+        if bc_coarse.bins[k0 + d][edge] < 0.0 {
+            open += 1u;
+        }
+    }
+    return f32(open) / 16.0;
 }
 
-@compute @workgroup_size(8, 8)
-fn mg_smooth_black(@builtin(global_invocation_id) gid: vec3<u32>) {
-    smooth_color(gid, 1u);
-}
-
-var<workgroup> sh_x: array<f32, 16>;
+var<workgroup> sh_x0: array<f32, 16>;
+var<workgroup> sh_x1: array<f32, 16>;
 var<workgroup> sh_rhs: array<f32, 16>;
 var<workgroup> sh_faces: array<vec2<f32>, 16>;
 
-// Solves the 4x4 coarsest grid in a single workgroup dispatch (replaces 48 barriers per V-cycle).
+// Solves the 4x4 coarsest grid in a single workgroup dispatch using symmetric Weighted Jacobi.
 @compute @workgroup_size(4, 4)
 fn mg_solve_coarsest(@builtin(local_invocation_id) lid: vec3<u32>) {
     let i = lid.x;
     let j = lid.y;
     let idx = j * 4u + i;
-    sh_x[idx] = x_lvl[idx];
-    sh_rhs[idx] = rhs_lvl[idx];
-    sh_faces[idx] = faces_lvl[idx];
+    sh_x0[idx] = x_coarse_rw[idx];
+    sh_rhs[idx] = rhs_coarse_in[idx];
+    sh_faces[idx] = faces_coarse_in[idx];
     workgroupBarrier();
 
     let f_self = sh_faces[idx];
@@ -204,30 +211,53 @@ fn mg_solve_coarsest(@builtin(local_invocation_id) lid: vec3<u32>) {
     let wd = f_self.y;
     let wl = select(0.0, sh_faces[idx - 1u].x, i > 0u);
     let wu = select(0.0, sh_faces[idx - 4u].y, j > 0u);
-    let interior_diag = wl + wr + wu + wd;
-    let diag = select(0.0, interior_diag + open_diag_smooth(i, j, 4u), interior_diag >= DIAG_EPS);
-    let my_color = (i + j) & 1u;
+    let interior_diag = (wl + wr) + (wu + wd);
+    var extra = 0.0;
+    if (bc_coarse.flags & 1u) != 0u {
+        if i == 0u { extra += 2.0 * edge_open_frac_coarse(0u, j); }
+        if i == 3u { extra += 2.0 * edge_open_frac_coarse(1u, j); }
+        if j == 0u { extra += 2.0 * edge_open_frac_coarse(2u, i); }
+        if j == 3u { extra += 2.0 * edge_open_frac_coarse(3u, i); }
+    }
+    let diag = select(0.0, interior_diag + extra, interior_diag >= DIAG_EPS);
+    let w = lvl.omega;
+    let one_m_w = 1.0 - w;
 
-    for (var iter = 0u; iter < 24u; iter += 1u) {
-        for (var color = 0u; color < 2u; color += 1u) {
-            if my_color == color {
-                if diag < DIAG_EPS {
-                    sh_x[idx] = 0.0;
-                } else {
-                    var sum_nb = 0.0;
-                    if wl > 0.0 { sum_nb += wl * sh_x[idx - 1u]; }
-                    if wr > 0.0 { sum_nb += wr * sh_x[idx + 1u]; }
-                    if wu > 0.0 { sum_nb += wu * sh_x[idx - 4u]; }
-                    if wd > 0.0 { sum_nb += wd * sh_x[idx + 4u]; }
-                    let gs = (sum_nb + sh_rhs[idx]) / diag;
-                    sh_x[idx] = mix(sh_x[idx], gs, lvl.omega);
-                }
-            }
-            workgroupBarrier();
+    for (var pair = 0u; pair < 24u; pair += 1u) {
+        if diag < DIAG_EPS {
+            sh_x1[idx] = 0.0;
+        } else {
+            var xl = 0.0;
+            var xr = 0.0;
+            var xu = 0.0;
+            var xd = 0.0;
+            if wl > 0.0 { xl = wl * sh_x0[idx - 1u]; }
+            if wr > 0.0 { xr = wr * sh_x0[idx + 1u]; }
+            if wu > 0.0 { xu = wu * sh_x0[idx - 4u]; }
+            if wd > 0.0 { xd = wd * sh_x0[idx + 4u]; }
+            let jac = (((xl + xr) + (xu + xd)) + sh_rhs[idx]) / diag;
+            sh_x1[idx] = sh_x0[idx] * one_m_w + jac * w;
         }
+        workgroupBarrier();
+
+        if diag < DIAG_EPS {
+            sh_x0[idx] = 0.0;
+        } else {
+            var xl = 0.0;
+            var xr = 0.0;
+            var xu = 0.0;
+            var xd = 0.0;
+            if wl > 0.0 { xl = wl * sh_x1[idx - 1u]; }
+            if wr > 0.0 { xr = wr * sh_x1[idx + 1u]; }
+            if wu > 0.0 { xu = wu * sh_x1[idx - 4u]; }
+            if wd > 0.0 { xd = wd * sh_x1[idx + 4u]; }
+            let jac = (((xl + xr) + (xu + xd)) + sh_rhs[idx]) / diag;
+            sh_x0[idx] = sh_x1[idx] * one_m_w + jac * w;
+        }
+        workgroupBarrier();
     }
 
-    x_lvl[idx] = sh_x[idx];
+    x_coarse_rw[idx] = sh_x0[idx];
 }
 
 // --- Group 0: Compute residual r = b - A*x ---
@@ -267,7 +297,7 @@ fn mg_compute_residual(@builtin(global_invocation_id) gid: vec3<u32>) {
     let wd = f_self.y;
     let wl = select(0.0, faces_res_in[idx - 1u].x, i > 0u);
     let wu = select(0.0, faces_res_in[idx - n].y, j > 0u);
-    let interior_diag = wl + wr + wu + wd;
+    let interior_diag = (wl + wr) + (wu + wd);
     if interior_diag < DIAG_EPS {
         res_out[idx] = 0.0;
         return;
@@ -281,19 +311,15 @@ fn mg_compute_residual(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let diag = interior_diag + extra;
 
-    var sum_nb = 0.0;
-    if wl > 0.0 {
-        sum_nb += wl * x_res_in[idx - 1u];
-    }
-    if wr > 0.0 {
-        sum_nb += wr * x_res_in[idx + 1u];
-    }
-    if wu > 0.0 {
-        sum_nb += wu * x_res_in[idx - n];
-    }
-    if wd > 0.0 {
-        sum_nb += wd * x_res_in[idx + n];
-    }
+    var xl = 0.0;
+    var xr = 0.0;
+    var xu = 0.0;
+    var xd = 0.0;
+    if wl > 0.0 { xl = wl * x_res_in[idx - 1u]; }
+    if wr > 0.0 { xr = wr * x_res_in[idx + 1u]; }
+    if wu > 0.0 { xu = wu * x_res_in[idx - n]; }
+    if wd > 0.0 { xd = wd * x_res_in[idx + n]; }
+    let sum_nb = (xl + xr) + (xu + xd);
 
     res_out[idx] = rhs_res_in[idx] - (diag * x_res_in[idx] - sum_nb);
 }
@@ -320,7 +346,7 @@ fn mg_restrict(@builtin(global_invocation_id) gid: vec3<u32>) {
     let r11 = res_fine[(fj + 1u) * nf + fi + 1u];
 
     let c_idx = cj * nc + ci;
-    rhs_coarse[c_idx] = r00 + r10 + r01 + r11;
+    rhs_coarse[c_idx] = (r00 + r10) + (r01 + r11);
     x_coarse_zero[c_idx] = 0.0;
 }
 

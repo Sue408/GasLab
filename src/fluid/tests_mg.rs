@@ -352,3 +352,80 @@ fn multigrid_handles_enclosed_cavity_nullspace_cleanly() {
         "MG enclosed cavity diverges from RB-SOR truth: rel_diff={rel}"
     );
 }
+
+#[test]
+fn symmetric_vertical_jet_preserves_mirror_symmetry() {
+    let (device, queue) = create_headless_device();
+    let dims = GridDims::new(64, 64);
+    let mut fluid = GpuFluid::new(&device, dims);
+    fluid.boundary = super::boundary::BoundaryConfig::open_top();
+    fluid.pressure_solver = PressureSolverKind::Multigrid;
+
+    let shapes = [
+        ShapeGpu::rect_from_corners([0.4296875, 0.84], [0.4609375, 0.99]),
+        ShapeGpu::rect_from_corners([0.5390625, 0.84], [0.5703125, 0.99]),
+    ];
+    let emitters = [
+        super::emitter::EmitterGpu::fuel_jet([0.50, 0.86], [0.0, -1.0], 0.70, 0.028, 1.15),
+        super::emitter::EmitterGpu::thermal([0.50, 0.79], 0.022, 1.35),
+    ];
+
+    fluid.write_solid_uniform(&queue, FIXED_DT, 0.02, &shapes, None);
+    fluid.write_emitter_uniform(&queue, FIXED_DT, &emitters);
+    fluid.write_step_uniforms(&queue, FIXED_DT, 0.50, 1.20, 0.14, SourceUniform::default());
+
+    let n = dims.vel_n as usize;
+    let measure = |fluid: &GpuFluid| {
+        let u: Vec<f32> = readback_vec(&device, &queue, fluid.buffers.u.read(), dims.u_faces());
+        let v: Vec<f32> = readback_vec(&device, &queue, fluid.buffers.v.read(), dims.v_faces());
+        let p: Vec<f32> = readback_vec(&device, &queue, &fluid.buffers.p, dims.vel_cells());
+        let th: Vec<[f32; 4]> = readback_vec(
+            &device,
+            &queue,
+            fluid.buffers.temperature.read(),
+            dims.vel_cells(),
+        );
+        let mut mu = 0.0_f32;
+        let mut mv = 0.0_f32;
+        let mut mp = 0.0_f32;
+        let mut mt = 0.0_f32;
+        for j in 0..n {
+            for i in 0..=n {
+                mu = mu.max((u[j * (n + 1) + i] + u[j * (n + 1) + (n - i)]).abs());
+            }
+            for i in 0..n {
+                let m = n - 1 - i;
+                mp = mp.max((p[j * n + i] - p[j * n + m]).abs());
+                mt = mt.max((th[j * n + i][0] - th[j * n + m][0]).abs());
+            }
+        }
+        for j in 0..=n {
+            for i in 0..n {
+                mv = mv.max((v[j * n + i] - v[j * n + (n - 1 - i)]).abs());
+            }
+        }
+        (mu, mv, mp, mt)
+    };
+
+    // First step must be bit-exact symmetric across u, v, p, and temperature.
+    let mut enc = device.create_command_encoder(&Default::default());
+    fluid.encode_step(&mut enc, 0.50, 1.20, false);
+    queue.submit(std::iter::once(enc.finish()));
+    let (u1, v1, p1, t1) = measure(&fluid);
+    assert!(
+        u1 == 0.0 && v1 == 0.0 && p1 == 0.0 && t1 == 0.0,
+        "first step should be bit-exact mirror symmetric: u={u1:.3e}, v={v1:.3e}, p={p1:.3e}, t={t1:.3e}"
+    );
+
+    // After 120 active burning steps with vorticity confinement & buoyancy, symmetry remains ~1e-6.
+    let mut enc = device.create_command_encoder(&Default::default());
+    for _ in 0..119 {
+        fluid.encode_step(&mut enc, 0.50, 1.20, false);
+    }
+    queue.submit(std::iter::once(enc.finish()));
+    let (u120, v120, p120, t120) = measure(&fluid);
+    assert!(
+        u120 < 2e-5 && v120 < 2e-5 && p120 < 2e-5 && t120 < 5e-5,
+        "symmetric Bunsen flame drifted after 120 steps: u={u120:.3e}, v={v120:.3e}, p={p120:.3e}, t={t120:.3e}"
+    );
+}

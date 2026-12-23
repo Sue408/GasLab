@@ -56,24 +56,28 @@ fn rbgs_step(gid: vec3<u32>, color: u32) {
         return;
     }
 
-    var sum_p = 0.0;
+    var pl = 0.0;
+    var pr = 0.0;
+    var pu = 0.0;
+    var pd = 0.0;
     var count = 0.0;
     if i > 0u && !is_solid(i - 1u, j) {
-        sum_p += p_field[j * n + (i - 1u)];
+        pl = p_field[j * n + (i - 1u)];
         count += 1.0;
     }
     if i + 1u < n && !is_solid(i + 1u, j) {
-        sum_p += p_field[j * n + (i + 1u)];
+        pr = p_field[j * n + (i + 1u)];
         count += 1.0;
     }
     if j > 0u && !is_solid(i, j - 1u) {
-        sum_p += p_field[(j - 1u) * n + i];
+        pu = p_field[(j - 1u) * n + i];
         count += 1.0;
     }
     if j + 1u < n && !is_solid(i, j + 1u) {
-        sum_p += p_field[(j + 1u) * n + i];
+        pd = p_field[(j + 1u) * n + i];
         count += 1.0;
     }
+    let sum_p = (pl + pr) + (pu + pd);
     // Open Outflow segments enforce face-centered Dirichlet p = 0 (ghost p = -p_cell -> diag += 2).
     if i == 0u && is_outflow(0u, j, n) {
         count += 2.0;

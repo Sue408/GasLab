@@ -250,7 +250,7 @@ fn apply_vorticity_faces(@builtin(global_invocation_id) gid: vec3<u32>) {
         let spd = length(vec2<f32>(u_field[u_idx], 0.5 * (cell_v(i - 1u, j) + cell_v(i, j))));
         let gate = smoothstep(0.015, 0.12, spd);
         if gate > 0.0 {
-            var fx = 0.0;
+            var fx_terms = vec2<f32>(0.0, 0.0);
             for (var k = 0u; k < 2u; k += 1u) {
                 let cx = i - 1u + k;
                 if cx > 0u && cx < n - 1u {
@@ -260,9 +260,10 @@ fn apply_vorticity_faces(@builtin(global_invocation_id) gid: vec3<u32>) {
                     let wd = abs(omega_field[(j + 1u) * n + cx]);
                     let g = vec2<f32>(wr - wl, wd - wu);
                     let len = length(g);
-                    fx += 0.5 * (g.y / (len + 0.5)) * omega_field[j * n + cx];
+                    fx_terms[k] = 0.5 * (g.y / (len + 0.5)) * omega_field[j * n + cx];
                 }
             }
+            let fx = fx_terms.x + fx_terms.y;
             u_field[u_idx] += params.vorticity_eps * gate * params.dx * fx * params.dt;
         }
     }

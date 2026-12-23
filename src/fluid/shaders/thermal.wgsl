@@ -37,111 +37,118 @@ const T_IGNITION: f32 = 0.85;
 @group(0) @binding(7) var<storage, read> solid_fraction: array<f32>;
 @group(0) @binding(8) var<uniform> bc: BoundaryUniform;
 
-fn is_open_edge(edge: u32, t: f32) -> bool {
-    let k = min(u32(floor(clamp(t, 0.0, 0.999999) * 64.0)), 63u);
+struct SymSpan {
+    i0: u32,
+    i1: u32,
+    w0: f32,
+    w1: f32,
+};
+
+fn sym_cell_idx(rel: f32, n: u32) -> u32 {
+    let h = n >> 1u;
+    let a = min(u32(floor(abs(rel) * f32(n))), h - 1u);
+    return select((h - 1u) - a, h + a, rel >= 0.0);
+}
+
+fn sym_cell_span(off: f32, n: u32) -> SymSpan {
+    let h = n >> 1u;
+    let abs_off = abs(off);
+    if abs_off <= 0.5 {
+        return SymSpan(h - 1u, h, 0.5 - off, 0.5 + off);
+    }
+    let a = clamp(abs_off - 0.5, 0.0, f32(h - 1u));
+    let k = min(u32(floor(a)), h - 1u);
+    let k1 = min(k + 1u, h - 1u);
+    let frac = a - f32(k);
+    if off >= 0.0 {
+        return SymSpan(h + k, h + k1, 1.0 - frac, frac);
+    }
+    return SymSpan((h - 1u) - k, (h - 1u) - k1, 1.0 - frac, frac);
+}
+
+fn sym_face_span(off: f32, n: u32) -> SymSpan {
+    let h = n >> 1u;
+    let a = clamp(abs(off), 0.0, f32(h));
+    let k = min(u32(floor(a)), h);
+    let k1 = min(k + 1u, h);
+    let frac = a - f32(k);
+    if off >= 0.0 {
+        return SymSpan(h + k, h + k1, 1.0 - frac, frac);
+    }
+    return SymSpan(h - k, h - k1, 1.0 - frac, frac);
+}
+
+fn is_open_edge_rel(edge: u32, rel_t: f32) -> bool {
+    let a = min(u32(floor(abs(rel_t) * 64.0)), 31u);
+    let k = select(31u - a, 32u + a, rel_t >= 0.0);
     let raw = bc.bins[k][edge];
     return raw < 0.0 || (raw > 0.0 && (bc.flags & 1u) != 0u);
 }
 
-fn crossed_open_edge(p: vec2<f32>) -> bool {
-    return (p.x < 0.0 && is_open_edge(0u, p.y))
-        || (p.x > 1.0 && is_open_edge(1u, p.y))
-        || (p.y < 0.0 && is_open_edge(2u, p.x))
-        || (p.y > 1.0 && is_open_edge(3u, p.x));
+fn crossed_open_edge_rel(rel: vec2<f32>) -> bool {
+    return (rel.x < -0.5 && is_open_edge_rel(0u, rel.y))
+        || (rel.x > 0.5 && is_open_edge_rel(1u, rel.y))
+        || (rel.y < -0.5 && is_open_edge_rel(2u, rel.x))
+        || (rel.y > 0.5 && is_open_edge_rel(3u, rel.x));
 }
 
 fn is_solid(i: u32, j: u32) -> bool {
     return solid_fraction[j * params.vel_n + i] >= FULL_SOLID;
 }
 
-fn is_solid_pos(pos: vec2<f32>) -> bool {
+fn is_solid_rel(rel: vec2<f32>) -> bool {
     let n = params.vel_n;
-    let i = min(u32(floor(clamp(pos.x, 0.0, 0.999999) * f32(n))), n - 1u);
-    let j = min(u32(floor(clamp(pos.y, 0.0, 0.999999) * f32(n))), n - 1u);
-    return is_solid(i, j);
+    return is_solid(sym_cell_idx(rel.x, n), sym_cell_idx(rel.y, n));
 }
 
-fn sample_vel(pos: vec2<f32>) -> vec2<f32> {
+fn sample_vel_rel(rel: vec2<f32>) -> vec2<f32> {
     let n = params.vel_n;
-    let dx = params.dx;
-
-    let ux = clamp(pos.x / dx, 0.0, f32(n));
-    let uy = clamp(pos.y / dx - 0.5, 0.0, f32(n - 1u));
-    let ui0 = u32(floor(ux));
-    let uj0 = u32(floor(uy));
-    let ui1 = min(ui0 + 1u, n);
-    let uj1 = min(uj0 + 1u, n - 1u);
-    let utx = ux - f32(ui0);
-    let uty = uy - f32(uj0);
+    let fn_f = f32(n);
+    let ux = sym_face_span(rel.x * fn_f, n);
+    let uy = sym_cell_span(rel.y * fn_f, n);
     let u_stride = n + 1u;
-    let u_val = mix(
-        mix(u_field[uj0 * u_stride + ui0], u_field[uj0 * u_stride + ui1], utx),
-        mix(u_field[uj1 * u_stride + ui0], u_field[uj1 * u_stride + ui1], utx),
-        uty,
-    );
+    let ur0 = u_field[uy.i0 * u_stride + ux.i0] * ux.w0 + u_field[uy.i0 * u_stride + ux.i1] * ux.w1;
+    let ur1 = u_field[uy.i1 * u_stride + ux.i0] * ux.w0 + u_field[uy.i1 * u_stride + ux.i1] * ux.w1;
+    let u_val = ur0 * uy.w0 + ur1 * uy.w1;
 
-    let vx = clamp(pos.x / dx - 0.5, 0.0, f32(n - 1u));
-    let vy = clamp(pos.y / dx, 0.0, f32(n));
-    let vi0 = u32(floor(vx));
-    let vj0 = u32(floor(vy));
-    let vi1 = min(vi0 + 1u, n - 1u);
-    let vj1 = min(vj0 + 1u, n);
-    let vtx = vx - f32(vi0);
-    let vty = vy - f32(vj0);
-    let v_val = mix(
-        mix(v_field[vj0 * n + vi0], v_field[vj0 * n + vi1], vtx),
-        mix(v_field[vj1 * n + vi0], v_field[vj1 * n + vi1], vtx),
-        vty,
-    );
+    let vx = sym_cell_span(rel.x * fn_f, n);
+    let vy = sym_face_span(rel.y * fn_f, n);
+    let vr0 = v_field[vy.i0 * n + vx.i0] * vx.w0 + v_field[vy.i0 * n + vx.i1] * vx.w1;
+    let vr1 = v_field[vy.i1 * n + vx.i0] * vx.w0 + v_field[vy.i1 * n + vx.i1] * vx.w1;
+    let v_val = vr0 * vy.w0 + vr1 * vy.w1;
 
     return vec2<f32>(u_val, v_val);
 }
 
-fn trace_rk2_raw(pos: vec2<f32>, dt: f32) -> vec2<f32> {
-    let v0 = sample_vel(pos);
-    let mid_raw = pos - 0.5 * dt * v0;
-    let mid = clamp(mid_raw, vec2<f32>(0.0), vec2<f32>(1.0));
-    if is_solid_pos(mid) {
-        return pos;
+fn trace_rk2_rel(rel: vec2<f32>, dt: f32) -> vec2<f32> {
+    let v0 = sample_vel_rel(rel);
+    let mid_raw = rel - 0.5 * dt * v0;
+    let mid = clamp(mid_raw, vec2<f32>(-0.5), vec2<f32>(0.5));
+    if is_solid_rel(mid) {
+        return rel;
     }
-    let vm = sample_vel(mid);
-    let back_raw = pos - dt * vm;
-    let back = clamp(back_raw, vec2<f32>(0.0), vec2<f32>(1.0));
-    return select(back_raw, mid, is_solid_pos(back));
+    let vm = sample_vel_rel(mid);
+    let back_raw = rel - dt * vm;
+    let back = clamp(back_raw, vec2<f32>(-0.5), vec2<f32>(0.5));
+    return select(back_raw, mid, is_solid_rel(back));
 }
 
-fn sample_th_in(pos: vec2<f32>) -> vec2<f32> {
+fn sample_th_in_rel(rel: vec2<f32>) -> vec2<f32> {
     let n = params.vel_n;
-    let fx = clamp(pos.x / params.dx - 0.5, 0.0, f32(n - 1u));
-    let fy = clamp(pos.y / params.dx - 0.5, 0.0, f32(n - 1u));
-    let i0 = u32(floor(fx));
-    let j0 = u32(floor(fy));
-    let i1 = min(i0 + 1u, n - 1u);
-    let j1 = min(j0 + 1u, n - 1u);
-    let tx = fx - f32(i0);
-    let ty = fy - f32(j0);
-    return mix(
-        mix(temp_in[j0 * n + i0].xy, temp_in[j0 * n + i1].xy, tx),
-        mix(temp_in[j1 * n + i0].xy, temp_in[j1 * n + i1].xy, tx),
-        ty,
-    );
+    let sx = sym_cell_span(rel.x * f32(n), n);
+    let sy = sym_cell_span(rel.y * f32(n), n);
+    let top = temp_in[sy.i0 * n + sx.i0].xy * sx.w0 + temp_in[sy.i0 * n + sx.i1].xy * sx.w1;
+    let bot = temp_in[sy.i1 * n + sx.i0].xy * sx.w0 + temp_in[sy.i1 * n + sx.i1].xy * sx.w1;
+    return top * sy.w0 + bot * sy.w1;
 }
 
-fn sample_th_hat(pos: vec2<f32>) -> vec2<f32> {
+fn sample_th_hat_rel(rel: vec2<f32>) -> vec2<f32> {
     let n = params.vel_n;
-    let fx = clamp(pos.x / params.dx - 0.5, 0.0, f32(n - 1u));
-    let fy = clamp(pos.y / params.dx - 0.5, 0.0, f32(n - 1u));
-    let i0 = u32(floor(fx));
-    let j0 = u32(floor(fy));
-    let i1 = min(i0 + 1u, n - 1u);
-    let j1 = min(j0 + 1u, n - 1u);
-    let tx = fx - f32(i0);
-    let ty = fy - f32(j0);
-    return mix(
-        mix(temp_hat[j0 * n + i0].xy, temp_hat[j0 * n + i1].xy, tx),
-        mix(temp_hat[j1 * n + i0].xy, temp_hat[j1 * n + i1].xy, tx),
-        ty,
-    );
+    let sx = sym_cell_span(rel.x * f32(n), n);
+    let sy = sym_cell_span(rel.y * f32(n), n);
+    let top = temp_hat[sy.i0 * n + sx.i0].xy * sx.w0 + temp_hat[sy.i0 * n + sx.i1].xy * sx.w1;
+    let bot = temp_hat[sy.i1 * n + sx.i0].xy * sx.w0 + temp_hat[sy.i1 * n + sx.i1].xy * sx.w1;
+    return top * sy.w0 + bot * sy.w1;
 }
 
 // Boussinesq buoyancy: y points down, so hot (T > 0) accelerates upward (-y) and cold sinks (+y).
@@ -167,12 +174,16 @@ fn temp_advect_forward(@builtin(global_invocation_id) gid: vec3<u32>) {
     if gid.x >= n || gid.y >= n {
         return;
     }
-    let pos = vec2<f32>((f32(gid.x) + 0.5) * params.dx, (f32(gid.y) + 0.5) * params.dx);
-    let raw_back = trace_rk2_raw(pos, params.dt);
+    let half_n = 0.5 * f32(n);
+    let rel = vec2<f32>(
+        (f32(gid.x) - half_n + 0.5) * params.dx,
+        (f32(gid.y) - half_n + 0.5) * params.dx,
+    );
+    let raw_back = trace_rk2_rel(rel, params.dt);
     let val = select(
-        sample_th_in(clamp(raw_back, vec2<f32>(0.0), vec2<f32>(1.0))),
+        sample_th_in_rel(clamp(raw_back, vec2<f32>(-0.5), vec2<f32>(0.5))),
         vec2<f32>(0.0),
-        crossed_open_edge(raw_back),
+        crossed_open_edge_rel(raw_back),
     );
     temp_hat[gid.y * n + gid.x] = vec4<f32>(val, 0.0, 0.0);
 }
@@ -183,12 +194,16 @@ fn temp_advect_backward(@builtin(global_invocation_id) gid: vec3<u32>) {
     if gid.x >= n || gid.y >= n {
         return;
     }
-    let pos = vec2<f32>((f32(gid.x) + 0.5) * params.dx, (f32(gid.y) + 0.5) * params.dx);
-    let raw_fwd = trace_rk2_raw(pos, -params.dt);
+    let half_n = 0.5 * f32(n);
+    let rel = vec2<f32>(
+        (f32(gid.x) - half_n + 0.5) * params.dx,
+        (f32(gid.y) - half_n + 0.5) * params.dx,
+    );
+    let raw_fwd = trace_rk2_rel(rel, -params.dt);
     let val = select(
-        sample_th_hat(clamp(raw_fwd, vec2<f32>(0.0), vec2<f32>(1.0))),
+        sample_th_hat_rel(clamp(raw_fwd, vec2<f32>(-0.5), vec2<f32>(0.5))),
         temp_in[gid.y * n + gid.x].xy,
-        crossed_open_edge(raw_fwd),
+        crossed_open_edge_rel(raw_fwd),
     );
     temp_back[gid.y * n + gid.x] = vec4<f32>(val, 0.0, 0.0);
 }
@@ -204,24 +219,24 @@ fn temp_maccormack_combine(@builtin(global_invocation_id) gid: vec3<u32>) {
         temp_out[idx] = vec4<f32>(0.0);
         return;
     }
-    let pos = vec2<f32>((f32(gid.x) + 0.5) * params.dx, (f32(gid.y) + 0.5) * params.dx);
-    let raw_back = trace_rk2_raw(pos, params.dt);
-    if crossed_open_edge(raw_back) {
+    let half_n = 0.5 * f32(n);
+    let rel = vec2<f32>(
+        (f32(gid.x) - half_n + 0.5) * params.dx,
+        (f32(gid.y) - half_n + 0.5) * params.dx,
+    );
+    let raw_back = trace_rk2_rel(rel, params.dt);
+    if crossed_open_edge_rel(raw_back) {
         temp_out[idx] = vec4<f32>(0.0);
         return;
     }
-    let back = clamp(raw_back, vec2<f32>(0.0), vec2<f32>(1.0));
-    let fx = clamp(back.x / params.dx - 0.5, 0.0, f32(n - 1u));
-    let fy = clamp(back.y / params.dx - 0.5, 0.0, f32(n - 1u));
-    let i0 = u32(floor(fx));
-    let j0 = u32(floor(fy));
-    let i1 = min(i0 + 1u, n - 1u);
-    let j1 = min(j0 + 1u, n - 1u);
+    let back = clamp(raw_back, vec2<f32>(-0.5), vec2<f32>(0.5));
+    let sx = sym_cell_span(back.x * f32(n), n);
+    let sy = sym_cell_span(back.y * f32(n), n);
 
-    let v00 = temp_in[j0 * n + i0].xy;
-    let v10 = temp_in[j0 * n + i1].xy;
-    let v01 = temp_in[j1 * n + i0].xy;
-    let v11 = temp_in[j1 * n + i1].xy;
+    let v00 = temp_in[sy.i0 * n + sx.i0].xy;
+    let v10 = temp_in[sy.i0 * n + sx.i1].xy;
+    let v01 = temp_in[sy.i1 * n + sx.i0].xy;
+    let v11 = temp_in[sy.i1 * n + sx.i1].xy;
     let lo = min(min(v00, v10), min(v01, v11));
     let hi = max(max(v00, v10), max(v01, v11));
 
@@ -238,7 +253,7 @@ fn temp_maccormack_combine(@builtin(global_invocation_id) gid: vec3<u32>) {
     let vr = select(temp_hat[gid.y * n + ip].xy, vc, is_solid(ip, gid.y));
     let vu = select(temp_hat[jm * n + gid.x].xy, vc, is_solid(gid.x, jm));
     let vd = select(temp_hat[jp * n + gid.x].xy, vc, is_solid(gid.x, jp));
-    let lap = vl + vr + vu + vd - 4.0 * vc;
+    let lap = ((vl + vr) + (vu + vd)) - 4.0 * vc;
 
     let inv_dx2 = 1.0 / (params.dx * params.dx);
     let alpha_t = min(2.4e-4 * params.dt * inv_dx2, 0.18);

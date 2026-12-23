@@ -49,6 +49,7 @@ pub struct GpuFluid {
     readback: StatsReadback,
     pub pressure_solver: PressureSolverKind,
     pub rbgs_iters: u32,
+    rbgs_flip: bool,
     pub boundary: BoundaryConfig,
 }
 
@@ -101,6 +102,7 @@ impl GpuFluid {
             readback,
             pressure_solver: PressureSolverKind::Multigrid,
             rbgs_iters: DEFAULT_RBGS_ITERS,
+            rbgs_flip: false,
             boundary: BoundaryConfig::closed(),
         }
     }
@@ -131,12 +133,8 @@ impl GpuFluid {
 
     pub fn clear_tracer(&self, encoder: &mut wgpu::CommandEncoder) {
         self.buffers.clear_tracer(encoder);
-        self.thermal.encode_clear_channel(
-            encoder,
-            self.buffers.dims.vel_n,
-            self.vel_swap_index(),
-            true,
-        );
+        let (n, vs) = (self.buffers.dims.vel_n, self.vel_swap_index());
+        self.thermal.encode_clear_channel(encoder, n, vs, true);
     }
 
     pub fn clear_flow(&self, encoder: &mut wgpu::CommandEncoder) {
@@ -144,12 +142,8 @@ impl GpuFluid {
     }
 
     pub fn clear_temperature(&self, encoder: &mut wgpu::CommandEncoder) {
-        self.thermal.encode_clear_channel(
-            encoder,
-            self.buffers.dims.vel_n,
-            self.vel_swap_index(),
-            false,
-        );
+        let (n, vs) = (self.buffers.dims.vel_n, self.vel_swap_index());
+        self.thermal.encode_clear_channel(encoder, n, vs, false);
     }
 
     pub fn clear_solids(&self, encoder: &mut wgpu::CommandEncoder) {
@@ -361,11 +355,17 @@ impl GpuFluid {
                     self.multigrid.encode_solve(&mut pass);
                 }
                 PressureSolverKind::Rbgs => {
+                    let (p0, p1) = if self.rbgs_flip {
+                        (&self.pipelines.rbgs_black, &self.pipelines.rbgs_red)
+                    } else {
+                        (&self.pipelines.rbgs_red, &self.pipelines.rbgs_black)
+                    };
+                    self.rbgs_flip = !self.rbgs_flip;
                     pass.set_bind_group(0, &self.pipelines.rbgs_bg, &[]);
                     for _ in 0..self.rbgs_iters {
-                        pass.set_pipeline(&self.pipelines.rbgs_red);
+                        pass.set_pipeline(p0);
                         pass.dispatch_workgroups(wg_vel, wg_vel, 1);
-                        pass.set_pipeline(&self.pipelines.rbgs_black);
+                        pass.set_pipeline(p1);
                         pass.dispatch_workgroups(wg_vel, wg_vel, 1);
                     }
                 }
