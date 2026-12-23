@@ -82,7 +82,7 @@ pub fn draw_floating_dock(
         pal.accent_stroke
     };
     let shadow = Palette::floating_shadow();
-    let compact = layout.center_stage.w < 640.0;
+    let compact = layout.center_stage.w < 720.0;
 
     let mut clear_btn_pos = anchor;
 

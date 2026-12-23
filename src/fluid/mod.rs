@@ -21,6 +21,8 @@ mod tests_extra;
 #[cfg(test)]
 mod tests_m1;
 #[cfg(test)]
+mod tests_m2;
+#[cfg(test)]
 mod tests_mg;
 #[cfg(test)]
 mod tests_solid;
@@ -83,6 +85,7 @@ pub struct GpuFluid {
     pub boundary: BoundaryConfig,
     pub domain_m: f32,
     pub diff_substeps: u32,
+    pub tracer_single_pass: bool,
 }
 
 fn make_uniform_buf<T>(device: &wgpu::Device, label: &str) -> wgpu::Buffer {
@@ -156,6 +159,7 @@ impl GpuFluid {
             boundary: BoundaryConfig::closed(),
             domain_m: 1.0,
             diff_substeps: 2,
+            tracer_single_pass: false,
         }
     }
 

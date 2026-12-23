@@ -43,6 +43,7 @@ fn select_tool(c: &mut ActionCtx<'_>, kind: ToolKind) {
     c.scene.clear_solid_velocities();
     c.scene.retain_selection_for_tool(kind);
     *c.prev_sim_uv = None;
+    c.projects.invalidate_active();
 }
 
 pub fn apply_ui_action(action: UiAction, c: &mut ActionCtx<'_>) -> bool {

@@ -268,4 +268,79 @@ pub fn draw_display_contents(
             }
         });
     });
+
+    let active = u32::from(sim.approx_tracer_single_pass)
+        + u32::from(sim.approx_tracer_once_per_frame)
+        + u32::from(sim.approx_hdr_half_res)
+        + u32::from(sim.approx_visual_f16);
+    let badge = if active == 0 {
+        "All off".to_owned()
+    } else {
+        format!("{active} active")
+    };
+    surface_card(ui, pal, "Approximation", Some(&badge), |ui| {
+        approx_toggle(
+            ui,
+            pal,
+            "Single-pass tracer",
+            "Replaces 3-pass BFECC smoke advection with one visual pass.",
+            &mut sim.approx_tracer_single_pass,
+            true,
+        );
+        approx_toggle(
+            ui,
+            pal,
+            "Tracer once per frame",
+            "Updates visual smoke only on the final substep of a frame.",
+            &mut sim.approx_tracer_once_per_frame,
+            true,
+        );
+        approx_toggle(
+            ui,
+            pal,
+            "Half-res HDR bloom",
+            "Renders HDR/bloom at half resolution and upsamples for display.",
+            &mut sim.approx_hdr_half_res,
+            true,
+        );
+        approx_toggle(
+            ui,
+            pal,
+            "f16 scalar storage",
+            "Unavailable: 16-bit storage is not enabled on this backend.",
+            &mut sim.approx_visual_f16,
+            false,
+        );
+        ui.label(
+            RichText::new("Visual only. Physics grid, timing, and default accuracy are unchanged.")
+                .size(11.0)
+                .color(pal.faint),
+        );
+    });
+}
+
+fn approx_toggle(
+    ui: &mut Ui,
+    pal: Palette,
+    label: &str,
+    description: &str,
+    value: &mut bool,
+    enabled: bool,
+) {
+    ui.horizontal(|ui| {
+        ui.vertical(|ui| {
+            ui.label(RichText::new(label).size(12.0).color(pal.text));
+            ui.label(RichText::new(description).size(10.5).color(pal.faint));
+        });
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if enabled {
+                let label = if *value { "On" } else { "Off" };
+                if seg_btn(ui, pal, label, *value, vec2(52.0, 24.0)) {
+                    *value = !*value;
+                }
+            } else {
+                ui.label(RichText::new("Unavailable").size(11.0).color(pal.faint));
+            }
+        });
+    });
 }

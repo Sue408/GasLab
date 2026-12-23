@@ -21,7 +21,7 @@ impl GpuFluid {
         buoyancy: f32,
         has_source: bool,
     ) {
-        self.encode_step_profiled(encoder, vorticity_eps, buoyancy, has_source, None);
+        self.encode_step_core(encoder, vorticity_eps, buoyancy, has_source, true, None);
     }
 
     pub fn encode_step_profiled(
@@ -30,6 +30,36 @@ impl GpuFluid {
         vorticity_eps: f32,
         buoyancy: f32,
         has_source: bool,
+        ts: Option<StepTsWriter<'_>>,
+    ) {
+        self.encode_step_core(encoder, vorticity_eps, buoyancy, has_source, true, ts);
+    }
+
+    pub fn encode_step_visual(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        vorticity_eps: f32,
+        buoyancy: f32,
+        has_source: bool,
+        update_tracer: bool,
+    ) {
+        self.encode_step_core(
+            encoder,
+            vorticity_eps,
+            buoyancy,
+            has_source,
+            update_tracer,
+            None,
+        );
+    }
+
+    fn encode_step_core(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        vorticity_eps: f32,
+        buoyancy: f32,
+        has_source: bool,
+        update_tracer: bool,
         ts: Option<StepTsWriter<'_>>,
     ) {
         debug_assert_eq!(
@@ -99,8 +129,8 @@ impl GpuFluid {
             }
         }
 
-        // 2. Shared post-step: 1024^2 OKLab tracer advection -> swap tracer
-        {
+        // 2. Shared post-step: OKLab tracer advection -> swap tracer
+        if update_tracer {
             let vs = self.vel_swap_index();
             let ts_idx = self.tracer_swap_index();
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -108,14 +138,21 @@ impl GpuFluid {
                 timestamp_writes: ts_w(9),
             });
             pass.set_bind_group(0, &self.pipelines.dye_bgs[vs][ts_idx], &[]);
-            pass.set_pipeline(&self.pipelines.dye_forward);
-            pass.dispatch_workgroups(wg_tracer, wg_tracer, 1);
-            pass.set_pipeline(&self.pipelines.dye_backward);
-            pass.dispatch_workgroups(wg_tracer, wg_tracer, 1);
-            pass.set_pipeline(&self.pipelines.dye_combine);
-            pass.dispatch_workgroups(wg_tracer, wg_tracer, 1);
+            if self.tracer_single_pass {
+                pass.set_pipeline(&self.pipelines.dye_single);
+                pass.dispatch_workgroups(wg_tracer, wg_tracer, 1);
+            } else {
+                pass.set_pipeline(&self.pipelines.dye_forward);
+                pass.dispatch_workgroups(wg_tracer, wg_tracer, 1);
+                pass.set_pipeline(&self.pipelines.dye_backward);
+                pass.dispatch_workgroups(wg_tracer, wg_tracer, 1);
+                pass.set_pipeline(&self.pipelines.dye_combine);
+                pass.dispatch_workgroups(wg_tracer, wg_tracer, 1);
+            }
+            self.buffers.tracer.swap();
+        } else {
+            stamp_skipped_pass(encoder, ts, 9);
         }
-        self.buffers.tracer.swap();
 
         // 3. Shared post-step: clean residual fields inside full solids (s >= 0.98)
         if self.solid_active {

@@ -136,8 +136,10 @@ impl Renderer {
             .is_some_and(|p| p.view_mode == 0 && p.bloom > 0.001 && (p.flags & 256) == 0);
         if bloom_active {
             let main_p = panel_uniforms[0];
-            let hdr_w = main_p.rect_px[2].round().max(32.0) as u32;
-            let hdr_h = main_p.rect_px[3].round().max(32.0) as u32;
+            let half_res = (main_p.flags & 512) != 0;
+            let scale = if half_res { 0.5 } else { 1.0 };
+            let hdr_w = (main_p.rect_px[2].round() * scale).max(32.0) as u32;
+            let hdr_h = (main_p.rect_px[3].round() * scale).max(32.0) as u32;
             self.bloom.ensure_targets(device, hdr_w, hdr_h);
             if let Some((hdr_view, _, _)) = self.bloom.hdr_target() {
                 let mut hdr_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {

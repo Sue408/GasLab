@@ -962,13 +962,6 @@
         <span class="value" id="simValue">120</span><span class="unit">Hz</span>
       </div>
 
-      <div class="speed-group" id="speedGroup" aria-label="Simulation speed">
-        <button data-speed="0.5">0.5×</button>
-        <button data-speed="1" class="active">1×</button>
-        <button data-speed="2">2×</button>
-        <button data-speed="4">4×</button>
-      </div>
-
       <button class="icon-btn primary" id="playBtn" aria-pressed="false" title="Pause / resume (Space)">
         <svg id="playIcon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 5h3.5v14H7V5Zm6.5 0H17v14h-3.5V5Z"/></svg>
         <span class="btn-label" id="playLabel">Pause</span>
@@ -1452,7 +1445,7 @@
   }
   selectTool("tracer");
 
-  /* ---------- Play / speed ---------- */
+  /* ---------- Play / pause ---------- */
   const playBtn = document.getElementById("playBtn");
   const playLabel = document.getElementById("playLabel");
   const playIcon = document.getElementById("playIcon");
@@ -1470,15 +1463,6 @@
     document.querySelector(".status-dot").style.boxShadow = paused ? "none" : "0 0 10px rgba(98, 234, 211, 0.9)";
   }
   playBtn.addEventListener("click", () => setPaused(!paused));
-
-  let speed = 1;
-  const speedButtons = [...document.querySelectorAll("#speedGroup button")];
-  speedButtons.forEach(btn => btn.addEventListener("click", () => {
-    speedButtons.forEach(b => b.classList.remove("active"));
-    btn.classList.add("active");
-    speed = Number(btn.dataset.speed);
-    if (!paused) simValue.textContent = String(Math.round(120 * speed));
-  }));
 
   /* ---------- Diagnostics swap ---------- */
   const mainView = document.getElementById("mainView");
@@ -1610,7 +1594,7 @@
       const jitter = 59.8 + Math.random() * 0.5;
       fps.textContent = jitter.toFixed(1);
       // keep the numbers alive without pretending to be a real profiler
-      document.getElementById("simValue").textContent = String(Math.round(120 * speed));
+      document.getElementById("simValue").textContent = "120";
     }
     void dt;
   }, 900);

@@ -154,3 +154,47 @@ fn maccormack_combine(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     tracer_out[idx] = vec4<f32>(l_pre, a_pre, b_pre, smoke);
 }
+
+@compute @workgroup_size(16, 16)
+fn advect_single_pass(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let tn = params.tracer_n;
+    if gid.x >= tn || gid.y >= tn {
+        return;
+    }
+    let idx = gid.y * tn + gid.x;
+    let tdx = 1.0 / f32(tn);
+    let half_tn = 0.5 * f32(tn);
+    let rel = vec2<f32>((f32(gid.x) - half_tn + 0.5) * tdx, (f32(gid.y) - half_tn + 0.5) * tdx);
+    if is_solid_rel(rel) {
+        tracer_out[idx] = vec4<f32>(0.0);
+        return;
+    }
+    let raw_back = trace_rk2_rel(rel, params.dt);
+    if crossed_open_edge_rel(raw_back) {
+        tracer_out[idx] = vec4<f32>(0.0);
+        return;
+    }
+    let sampled = sample_tracer_in_rel(clamp(raw_back, vec2<f32>(-0.5), vec2<f32>(0.5)));
+    var smoke = max(0.0, sampled.w);
+    var l_pre = clamp(sampled.x, 0.0, smoke);
+    let max_ab = 0.45 * smoke;
+    var a_pre = clamp(sampled.y, -max_ab, max_ab);
+    var b_pre = clamp(sampled.z, -max_ab, max_ab);
+
+    let vn = params.vel_n;
+    let si = sym_cell_idx(rel.x, vn);
+    let sj = sym_cell_idx(rel.y, vn);
+    let burn_rate = select(max(temp_field[sj * vn + si].z, 0.0), 0.0, params.solver_mode == 1u);
+    if burn_rate > 0.02 && smoke < 0.60 {
+        let soot_add = min(0.60 - smoke, burn_rate * params.dt * 0.24);
+        l_pre += 0.24 * soot_add;
+        a_pre += 0.004 * soot_add;
+        b_pre += 0.008 * soot_add;
+        smoke += soot_add;
+    }
+    if smoke < 1e-6 {
+        tracer_out[idx] = vec4<f32>(0.0);
+        return;
+    }
+    tracer_out[idx] = vec4<f32>(l_pre, a_pre, b_pre, smoke);
+}

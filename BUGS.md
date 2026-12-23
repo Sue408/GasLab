@@ -68,7 +68,7 @@
 - **后果**：画布按下后拖出窗口并在窗口外松手，回到画布后仍处于按下状态，会持续喷烟 / 继续拖拽 / 继续绘制边界；Alt+Tab 失焦同理。
 - **修复方向**：在 `CursorLeft` 和 `WindowEvent::Focused(false)` 调用 `canvas_input.cancel_interaction()`、清 `prev_sim_uv` 并结束当前 drag。
 
-### [~] BUG-07 选中发射器时 Inspector 每帧把半径夹回 8–48 px，覆盖滚轮与预设
+### [x] BUG-07 选中发射器时 Inspector 每帧把半径夹回 8–48 px，覆盖滚轮与预设
 
 - **位置**：`src/ui/inspector.rs:234-236`；`src/input.rs:226-233`；`src/fluid/emitter.rs:314-316`
 - **现象**：滚轮允许把半径调到 `0.008..0.16 UV`，但 Inspector 每帧计算 `r_px = (radius_uv * sim_side).clamp(8.0, 48.0)` 后无条件 `set_radius_uv(r_px / sim_side)`。
@@ -86,13 +86,13 @@
 - **后果**：同一帧可能混用两个版本的状态；`active_preset` 无法准确失效；交互层难写单元测试；违反 `docs/design.md` 中“`ui/` 只发动作”的分层约定。
 - **修复方向**：统一收敛为显式 Action / 帧边界 reducer；`ui/` 只读快照并发出动作，不回写 `&mut SimConfig` / `&mut SceneObjects`。
 
-### [ ] BUG-09 `active_preset` 高亮与实际场景不同步
+### [x] BUG-09 `active_preset` 高亮与实际场景不同步
 
 - **位置**：`src/actions.rs:42-48`；`src/app.rs:202-214`；`src/ui/presets_ui.rs:79-89`；`src/ui/panels.rs:258-323`；`src/ui/inspector.rs:44-242`
 - **现象**：`active_preset` 只在 `LoadPreset` 设置、`R` 的 `reset_all` 清除；加载预设后使用 `X/B/E/C`、改形状/发射器/边界、切换求解器或改分辨率，Presets 抽屉仍高亮旧预设。
 - **修复方向**：任何会修改场景/物理配置的动作统一清空 `active_preset`（集中 reducer 或 scene revision 机制）。
 
-### [ ] BUG-10 缺少设计文档/UI Demo 规定的速度控制与 sim Hz 读数
+### [~] BUG-10 缺少设计文档/UI Demo 规定的速度控制与 sim Hz 读数
 
 - **位置**：`src/app.rs:100-107`；`src/config.rs:139-172`；`src/ui/mod.rs:157-271`；`docs/design.md:70, 136`；`docs/ui-demo.html:958-969`
 - **现象**：`SimConfig` 没有速度字段，accumulator 始终按 1× 累加；顶栏只有 Pause / Presets / Tune / 求解器模式与 FPS，没有 `0.5×/1×/2×/4×` 与 sim Hz。
@@ -118,13 +118,13 @@
 - **现象**：Supersonic 下 Vorticity 视图实际画 `eval_schlieren_view`（密度梯度），卡片名是 Schlieren，但指标仍显示 `ω` 与 `stats.max_vort`；Boundary 的 “Inflow speed” 在 Supersonic 下 `>1.15` 作为来流 Mach、`<=1.15` 作为总压比输入，仍复用 `0.10–2.50` 滑块和旧标签。
 - **修复方向**：按 `solver_mode` 分别定义卡片名称/指标/单位；Supersonic 下把边界输入改名并显示明确单位或压力比。
 
-### [ ] BUG-14 最小窗口高度下左侧清除按钮溢出工具条，Inspector 越出主视图
+### [x] BUG-14 最小窗口高度下左侧清除按钮溢出工具条，Inspector 越出主视图
 
 - **位置**：`src/ui/mod.rs:299-352`；`src/layout.rs:74-89`；`src/ui/panels.rs:76-90, 121-475`
 - **现象**：紧凑高度下工具块加清除块超过工具条内部高度约 20–30px；`640×520` / `1000×520` 时最后一排清除按钮贴出圆角边框甚至顶到窗口底边；Emitter 选中且 Smoke+Heat+Jet 同开时 Inspector 约 430–440pt，超过 520 高窗口的卡片可用高度。
 - **修复方向**：修正 `remaining` 计算或让清除区可滚动/折叠；Inspector 设置最大高度并可滚动，或按可用高度收缩次要控件。
 
-### [ ] BUG-15 窄高窗口下诊断卡文字重叠
+### [x] BUG-15 窄高窗口下诊断卡文字重叠
 
 - **位置**：`src/layout.rs:98-100`；`src/ui/diag.rs:155-184`
 - **现象**：宽度 >1050 但高度约 520 时，`card_side` 被高度压到约 78px，温度卡名称/编号和底部 `range −8.0 … +8.0` 文本宽度不足，产生重叠。
@@ -136,7 +136,7 @@
 - **现象**：`ensure_targets` 只要 main viewport 像素尺寸变化就重建 HDR 纹理、5 级 mip、uniform buffer 和全部 bind group；窗口 resize 的每一帧都会创建/丢弃约 10 个纹理与 bind group；物理尺寸 >2048 时静默降低 bloom 分辨率。
 - **修复方向**：resize 稳定后或按档位延迟重建；2048 上限改为显式策略/日志。
 
-### [~] BUG-17 快速点击/帧边界下的输入细节
+### [x] BUG-17 快速点击/帧边界下的输入细节
 
 - **位置**：`src/input.rs:249, 377-432`；`src/app.rs:116-122, 157-162, 417-423`
 - **现象**：`lmb_just_pressed` 只在 `substeps > 0` 且调用 `build_source_uniform` 时消费，高刷新率下短于一帧的点击可能先松开再进入下一次步进而被丢弃；`pointer_over_ui` 是上一帧结果，从 UI 移回画布并同帧点击可能被旧状态吞掉一次。

@@ -223,4 +223,23 @@ mod tests {
         assert!((uv[1] - 0.5).abs() < 1e-5);
         assert!(layout.map_pointer_to_sim([sim.x - 1.0, sim.y]).is_none());
     }
+
+    #[test]
+    fn min_window_layouts_keep_cards_legible_and_panes_non_overlapping() {
+        for (w, h) in [(640.0, 520.0), (1000.0, 520.0), (1240.0, 880.0)] {
+            let layout = WorkspaceLayout::compute(w, h);
+            let sim = layout.sim_viewport;
+            assert!(sim.x >= 0.0 && sim.y >= 0.0);
+            assert!(sim.right() <= w + 1e-4 && sim.bottom() <= h + 1e-4);
+            assert!(sim.w >= 64.0);
+            if let Some(card) = layout.diag_cards[0] {
+                assert!(card.w >= 90.0, "diag card too small at {w}x{h}: {card:?}");
+                assert!(card.y >= layout.topbar.bottom());
+                assert!(card.bottom() <= h);
+            }
+        }
+        // Narrow windows collapse the tool dock to icon-only mode instead of overflowing.
+        let narrow = WorkspaceLayout::compute(640.0, 520.0);
+        assert!(narrow.center_stage.w < 720.0);
+    }
 }

@@ -138,7 +138,7 @@ impl ToneMapKind {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SimConfig {
     pub paused: bool,
     pub solver_mode: SolverMode,
@@ -152,6 +152,10 @@ pub struct SimConfig {
     pub refraction_pct: f32,
     pub bloom: f32,
     pub tone_map: ToneMapKind,
+    pub approx_tracer_single_pass: bool,
+    pub approx_visual_f16: bool,
+    pub approx_tracer_once_per_frame: bool,
+    pub approx_hdr_half_res: bool,
 }
 
 impl Default for SimConfig {
@@ -169,6 +173,10 @@ impl Default for SimConfig {
             refraction_pct: 45.0,
             bloom: 0.20,
             tone_map: ToneMapKind::Agx,
+            approx_tracer_single_pass: false,
+            approx_visual_f16: false,
+            approx_tracer_once_per_frame: false,
+            approx_hdr_half_res: false,
         }
     }
 }

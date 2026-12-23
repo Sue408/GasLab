@@ -3,6 +3,7 @@ use winit::keyboard::{KeyCode, ModifiersState};
 use super::*;
 use crate::fluid::boundary::{BoundaryConfig, BoundaryEdge, BoundaryKind};
 use crate::fluid::solid::ShapeGpu;
+use crate::presets::PresetId;
 
 #[test]
 fn delete_key_ignores_selection_from_another_tool_context() {
@@ -32,6 +33,19 @@ fn delete_key_ignores_selection_from_another_tool_context() {
     );
     assert_eq!(session.tool.active, ToolKind::Tracer);
     assert_eq!(session.scene.selection, None);
+}
+
+#[test]
+fn selecting_a_tool_invalidates_active_preset_highlight() {
+    let mut session = crate::session::AppSession::default();
+    assert_eq!(session.projects.active_preset, Some(PresetId::FreeChamber));
+    handle_key_code(
+        KeyCode::Digit2,
+        ModifiersState::empty(),
+        &mut session.action_ctx(),
+    );
+    assert_eq!(session.tool.active, ToolKind::Stir);
+    assert_eq!(session.projects.active_preset, None);
 }
 
 #[test]

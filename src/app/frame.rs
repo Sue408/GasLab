@@ -53,6 +53,9 @@ impl App {
             };
         }
 
+        self.s
+            .projects
+            .sync_active_highlight(&self.s.sim, &self.s.views, &self.s.scene);
         let stats = rt.fluid.cached_stats();
         let sim_side_pt = rt.layout.sim_viewport.w;
         let emitter_preview =
@@ -96,6 +99,9 @@ impl App {
                 self.s.prev_sim_uv = None;
             }
         }
+        self.s
+            .projects
+            .sync_active_highlight(&self.s.sim, &self.s.views, &self.s.scene);
 
         // Apply UI actions before any early surface failure path so they are never dropped.
         let mut theme_changed = false;
@@ -136,6 +142,7 @@ impl App {
         rt.fluid.viscosity = self.s.sim.viscosity;
         rt.fluid.boundary = self.s.scene.boundary.clone();
         rt.fluid.domain_m = self.s.projects.active.domain_length_m;
+        rt.fluid.tracer_single_pass = self.s.sim.approx_tracer_single_pass;
         let frame_step_dt = rt.fluid.step_dt();
 
         let frame = match rt.gpu.surface.get_current_texture() {
@@ -199,6 +206,9 @@ impl App {
             );
             self.s.history.reset_to(&self.s.scene);
             self.s.pending = PendingClears::default();
+            self.s
+                .projects
+                .capture_live_baseline(&self.s.sim, &self.s.views, &self.s.scene);
         } else {
             if mode_changed {
                 rt.fluid.clear_flow(&mut encoder);
@@ -240,12 +250,14 @@ impl App {
                 self.s.sim.temp_relax,
                 src_uniform,
             );
-            for _ in 0..substeps {
-                rt.fluid.encode_step(
+            for s in 0..substeps {
+                let update_tracer = !self.s.sim.approx_tracer_once_per_frame || s + 1 == substeps;
+                rt.fluid.encode_step_visual(
                     &mut encoder,
                     self.s.sim.vorticity,
                     self.s.sim.buoyancy,
                     has_source,
+                    update_tracer,
                 );
             }
             rt.fluid.schedule_stats_copy(&mut encoder);
@@ -282,7 +294,7 @@ impl App {
                 self.s.sim.tone_map,
                 self.s.sim.solver_mode,
                 self.s.ui.chamber_mode.is_light(),
-            ),
+            ) | u32::from(self.s.sim.approx_hdr_half_res) << 9,
         );
         let clear_color = Palette::for_scheme(self.s.ui.color_scheme).clear_color_wgpu();
         let (extra_cmds, freed_textures) = rt.renderer.encode_frame(

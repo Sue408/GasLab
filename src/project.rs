@@ -179,6 +179,78 @@ pub struct SavedProjectEntry {
     pub recipe: ProjectRecipe,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+struct LiveBaseline {
+    sim: SimConfig,
+    views: ViewLayoutState,
+    domain_m: f32,
+    boundary: BoundaryConfig,
+    shapes: Vec<ShapeGpu>,
+    emitters: Vec<EmitterGpu>,
+}
+
+impl LiveBaseline {
+    fn capture(
+        sim: &SimConfig,
+        views: &ViewLayoutState,
+        domain_m: f32,
+        scene: &SceneObjects,
+    ) -> Self {
+        let shapes = scene
+            .shapes
+            .iter()
+            .map(|&s| {
+                let mut clean = s;
+                clean.xform[2] = 0.0;
+                clean.xform[3] = 0.0;
+                clean.meta[1] &= !1u32;
+                clean
+            })
+            .collect();
+        let emitters = scene
+            .emitters
+            .iter()
+            .map(|&e| {
+                let mut clean = e;
+                if clean.is_rainbow() {
+                    clean.color_rate[0] = 0.0;
+                    clean.color_rate[1] = 0.0;
+                    clean.color_rate[2] = 0.0;
+                }
+                clean
+            })
+            .collect();
+        Self {
+            sim: sim.clone(),
+            views: *views,
+            domain_m,
+            boundary: scene.boundary.clone(),
+            shapes,
+            emitters,
+        }
+    }
+
+    fn matches_live(
+        &self,
+        sim: &SimConfig,
+        views: &ViewLayoutState,
+        domain_m: f32,
+        scene: &SceneObjects,
+    ) -> bool {
+        let live = Self::capture(sim, views, domain_m, scene);
+        let mut baseline_sim = self.sim.clone();
+        let mut live_sim = live.sim;
+        baseline_sim.paused = false;
+        live_sim.paused = false;
+        baseline_sim == live_sim
+            && self.views == live.views
+            && self.domain_m == live.domain_m
+            && self.boundary == live.boundary
+            && self.shapes == live.shapes
+            && self.emitters == live.emitters
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ProjectStore {
     pub active: ProjectRecipe,
@@ -186,6 +258,7 @@ pub struct ProjectStore {
     pub active_saved_idx: Option<usize>,
     pub saved: Vec<SavedProjectEntry>,
     save_dir: PathBuf,
+    live_baseline: Option<LiveBaseline>,
 }
 
 impl Default for ProjectStore {
@@ -196,6 +269,7 @@ impl Default for ProjectStore {
             active_saved_idx: None,
             saved: Vec::new(),
             save_dir: PathBuf::from(PROJECTS_DIR),
+            live_baseline: None,
         };
         store.refresh_saved();
         store
@@ -210,6 +284,7 @@ impl ProjectStore {
             active_saved_idx: None,
             saved: Vec::new(),
             save_dir,
+            live_baseline: None,
         };
         store.refresh_saved();
         store
@@ -271,6 +346,7 @@ impl ProjectStore {
         self.active = recipe.clone();
         self.active_preset = Some(id);
         self.active_saved_idx = None;
+        self.live_baseline = None;
         recipe
     }
 
@@ -279,6 +355,7 @@ impl ProjectStore {
         self.active = recipe.clone();
         self.active_preset = None;
         self.active_saved_idx = Some(idx);
+        self.live_baseline = None;
         Some(recipe)
     }
 
@@ -287,7 +364,53 @@ impl ProjectStore {
         self.active = recipe.clone();
         self.active_preset = None;
         self.active_saved_idx = None;
+        self.live_baseline = None;
         recipe
+    }
+
+    pub fn capture_live_baseline(
+        &mut self,
+        sim: &SimConfig,
+        views: &ViewLayoutState,
+        scene: &SceneObjects,
+    ) {
+        if self.active_preset.is_none() && self.active_saved_idx.is_none() {
+            self.live_baseline = None;
+            return;
+        }
+        self.live_baseline = Some(LiveBaseline::capture(
+            sim,
+            views,
+            self.active.domain_length_m,
+            scene,
+        ));
+    }
+
+    pub fn sync_active_highlight(
+        &mut self,
+        sim: &SimConfig,
+        views: &ViewLayoutState,
+        scene: &SceneObjects,
+    ) {
+        if self.active_preset.is_none() && self.active_saved_idx.is_none() {
+            self.live_baseline = None;
+            return;
+        }
+        let Some(baseline) = &self.live_baseline else {
+            self.capture_live_baseline(sim, views, scene);
+            return;
+        };
+        if !baseline.matches_live(sim, views, self.active.domain_length_m, scene) {
+            self.active_preset = None;
+            self.active_saved_idx = None;
+            self.live_baseline = None;
+        }
+    }
+
+    pub fn invalidate_active(&mut self) {
+        self.active_preset = None;
+        self.active_saved_idx = None;
+        self.live_baseline = None;
     }
 
     pub fn save_dir(&self) -> &Path {
@@ -344,5 +467,49 @@ mod tests {
         store.delete_saved(0).expect("delete saved");
         assert!(store.saved.is_empty());
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn active_highlight_clears_only_when_live_project_content_changes() {
+        let recipe = PresetId::FreeChamber.to_recipe();
+        let mut store = ProjectStore::with_dir(std::env::temp_dir().join("gaslab_never_used"));
+        store.active_preset = Some(PresetId::FreeChamber);
+        let mut sim = SimConfig {
+            solver_mode: recipe.solver_mode,
+            buoyancy: recipe.buoyancy,
+            vorticity: recipe.vorticity,
+            temp_relax: recipe.temp_relax,
+            viscosity: recipe.viscosity,
+            ..Default::default()
+        };
+        let views = ViewLayoutState {
+            main: recipe.default_view,
+            ..Default::default()
+        };
+        let mut scene = SceneObjects {
+            boundary: recipe.boundary.clone(),
+            shapes: vec![ShapeGpu::circle(0.4, 0.5, 0.05)],
+            emitters: recipe.emitters.clone(),
+            ..Default::default()
+        };
+        store.capture_live_baseline(&sim, &views, &scene);
+
+        sim.paused = true;
+        scene.selection = Some(crate::scene::Selection::Solid(0));
+        scene.sync_solid_flags();
+        scene.shapes[0].set_velocity([0.3, 0.0]);
+        store.sync_active_highlight(&sim, &views, &scene);
+        assert_eq!(store.active_preset, Some(PresetId::FreeChamber));
+
+        sim.buoyancy += 0.1;
+        store.sync_active_highlight(&sim, &views, &scene);
+        assert_eq!(store.active_preset, None);
+
+        // Re-baseline and verify view layouts and domain size also invalidate.
+        store.active_preset = Some(PresetId::FreeChamber);
+        store.capture_live_baseline(&sim, &views, &scene);
+        store.active.domain_length_m += 0.5;
+        store.sync_active_highlight(&sim, &views, &scene);
+        assert_eq!(store.active_preset, None);
     }
 }

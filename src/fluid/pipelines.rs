@@ -17,6 +17,7 @@ pub struct FluidPipelines {
     pub dye_forward: wgpu::ComputePipeline,
     pub dye_backward: wgpu::ComputePipeline,
     pub dye_combine: wgpu::ComputePipeline,
+    pub dye_single: wgpu::ComputePipeline,
 
     pub sources_bgs: [[wgpu::BindGroup; 2]; 2],
     pub advect_vel_bgs: [wgpu::BindGroup; 2],
@@ -375,6 +376,13 @@ impl FluidPipelines {
             &dye_mod,
             "maccormack_combine",
         );
+        let dye_single = make_compute(
+            device,
+            "dye-single",
+            &dye_pl,
+            &dye_mod,
+            "advect_single_pass",
+        );
         let dye_bgs = std::array::from_fn(|vs| {
             std::array::from_fn(|ts| {
                 let dst = 1 - ts;
@@ -415,6 +423,7 @@ impl FluidPipelines {
             dye_forward,
             dye_backward,
             dye_combine,
+            dye_single,
             sources_bgs,
             advect_vel_bgs,
             project_bgs,
