@@ -6,6 +6,8 @@
 >
 > **FSI 力耦合**：刚体在两种体制下都直接使用 GPU 原始气动力/力矩按 `F / m`、`τ / I` 积分，无模式增益；UI Aerodynamics 读数对同一份原始力只做物理单位换算（N/m、N·m/m）。
 >
+> **体制切换归一化**：`BoundaryConfig::normalize_for_mode` 统一处理边界：Low-Mach 将 Mach-freestream 入口归一化为 Plenum（保留 `mach_saved` 以便切回 Supersonic 恢复 Mach），Plenum 来源保持不变；`ProjectRecipe::apply`、项目载入、`SetSolverMode`、Reset 与 Undo/Redo 均走该入口，`SetSolverMode` 同步 `projects.active.boundary`。Low-Mach 下 Acoustic 发射器与工具调制模式归一到 Continuous（`emitters.wgsl` 亦在 Low-Mach 退化 mode 3）。Rainbow 发射器的时间派生 RGB 从 Undo/项目基线快照中剥离，实时颜色仍由 `tick_rainbow_emitters` 驱动。
+>
 > [`ui-demo.html`](./ui-demo.html) 已标记为历史原型，不是当前实现真源；当前 UI 以 `src/ui/` 为准。
 >
 > 项目目录：`F:\Projects\GasLab`

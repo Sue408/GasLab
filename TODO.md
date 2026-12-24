@@ -1,8 +1,8 @@
 # GasLab 待办与技术债清单
 
 更新日期：2026-12-25  
-基线：`main` @ `a095db4`（2026-12-25 00:31）；P0-01/02/03/04 已完成于分支 `fix/p0-trust-debt`（2026-12-25）。  
-验证基线：本轮本地 `cargo test --release` **150/150 通过**（19.99s）；修复 P0-01–04 后 `cargo test` 当前 **159 lib + 1 bench 通过**（较基线新增 10 项回归测试）。四份只读子代理审查（求解器物理 / 应用交互 / 渲染性能 / 测试验证文档）均为静态审查，未运行 `validate` / `bench`，也未做实时交互视觉验收。
+基线：`main` @ `a095db4`（2026-12-25 00:31）；P0-01–07 已完成于分支 `fix/p0-trust-debt`（2026-12-25）。  
+验证基线：本轮本地 `cargo test --release` **150/150 通过**（19.99s）；修复 P0-01–07 后 `cargo test` 当前 **165 lib + 1 bench 通过**（较基线新增 16 项回归测试）。四份只读子代理审查（求解器物理 / 应用交互 / 渲染性能 / 测试验证文档）均为静态审查，未运行 `validate` / `bench`，也未做实时交互视觉验收。
 
 ## 当前方针
 
@@ -59,14 +59,15 @@
 - **修复方向**：去掉该增益（必要时用正确质量/冲量尺度解决声学时间），或把它显式化为按模式配置的耦合系数并进入读数/说明；确保刚体实际受力与 UI 显示使用同一份有效力。
 - **完成（2026-12-25，`fix/p0-trust-debt`）**：删除 `force_gain` 与 `step_rigid_bodies` 的 `solver_mode` 参数；刚体在所有模式下直接用 `raw_force / mass`、`raw_torque / I` 积分（压缩态无量纲化下即声学时间 $F=ma$），UI `compute_aero_forces` 对同一份 raw 力只做 N/m 单位换算；新增 F=ma/角加速度回归测试，Supersonic 自由体爆轰测试按正确耦合幅度更新阈值（不再依赖 10× 魔法增益）。
 
-### [ ] P0-05 彩虹发射器每帧改写场景颜色，把 Undo 历史冲掉
+### [x] P0-05 彩虹发射器每帧改写场景颜色，把 Undo 历史冲掉
 
 - **位置**：`src/app/frame.rs:295, 326-328`；`src/scene.rs:263-271`；`src/history.rs:16-35`；对照 `src/project.rs:213-221`
 - **触发**：加载 `Vortex Ring Cannon` 预设（带 `.with_rainbow(true)`），或在 Inspector 把任意 smoke emitter 切为 Rainbow，运行约 1 秒后 Ctrl+Z。
 - **现象**：`tick_rainbow_emitters` 每帧改写 `color_rate[0..3]` → `sim_time` 推进 → `commit_if_changed` 每帧压入新快照，50 步栈不到 1 秒被冲满；Ctrl+Z 只回到上一帧的肉眼不可见颜色变化，之前的所有编辑不可撤销。
 - **修复方向**：`SceneSnapshot::capture` 对 `is_rainbow()` 的 emitter 清零 `color_rate[0..3]`（与 `LiveBaseline::capture` 一致），或把 rainbow 颜色改为上传 uniform 时即时计算，不写入长期 `scene` 状态；补对应测试。
+- **完成（2026-12-25，`fix/p0-trust-debt`）**：新增 `EmitterGpu::stable_snapshot()` 清零 rainbow 的时间派生 RGB，`SceneSnapshot::capture`、`LiveBaseline::capture`、`ProjectRecipe::capture_from` 统一使用；实时 `tick_rainbow_emitters` 继续驱动显示；新增 30 帧 rainbow 动画不推 Undo 快照且真实编辑仍可撤销的回归测试。
 
-### [ ] P0-06 体制切换边界归一化单向，Reset / Undo 绕过
+### [x] P0-06 体制切换边界归一化单向，Reset / Undo 绕过
 
 - **位置**：`src/actions.rs:340-362, 301-305`；`src/project.rs:132-173`；`src/fluid/boundary.rs:512-515`；`src/fluid/shaders/project.wgsl:98-103, 171-175`
 - **触发**：
@@ -75,13 +76,15 @@
   3. 切 Low-Mach 再切回 Supersonic。
 - **现象**：`MachFreestream` 编码为 `10 + speed`；切 Low-Mach 时只把模式改成 Plenum，不清 `speed`、不回写 `projects.active.boundary`；Reset/Undo 恢复为 Mach 后，Low-Mach 投影 shader 直接把 `12.02` 当入口速度用（滑块范围仅 0.10–2.50），产生极端射流；再切回 Supersonic 时端口变成 Plenum，`speed=2.02` 变成约 14× 压比入口。
 - **修复方向**：把“按 `solver_mode` 归一化 boundary”下沉到唯一入口（载入校验 / `ProjectRecipe::apply`），Mach 与 Plenum 参数分开存或按模式换算；`SetSolverMode` 同步更新 `projects.active.boundary`；历史快照要么包含 `solver_mode`，要么 undo 后按当前模式重新归一化；补切换→Reset、切换→Undo、往返切换三条回归测试。
+- **完成（2026-12-25，`fix/p0-trust-debt`）**：`BoundaryConfig::normalize_for_mode` 为唯一归一化入口，并记录 `mach_saved` 以在切回 Supersonic 时恢复 MachFreestream（保留原 Plenum 来源）；`ProjectRecipe::apply`、`select_builtin/saved/blank`、`capture_from`、`SetSolverMode`、Undo/Redo 全部归一化；`SetSolverMode` 同步 `projects.active.boundary`；切换→Reset、切换→Undo/Redo、Mach/Plenum 往返四条回归测试。
 
-### [ ] P0-07 切 Low-Mach 时未归一化 Acoustic 发射器与工具模式
+### [x] P0-07 切 Low-Mach 时未归一化 Acoustic 发射器与工具模式
 
 - **位置**：`src/actions.rs:345-351`；`src/fluid/shaders/emitters.wgsl:62-65`；`src/ui/inspector.rs:818-835`；`src/tool.rs:346-356`
 - **触发**：加载 `Acoustic Double-Slit / Phased Array` → 切 Low-Mach → 选中该发射器，或直接用 Emitter 工具新建。
 - **现象**：发射器实际仍在做 ±热量正弦调制（`signed_heat` 被 sin 乘），但 Inspector 把 Acoustic 伪装成“Continuous”且按钮是空操作；Frequency/Phase 不显示；工具侧 `emitter_mod_mode` 残留 Acoustic，新建发射器继续继承。
 - **修复方向**：`SetSolverMode(Incompressible)` 同时把已有 Acoustic 发射器和 `tool.emitter_mod_mode` 归一到 Continuous（或明确在 Low-Mach 下禁用并置灰，同时 `trig_active` 不掩盖真实 mode）；补回归测试。
+- **完成（2026-12-25，`fix/p0-trust-debt`）**：`SceneObjects::normalize_for_mode` / `EmitterGpu::normalize_for_solver_mode` 在模式切换、`ProjectRecipe::apply`、载入/Reset 队列、Undo/Redo 中把 Low-Mach Acoustic 发射器与工具模式归一到 Continuous；场景/工具动作层拒绝在 Low-Mach 重新设 Acoustic；`emitters.wgsl` 在 Low-Mach 对 mode 3 直接退化为连续输出；Inspector 移除把 Acoustic 伪装成 Continuous 的 `trig_active` 映射；补回归测试。
 
 ### [ ] P0-08 M4-1 验证基线全部早于 HEAD 的物理改动，需重跑
 
