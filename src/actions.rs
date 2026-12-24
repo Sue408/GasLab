@@ -7,8 +7,7 @@ use crate::history::UndoHistory;
 use crate::input::CanvasInputState;
 use crate::project::{ProjectRecipe, ProjectStore};
 use crate::scales::MAX_SIM_VISCOSITY;
-use crate::scene::SceneObjects;
-use crate::scene::Selection;
+use crate::scene::{ClipboardItem, SceneObjects, Selection};
 use crate::tool::{ToolKind, ToolState};
 use crate::ui::UiAction;
 use crate::ui::state::{RightTab, SceneAction, SimAction, ToolAction, UiState};
@@ -18,6 +17,7 @@ pub struct ActionCtx<'a> {
     pub views: &'a mut ViewLayoutState,
     pub tool: &'a mut ToolState,
     pub scene: &'a mut SceneObjects,
+    pub clipboard: &'a mut Option<ClipboardItem>,
     pub ui: &'a mut UiState,
     pub projects: &'a mut ProjectStore,
     pub history: &'a mut UndoHistory,
@@ -106,14 +106,33 @@ fn apply_tool_action(action: ToolAction, c: &mut ActionCtx<'_>) {
             matter,
             thermal,
             jet,
-        } => c.tool.apply_emitter_template(matter, thermal, jet),
+            mod_mode,
+        } => c
+            .tool
+            .apply_emitter_template(matter, thermal, jet, mod_mode),
         ToolAction::SetEmitterMatter(v) => c.tool.emitter_matter = v,
         ToolAction::SetEmitterColor(v) => c.tool.emitter_color = v,
         ToolAction::SetEmitterMatterRate(v) => c.tool.emitter_matter_rate = v,
-        ToolAction::SetEmitterThermal(v) => c.tool.emitter_thermal = v,
+        ToolAction::SetEmitterThermal(v) => {
+            if c.tool.emitter_mod_mode == crate::fluid::emitter::EmitterModMode::Acoustic {
+                c.tool.emitter_mod_mode = crate::fluid::emitter::EmitterModMode::Continuous;
+            }
+            c.tool.emitter_thermal = v;
+        }
         ToolAction::SetEmitterHeatPower(v) => c.tool.emitter_heat_power = v,
         ToolAction::SetEmitterJetPower(v) => c.tool.emitter_jet_power = v,
         ToolAction::SetEmitterRadiusPx(v) => c.tool.emitter_radius_px = v,
+        ToolAction::SetEmitterModMode(v) => {
+            c.tool.emitter_mod_mode = v;
+            if v == crate::fluid::emitter::EmitterModMode::Acoustic
+                && c.tool.emitter_heat_power < 0.2
+            {
+                c.tool.emitter_heat_power = 1.5;
+            }
+        }
+        ToolAction::SetEmitterModFreq(v) => c.tool.emitter_mod_freq = v,
+        ToolAction::SetEmitterModPhaseDeg(v) => c.tool.emitter_mod_phase_deg = v,
+        ToolAction::SetEmitterModDuty(v) => c.tool.emitter_mod_duty = v,
     }
 }
 
@@ -208,6 +227,10 @@ fn apply_scene_action(action: SceneAction, c: &mut ActionCtx<'_>) {
                 crate::fluid::emitter::ThermalMode::Heat => cur_mag,
                 crate::fluid::emitter::ThermalMode::Cool => -cur_mag,
             };
+            if c.scene.emitters[idx].is_acoustic() {
+                c.scene.emitters[idx]
+                    .set_mod_mode(crate::fluid::emitter::EmitterModMode::Continuous);
+            }
             c.scene.emitters[idx].set_signed_heat(next);
         }
         SceneAction::SetEmitterSignedHeat { idx, signed_heat } => {
@@ -215,6 +238,11 @@ fn apply_scene_action(action: SceneAction, c: &mut ActionCtx<'_>) {
         }
         SceneAction::SetEmitterModMode { idx, mode } => {
             c.scene.emitters[idx].set_mod_mode(mode);
+            if mode == crate::fluid::emitter::EmitterModMode::Acoustic
+                && c.scene.emitters[idx].signed_heat().abs() <= 1e-4
+            {
+                c.scene.emitters[idx].set_signed_heat(1.25);
+            }
         }
         SceneAction::SetEmitterModFreq { idx, freq } => {
             c.scene.emitters[idx].set_mod_freq(freq);
@@ -421,6 +449,48 @@ pub fn apply_ui_action(action: UiAction, c: &mut ActionCtx<'_>) -> bool {
                 c.ui.show_toast("Redid scene edit");
             }
         }
+        UiAction::CopySelection => {
+            if let Some(item) = c.scene.copy_selected() {
+                let lbl = item.label();
+                *c.clipboard = Some(item);
+                c.ui.show_toast(format!("Copied {lbl} (Ctrl+V to paste)"));
+            }
+        }
+        UiAction::PasteClipboard => {
+            if let Some(item) = *c.clipboard {
+                let target_uv = c.canvas_input.pointer_uv;
+                if let Some(lbl) = c.scene.paste_item(item, target_uv) {
+                    if !c.tool.active.is_scene_tool() {
+                        c.tool.active = ToolKind::Select;
+                    }
+                    // Update stored clipboard position so repeated Ctrl+V cascades neatly.
+                    if let Some(updated) = c.scene.copy_selected() {
+                        *c.clipboard = Some(updated);
+                    }
+                    c.history.commit_if_changed(c.scene);
+                    c.ui.show_toast(format!("Pasted {lbl}"));
+                } else if let Some(msg) = c.scene.notice.take() {
+                    c.ui.show_toast(msg);
+                }
+            }
+        }
+        UiAction::DuplicateSelection => {
+            if let Some(item) = c.scene.copy_selected() {
+                if let Some(lbl) = c.scene.paste_item(item, None) {
+                    if !c.tool.active.is_scene_tool() {
+                        c.tool.active = ToolKind::Select;
+                    }
+                    c.history.commit_if_changed(c.scene);
+                    c.ui.show_toast(format!("Duplicated {lbl}"));
+                } else if let Some(msg) = c.scene.notice.take() {
+                    c.ui.show_toast(msg);
+                }
+            }
+        }
+        UiAction::ClearSelection => {
+            c.scene.selection = None;
+            c.canvas_input.cancel_interaction();
+        }
         UiAction::SelectTool(kind) => select_tool(c, kind),
         UiAction::CloseSavePrompt => c.ui.save_prompt_open = false,
         UiAction::Sim(a) => apply_sim_action(a, c),
@@ -449,12 +519,25 @@ pub fn handle_key_code(code: KeyCode, mods: ModifiersState, c: &mut ActionCtx<'_
                 let _ = apply_ui_action(UiAction::OpenSavePrompt, c);
                 return;
             }
+            KeyCode::KeyC => {
+                let _ = apply_ui_action(UiAction::CopySelection, c);
+                return;
+            }
+            KeyCode::KeyV => {
+                let _ = apply_ui_action(UiAction::PasteClipboard, c);
+                return;
+            }
+            KeyCode::KeyD => {
+                let _ = apply_ui_action(UiAction::DuplicateSelection, c);
+                return;
+            }
             _ => {}
         }
     }
 
     match code {
         KeyCode::Space => c.sim.paused = !c.sim.paused,
+        KeyCode::KeyS => select_tool(c, ToolKind::Select),
         KeyCode::Digit1 => select_tool(c, ToolKind::Tracer),
         KeyCode::Digit2 => select_tool(c, ToolKind::Stir),
         KeyCode::Digit3 => select_tool(c, ToolKind::Temperature),

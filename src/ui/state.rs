@@ -152,6 +152,7 @@ pub enum ToolAction {
         matter: MatterKind,
         thermal: ThermalMode,
         jet: f32,
+        mod_mode: EmitterModMode,
     },
     SetEmitterMatter(MatterKind),
     SetEmitterColor(SmokeColorConfig),
@@ -160,6 +161,10 @@ pub enum ToolAction {
     SetEmitterHeatPower(f32),
     SetEmitterJetPower(f32),
     SetEmitterRadiusPx(f32),
+    SetEmitterModMode(EmitterModMode),
+    SetEmitterModFreq(f32),
+    SetEmitterModPhaseDeg(f32),
+    SetEmitterModDuty(f32),
 }
 
 #[derive(Debug, Clone)]
@@ -290,6 +295,10 @@ pub enum UiAction {
     SaveProjectAs(String),
     Undo,
     Redo,
+    CopySelection,
+    PasteClipboard,
+    DuplicateSelection,
+    ClearSelection,
     SelectTool(ToolKind),
     CloseSavePrompt,
     Sim(SimAction),

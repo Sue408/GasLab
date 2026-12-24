@@ -10,6 +10,7 @@ use crate::tool::ToolKind;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Icon {
+    Pointer,
     Droplets,
     Wind,
     Thermometer,
@@ -23,6 +24,7 @@ pub enum Icon {
     RotateCcw,
     Undo,
     Trash,
+    Copy,
     Save,
     Folder,
     ChevronDown,
@@ -40,6 +42,7 @@ pub enum Icon {
 impl Icon {
     pub const fn for_tool(tool: ToolKind) -> Self {
         match tool {
+            ToolKind::Select => Self::Pointer,
             ToolKind::Tracer => Self::Droplets,
             ToolKind::Stir => Self::Wind,
             ToolKind::Temperature => Self::Thermometer,
@@ -51,6 +54,7 @@ impl Icon {
 
     const fn svg_bytes(self) -> &'static [u8] {
         match self {
+            Self::Pointer => include_bytes!("../../assets/icons/mouse-pointer-2.svg"),
             Self::Droplets => include_bytes!("../../assets/icons/droplets.svg"),
             Self::Wind => include_bytes!("../../assets/icons/wind.svg"),
             Self::Thermometer => include_bytes!("../../assets/icons/thermometer.svg"),
@@ -64,6 +68,7 @@ impl Icon {
             Self::RotateCcw => include_bytes!("../../assets/icons/rotate-ccw.svg"),
             Self::Undo => include_bytes!("../../assets/icons/undo-2.svg"),
             Self::Trash => include_bytes!("../../assets/icons/trash-2.svg"),
+            Self::Copy => include_bytes!("../../assets/icons/copy.svg"),
             Self::Save => include_bytes!("../../assets/icons/save.svg"),
             Self::Folder => include_bytes!("../../assets/icons/folder-open.svg"),
             Self::ChevronDown => include_bytes!("../../assets/icons/chevron-down.svg"),
@@ -133,6 +138,7 @@ mod tests {
     #[test]
     fn all_embedded_lucide_svgs_rasterize_cleanly() {
         let all = [
+            Icon::Pointer,
             Icon::Droplets,
             Icon::Wind,
             Icon::Thermometer,
@@ -146,6 +152,7 @@ mod tests {
             Icon::RotateCcw,
             Icon::Undo,
             Icon::Trash,
+            Icon::Copy,
             Icon::Save,
             Icon::Folder,
             Icon::ChevronDown,

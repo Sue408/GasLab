@@ -1,6 +1,8 @@
 use crate::config::{FIXED_DT, SolverMode, ToneMapKind};
 use crate::fluid::boundary::{BoundaryConfig, BoundaryEdge, BoundaryKind};
-use crate::fluid::emitter::{EMITTER_RADIUS_UV_MAX, EMITTER_RADIUS_UV_MIN, EmitterGpu};
+use crate::fluid::emitter::{
+    EMITTER_RADIUS_UV_MAX, EMITTER_RADIUS_UV_MIN, EmitterGpu, EmitterModMode,
+};
 use crate::fluid::fields::srgb_to_oklab;
 use crate::fluid::solid::ShapeGpu;
 use crate::scene::{SceneObjects, Selection};
@@ -77,8 +79,11 @@ impl CanvasInputState {
             ToneMapKind::Linear => 2u32,
         };
         let bc_tool = tool.active == ToolKind::Boundary;
-        let hide_brush = matches!(tool.active, ToolKind::Solid | ToolKind::Boundary)
-            || (tool.active == ToolKind::Emitter && !matches!(self.drag, DragMode::None));
+        let hide_brush = matches!(
+            tool.active,
+            ToolKind::Select | ToolKind::Solid | ToolKind::Boundary
+        ) || (tool.active == ToolKind::Emitter
+            && !matches!(self.drag, DragMode::None));
         let is_comp = solver_mode == SolverMode::Compressible;
         u32::from(self.lmb_down)
             | (u32::from(self.rmb_down) << 1)
@@ -120,23 +125,30 @@ impl CanvasInputState {
         let r = (tool.emitter_radius_px / sim_side_pt.max(1.0))
             .clamp(EMITTER_RADIUS_UV_MIN, EMITTER_RADIUS_UV_MAX);
         let col = srgb_to_oklab(tool.emitter_color.resolve_rgb_f32(time_sec));
-        Some(
-            EmitterGpu::from_drag(
-                origin,
-                cur,
-                r,
-                tool.emitter_matter,
-                tool.emitter_matter_rate,
-                col,
-                tool.emitter_signed_heat(),
-                tool.emitter_jet_power,
-            )
-            .with_rainbow(tool.emitter_color.rainbow),
+        let mut em = EmitterGpu::from_drag(
+            origin,
+            cur,
+            r,
+            tool.emitter_matter,
+            tool.emitter_matter_rate,
+            col,
+            tool.emitter_signed_heat(),
+            if tool.emitter_mod_mode == EmitterModMode::Acoustic {
+                0.0
+            } else {
+                tool.emitter_jet_power
+            },
         )
+        .with_rainbow(tool.emitter_color.rainbow);
+        em.set_mod_mode(tool.emitter_mod_mode);
+        em.set_mod_freq(tool.emitter_mod_freq);
+        em.set_mod_phase_deg(tool.emitter_mod_phase_deg);
+        em.set_mod_duty(tool.emitter_mod_duty);
+        Some(em)
     }
 
     pub fn hovered_emitter(&self, tool: &ToolState, emitters: &[EmitterGpu]) -> Option<usize> {
-        if tool.active != ToolKind::Emitter || !matches!(self.drag, DragMode::None) {
+        if !tool.active.is_scene_tool() || !matches!(self.drag, DragMode::None) {
             return None;
         }
         let pos = self.pointer_uv?;
@@ -261,19 +273,17 @@ impl CanvasInputState {
         delta_steps: f32,
         sim_side_pt: f32,
     ) {
-        if tool.active == ToolKind::Solid
-            && let Some(idx) = scene.selected_solid_idx()
-        {
-            scene.shapes[idx].adjust_size(delta_steps * 0.008);
-            return;
-        }
-        if tool.active == ToolKind::Emitter
-            && let Some(idx) = scene.selected_emitter_idx()
-        {
-            let step_uv = (delta_steps * 2.0) / sim_side_pt.max(1.0);
-            let next_r = scene.emitters[idx].radius_uv() + step_uv;
-            scene.emitters[idx].set_radius_uv(next_r);
-            return;
+        if tool.active.is_scene_tool() {
+            if let Some(idx) = scene.selected_solid_idx() {
+                scene.shapes[idx].adjust_size(delta_steps * 0.008);
+                return;
+            }
+            if let Some(idx) = scene.selected_emitter_idx() {
+                let step_uv = (delta_steps * 2.0) / sim_side_pt.max(1.0);
+                let next_r = scene.emitters[idx].radius_uv() + step_uv;
+                scene.emitters[idx].set_radius_uv(next_r);
+                return;
+            }
         }
         tool.adjust_brush_radius(delta_steps);
     }
@@ -312,6 +322,71 @@ impl CanvasInputState {
         }
     }
 
+    fn try_pick_scene_object(
+        &mut self,
+        pos: [f32; 2],
+        tool: &mut ToolState,
+        scene: &mut SceneObjects,
+        sim_side_pt: f32,
+    ) -> bool {
+        // 1. Direct-manipulation handles on the currently selected object take top priority.
+        if let Some(sel) = scene.selected_solid_idx()
+            && let Some(h) = solid_rot_handle_uv(&scene.shapes[sel], sim_side_pt)
+        {
+            let hit_r = 12.0 / sim_side_pt.max(120.0);
+            let dx = pos[0] - h[0];
+            let dy = pos[1] - h[1];
+            if dx * dx + dy * dy <= hit_r * hit_r {
+                self.drag = DragMode::RotateSolid { idx: sel };
+                return true;
+            }
+        }
+        if let Some(sel) = scene.selected_emitter_idx()
+            && scene.emitters[sel].hits_aim_handle(pos, sim_side_pt)
+        {
+            self.drag = DragMode::AimEmitter { idx: sel };
+            return true;
+        }
+        // 2. Emitters (smaller targets that often sit near obstacles).
+        if let Some(idx) = scene.emitters.iter().rposition(|e| e.contains(pos)) {
+            scene.selection = Some(Selection::Emitter(idx));
+            let c = scene.emitters[idx].pos();
+            self.drag = DragMode::MoveEmitter {
+                idx,
+                offset: [pos[0] - c[0], pos[1] - c[1]],
+            };
+            return true;
+        }
+        // 3. Solid obstacles.
+        if let Some(idx) = scene.shapes.iter().rposition(|s| s.contains(pos)) {
+            scene.selection = Some(Selection::Solid(idx));
+            let c = scene.shapes[idx].center();
+            self.drag = DragMode::MoveSolid {
+                idx,
+                offset: [pos[0] - c[0], pos[1] - c[1]],
+                prev_center: c,
+            };
+            return true;
+        }
+        // 4. Boundary ports along the chamber edges.
+        if let Some(hit) = BoundaryConfig::hit_test_edge(pos)
+            && let Some(idx) = scene.boundary.port_index_at(hit.edge, hit.bin)
+        {
+            scene.selection = Some(Selection::Boundary(idx));
+            let port = scene.boundary.ports[idx];
+            if port.kind == BoundaryKind::Inflow {
+                tool.boundary_brush_speed = port.speed;
+                tool.boundary_brush_mode = port.inflow_mode;
+            }
+            self.drag = DragMode::SelectBoundary {
+                edge: hit.edge,
+                start_bin: hit.bin,
+            };
+            return true;
+        }
+        false
+    }
+
     fn begin_left_drag(
         &mut self,
         tool: &mut ToolState,
@@ -320,44 +395,19 @@ impl CanvasInputState {
     ) {
         let Some(pos) = self.pointer_uv else { return };
         match tool.active {
-            ToolKind::Solid => {
-                if let Some(sel) = scene.selected_solid_idx()
-                    && let Some(h) = solid_rot_handle_uv(&scene.shapes[sel], sim_side_pt)
-                {
-                    let hit_r = 12.0 / sim_side_pt.max(120.0);
-                    let dx = pos[0] - h[0];
-                    let dy = pos[1] - h[1];
-                    if dx * dx + dy * dy <= hit_r * hit_r {
-                        self.drag = DragMode::RotateSolid { idx: sel };
-                        return;
-                    }
+            ToolKind::Select => {
+                if !self.try_pick_scene_object(pos, tool, scene, sim_side_pt) {
+                    scene.selection = None;
                 }
-                if let Some(idx) = scene.shapes.iter().rposition(|s| s.contains(pos)) {
-                    scene.selection = Some(Selection::Solid(idx));
-                    let c = scene.shapes[idx].center();
-                    self.drag = DragMode::MoveSolid {
-                        idx,
-                        offset: [pos[0] - c[0], pos[1] - c[1]],
-                        prev_center: c,
-                    };
-                } else {
+            }
+            ToolKind::Solid => {
+                if !self.try_pick_scene_object(pos, tool, scene, sim_side_pt) {
                     scene.selection = None;
                     self.drag = DragMode::CreateSolid { origin: pos };
                 }
             }
             ToolKind::Emitter => {
-                if let Some(sel) = scene.selected_emitter_idx()
-                    && scene.emitters[sel].hits_aim_handle(pos, sim_side_pt)
-                {
-                    self.drag = DragMode::AimEmitter { idx: sel };
-                } else if let Some(idx) = scene.emitters.iter().rposition(|e| e.contains(pos)) {
-                    scene.selection = Some(Selection::Emitter(idx));
-                    let c = scene.emitters[idx].pos();
-                    self.drag = DragMode::MoveEmitter {
-                        idx,
-                        offset: [pos[0] - c[0], pos[1] - c[1]],
-                    };
-                } else {
+                if !self.try_pick_scene_object(pos, tool, scene, sim_side_pt) {
                     scene.selection = None;
                     self.drag = DragMode::CreateEmitter { origin: pos };
                 }
@@ -385,7 +435,7 @@ impl CanvasInputState {
                         scene.apply_boundary_brush_mode(tool.boundary_brush_mode);
                         self.drag = DragMode::PaintBoundary;
                     }
-                } else {
+                } else if !self.try_pick_scene_object(pos, tool, scene, sim_side_pt) {
                     scene.selection = None;
                 }
             }
@@ -412,6 +462,13 @@ impl CanvasInputState {
     fn begin_right_action(&mut self, tool: &ToolState, scene: &mut SceneObjects) {
         let Some(pos) = self.pointer_uv else { return };
         match tool.active {
+            ToolKind::Select => {
+                if let Some(idx) = scene.emitters.iter().rposition(|e| e.contains(pos)) {
+                    scene.remove_emitter(idx);
+                } else if let Some(idx) = scene.shapes.iter().rposition(|s| s.contains(pos)) {
+                    scene.remove_solid(idx);
+                }
+            }
             ToolKind::Solid => {
                 if let Some(idx) = scene.shapes.iter().rposition(|s| s.contains(pos)) {
                     scene.remove_solid(idx);

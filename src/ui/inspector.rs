@@ -35,7 +35,7 @@ pub fn draw_selected_solid(
         return;
     };
     let shape = scene.shapes[idx];
-    surface_card(ui, pal, "Selected Obstacle", Some(shape.label()), |ui| {
+    surface_card(ui, pal, "Geometry", Some(shape.label()), |ui| {
         if shape.is_circle() {
             let r_pct = shape.geom[2] * 100.0;
             let diam_cm = r_pct * 2.0 * domain_m;
@@ -96,9 +96,11 @@ pub fn draw_selected_solid(
                 }));
             }
         }
+    });
 
-        // Rigid-body motion constraint: Fixed / Pinned (hinged rotor) / Free (2D FSI)
-        let motion = shape.motion();
+    // Rigid-body motion constraint: Fixed / Pinned (hinged rotor) / Free (2D FSI)
+    let motion = shape.motion();
+    surface_card(ui, pal, "Motion", Some(motion.label()), |ui| {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 5.0;
             let w3 = (ui.available_width() - 10.0) / 3.0;
@@ -111,6 +113,12 @@ pub fn draw_selected_solid(
                 }
             }
         });
+        let m_hint = match motion {
+            SolidMotion::Fixed => "Stationary wall (can still be dragged manually).",
+            SolidMotion::Pinned => "Hinged rotor: spins freely under aerodynamic torque.",
+            SolidMotion::Free => "2D rigid body: translates, rotates & bounces under fluid forces.",
+        };
+        ui.label(RichText::new(m_hint).size(11.0).color(pal.muted));
         if motion != SolidMotion::Fixed {
             let rho_rel = shape.density_ratio();
             let next_rho = slider_row(
@@ -127,17 +135,6 @@ pub fn draw_selected_solid(
                     density_ratio: next_rho,
                 }));
             }
-        }
-
-        if action_btn(
-            ui,
-            pal,
-            Some(Icon::Trash),
-            "Delete obstacle",
-            vec2(ui.available_width(), 28.0),
-            true,
-        ) {
-            actions.push(UiAction::Scene(SceneAction::DeleteSolid(idx)));
         }
     });
 
@@ -189,6 +186,24 @@ pub fn draw_selected_solid(
             }
         });
     }
+
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let w2 = (ui.available_width() - 6.0) * 0.5;
+        if action_btn(
+            ui,
+            pal,
+            Some(Icon::Copy),
+            "Duplicate",
+            vec2(w2, 28.0),
+            false,
+        ) {
+            actions.push(UiAction::DuplicateSelection);
+        }
+        if action_btn(ui, pal, Some(Icon::Trash), "Delete", vec2(w2, 28.0), true) {
+            actions.push(UiAction::Scene(SceneAction::DeleteSolid(idx)));
+        }
+    });
 }
 
 fn force_dot_row(ui: &mut egui::Ui, pal: Palette, dot: Color32, name: &str, value: &str) {
@@ -332,143 +347,118 @@ pub fn draw_emitter_create_cards(
     actions: &mut Vec<UiAction>,
 ) {
     let is_comp = solver_mode == SolverMode::Compressible;
+    let is_sound = is_comp && tool.emitter_mod_mode == EmitterModMode::Acoustic;
+    let (em_m, em_t) = (tool.emitter_matter, tool.emitter_thermal);
     let count_badge = format!("{emitter_count} / {MAX_EMITTERS}");
-    surface_card(ui, pal, "Quick Presets", Some(&count_badge), |ui| {
-        let (em_m, em_t) = (tool.emitter_matter, tool.emitter_thermal);
-        let w4 = (ui.available_width() - 18.0) / 4.0;
-        let tmpls = [
-            (
-                "Smoke",
-                MatterKind::Smoke,
-                ThermalMode::Off,
-                0.0,
-                em_m == MatterKind::Smoke && em_t == ThermalMode::Off,
-            ),
-            (
-                "Fuel",
-                MatterKind::Fuel,
-                ThermalMode::Off,
-                0.65,
-                em_m == MatterKind::Fuel && em_t == ThermalMode::Off,
-            ),
-            (
-                "Fan",
-                MatterKind::None,
-                ThermalMode::Off,
-                0.90,
-                em_m == MatterKind::None
-                    && em_t == ThermalMode::Off
-                    && tool.emitter_jet_power > 0.0,
-            ),
-            (
-                "Heat",
-                MatterKind::None,
-                ThermalMode::Heat,
-                0.0,
-                em_m == MatterKind::None && em_t != ThermalMode::Off,
-            ),
-        ];
+
+    // Role-based creation selector: pick what you want to place, and only its relevant controls appear.
+    surface_card(ui, pal, "Emitter Type", Some(&count_badge), |ui| {
+        let w3 = (ui.available_width() - 12.0) / 3.0;
+        let is_smoke = !is_sound && em_m == MatterKind::Smoke;
+        let is_fuel = !is_sound && em_m == MatterKind::Fuel;
+        let is_fan = !is_sound && em_m == MatterKind::None && em_t == ThermalMode::Off;
+        let is_igniter = !is_sound && em_m == MatterKind::None && em_t != ThermalMode::Off;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
-            for (lbl, m, th, jet, act) in tmpls {
-                if seg_btn(ui, pal, lbl, act, vec2(w4, 28.0)) {
+            for (lbl, m, th, jet, act) in [
+                ("Smoke", MatterKind::Smoke, ThermalMode::Off, 0.0, is_smoke),
+                ("Fuel", MatterKind::Fuel, ThermalMode::Off, 0.65, is_fuel),
+                ("Fan", MatterKind::None, ThermalMode::Off, 0.90, is_fan),
+            ] {
+                if seg_btn(ui, pal, lbl, act, vec2(w3, 28.0)) && !act {
                     actions.push(UiAction::Tool(ToolAction::ApplyEmitterTemplate {
                         matter: m,
                         thermal: th,
                         jet,
+                        mod_mode: EmitterModMode::Continuous,
                     }));
                 }
             }
         });
-        if is_comp {
-            ui.label(
-                egui::RichText::new(
-                    "Supersonic Reactive Euler: Fuel + Heat drives rocket plumes & detonations.",
-                )
-                .size(11.0)
-                .color(pal.mach),
-            );
-        }
-    });
 
-    surface_card(ui, pal, "Matter", Some(tool.emitter_matter.label()), |ui| {
-        let w3 = (ui.available_width() - 12.0) / 3.0;
+        let w2 = (ui.available_width() - 6.0) * 0.5;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
-            for m in [MatterKind::None, MatterKind::Smoke, MatterKind::Fuel] {
-                if seg_btn(ui, pal, m.label(), tool.emitter_matter == m, vec2(w3, 28.0))
-                    && tool.emitter_matter != m
+            if seg_btn(ui, pal, "Igniter", is_igniter, vec2(w2, 28.0)) && !is_igniter {
+                actions.push(UiAction::Tool(ToolAction::ApplyEmitterTemplate {
+                    matter: MatterKind::None,
+                    thermal: ThermalMode::Heat,
+                    jet: 0.0,
+                    mod_mode: EmitterModMode::Continuous,
+                }));
+            }
+            if is_comp {
+                if seg_btn(ui, pal, "Sound", is_sound, vec2(w2, 28.0)) && !is_sound {
+                    actions.push(UiAction::Tool(ToolAction::ApplyEmitterTemplate {
+                        matter: MatterKind::None,
+                        thermal: ThermalMode::Heat,
+                        jet: 0.0,
+                        mod_mode: EmitterModMode::Acoustic,
+                    }));
+                }
+            } else {
+                let is_pulse_smoke = is_smoke && tool.emitter_mod_mode == EmitterModMode::Pulse;
+                if seg_btn(ui, pal, "Pulse Ring", is_pulse_smoke, vec2(w2, 28.0)) && !is_pulse_smoke
                 {
-                    actions.push(UiAction::Tool(ToolAction::SetEmitterMatter(m)));
+                    actions.push(UiAction::Tool(ToolAction::ApplyEmitterTemplate {
+                        matter: MatterKind::Smoke,
+                        thermal: ThermalMode::Off,
+                        jet: 1.35,
+                        mod_mode: EmitterModMode::Pulse,
+                    }));
                 }
             }
         });
-        if tool.emitter_matter == MatterKind::Smoke
-            && let Some(color) = draw_smoke_color_picker(ui, pal, tool.emitter_color, time_sec)
-        {
-            actions.push(UiAction::Tool(ToolAction::SetEmitterColor(color)));
-        }
-        if tool.emitter_matter != MatterKind::None {
-            let next_rate = slider_row(
-                ui,
-                pal,
-                "Density",
-                format!("{:.2}", tool.emitter_matter_rate),
-                tool.emitter_matter_rate,
-                0.10..=MAX_MATTER_RATE,
-            );
-            if next_rate != tool.emitter_matter_rate {
-                actions.push(UiAction::Tool(ToolAction::SetEmitterMatterRate(next_rate)));
-            }
-        }
     });
 
-    surface_card(
-        ui,
-        pal,
-        "Thermal & Jet",
-        Some(tool.emitter_thermal.label()),
-        |ui| {
-            let w3 = (ui.available_width() - 12.0) / 3.0;
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                for t in [ThermalMode::Off, ThermalMode::Heat, ThermalMode::Cool] {
-                    if seg_btn(
-                        ui,
-                        pal,
-                        t.label(),
-                        tool.emitter_thermal == t,
-                        vec2(w3, 28.0),
-                    ) && tool.emitter_thermal != t
-                    {
-                        actions.push(UiAction::Tool(ToolAction::SetEmitterThermal(t)));
-                    }
-                }
-            });
-            if tool.emitter_thermal != ThermalMode::Off {
-                let next_power = slider_row(
-                    ui,
-                    pal,
-                    "Thermal power",
-                    format!("{:.2}", tool.emitter_heat_power),
-                    tool.emitter_heat_power,
-                    0.10..=MAX_HEAT_POWER,
-                );
-                if next_power != tool.emitter_heat_power {
-                    actions.push(UiAction::Tool(ToolAction::SetEmitterHeatPower(next_power)));
-                }
-            }
-            let next_jet = slider_row(
+    // Focused parameter card showing only controls relevant to the active emitter role.
+    if is_sound {
+        surface_card(ui, pal, "Sound Source", Some("Acoustic"), |ui| {
+            ui.label(
+                RichText::new("Isentropic pressure wave (zero heating). Click canvas to place.")
+                    .size(11.0)
+                    .color(pal.muted),
+            );
+            let next_amp = slider_row(
                 ui,
                 pal,
-                "Jet thrust",
-                format!("{:.2}", tool.emitter_jet_power),
-                tool.emitter_jet_power,
-                0.0..=MAX_JET_POWER,
+                "Wave amp",
+                format!("{:.2}", tool.emitter_heat_power),
+                tool.emitter_heat_power,
+                0.10..=MAX_HEAT_POWER,
             );
-            if next_jet != tool.emitter_jet_power {
-                actions.push(UiAction::Tool(ToolAction::SetEmitterJetPower(next_jet)));
+            if (next_amp - tool.emitter_heat_power).abs() > 1e-5 {
+                actions.push(UiAction::Tool(ToolAction::SetEmitterHeatPower(next_amp)));
             }
+            let next_freq = slider_row(
+                ui,
+                pal,
+                "Frequency",
+                format!("{:.2} Hz", tool.emitter_mod_freq),
+                tool.emitter_mod_freq,
+                0.20..=MAX_MOD_FREQ,
+            );
+            if (next_freq - tool.emitter_mod_freq).abs() > 1e-5 {
+                actions.push(UiAction::Tool(ToolAction::SetEmitterModFreq(next_freq)));
+            }
+            let next_phase = slider_row(
+                ui,
+                pal,
+                "Phase",
+                format!("{:.0}°", tool.emitter_mod_phase_deg),
+                tool.emitter_mod_phase_deg,
+                0.0..=360.0,
+            );
+            if (next_phase - tool.emitter_mod_phase_deg).abs() > 1e-3 {
+                actions.push(UiAction::Tool(ToolAction::SetEmitterModPhaseDeg(
+                    next_phase,
+                )));
+            }
+            ui.label(
+                RichText::new("Phase offset in degrees (0°–360° = 1 full wave cycle).")
+                    .size(10.5)
+                    .color(pal.faint),
+            );
             let next_radius = slider_row(
                 ui,
                 pal,
@@ -477,11 +467,144 @@ pub fn draw_emitter_create_cards(
                 tool.emitter_radius_px,
                 8.0..=48.0,
             );
-            if next_radius != tool.emitter_radius_px {
+            if (next_radius - tool.emitter_radius_px).abs() > 1e-4 {
                 actions.push(UiAction::Tool(ToolAction::SetEmitterRadiusPx(next_radius)));
             }
-        },
-    );
+        });
+        return;
+    }
+
+    surface_card(ui, pal, "Parameters", None, |ui| {
+        if em_m == MatterKind::Smoke
+            && let Some(color) = draw_smoke_color_picker(ui, pal, tool.emitter_color, time_sec)
+        {
+            actions.push(UiAction::Tool(ToolAction::SetEmitterColor(color)));
+        }
+        if em_m != MatterKind::None {
+            let next_rate = slider_row(
+                ui,
+                pal,
+                "Density",
+                format!("{:.2}", tool.emitter_matter_rate),
+                tool.emitter_matter_rate,
+                0.10..=MAX_MATTER_RATE,
+            );
+            if (next_rate - tool.emitter_matter_rate).abs() > 1e-5 {
+                actions.push(UiAction::Tool(ToolAction::SetEmitterMatterRate(next_rate)));
+            }
+        }
+        if em_m == MatterKind::Fuel || em_t != ThermalMode::Off {
+            let w3 = (ui.available_width() - 12.0) / 3.0;
+            label_row(ui, pal, "Thermal", em_t.label());
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                for t in [ThermalMode::Off, ThermalMode::Heat, ThermalMode::Cool] {
+                    if seg_btn(ui, pal, t.label(), em_t == t, vec2(w3, 26.0)) && em_t != t {
+                        actions.push(UiAction::Tool(ToolAction::SetEmitterThermal(t)));
+                    }
+                }
+            });
+            if em_t != ThermalMode::Off {
+                let next_power = slider_row(
+                    ui,
+                    pal,
+                    "Thermal power",
+                    format!("{:.2}", tool.emitter_heat_power),
+                    tool.emitter_heat_power,
+                    0.10..=MAX_HEAT_POWER,
+                );
+                if (next_power - tool.emitter_heat_power).abs() > 1e-5 {
+                    actions.push(UiAction::Tool(ToolAction::SetEmitterHeatPower(next_power)));
+                }
+            }
+            if is_comp && em_m == MatterKind::Fuel && em_t == ThermalMode::Cool {
+                ui.label(
+                    RichText::new("Check-valve cold premix for RDE / PDE refill.")
+                        .size(11.0)
+                        .color(pal.muted),
+                );
+            }
+        }
+        let next_jet = slider_row(
+            ui,
+            pal,
+            "Jet thrust",
+            format!("{:.2}", tool.emitter_jet_power),
+            tool.emitter_jet_power,
+            0.0..=MAX_JET_POWER,
+        );
+        if (next_jet - tool.emitter_jet_power).abs() > 1e-5 {
+            actions.push(UiAction::Tool(ToolAction::SetEmitterJetPower(next_jet)));
+        }
+        let next_radius = slider_row(
+            ui,
+            pal,
+            "Radius",
+            format!("{:.0} px", tool.emitter_radius_px),
+            tool.emitter_radius_px,
+            8.0..=48.0,
+        );
+        if (next_radius - tool.emitter_radius_px).abs() > 1e-4 {
+            actions.push(UiAction::Tool(ToolAction::SetEmitterRadiusPx(next_radius)));
+        }
+    });
+
+    // Trigger schedule for newly created emitters
+    let trig_active = if tool.emitter_mod_mode == EmitterModMode::Acoustic {
+        EmitterModMode::Continuous
+    } else {
+        tool.emitter_mod_mode
+    };
+    surface_card(ui, pal, "Trigger", Some(trig_active.label()), |ui| {
+        let w3 = (ui.available_width() - 12.0) / 3.0;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            for mode in [
+                EmitterModMode::Continuous,
+                EmitterModMode::OneShot,
+                EmitterModMode::Pulse,
+            ] {
+                if seg_btn(ui, pal, mode.label(), trig_active == mode, vec2(w3, 26.0))
+                    && trig_active != mode
+                {
+                    actions.push(UiAction::Tool(ToolAction::SetEmitterModMode(mode)));
+                }
+            }
+        });
+        let hint = match trig_active {
+            EmitterModMode::Continuous => "Steady output while running.",
+            EmitterModMode::OneShot => "Fires once on start/reset, then turns off (RDE starter).",
+            EmitterModMode::Pulse => "Periodic on/off bursts (vortex rings / PDE spark).",
+            EmitterModMode::Acoustic => "",
+        };
+        if !hint.is_empty() {
+            ui.label(RichText::new(hint).size(11.0).color(pal.muted));
+        }
+        if trig_active == EmitterModMode::Pulse {
+            let next_freq = slider_row(
+                ui,
+                pal,
+                "Frequency",
+                format!("{:.2} Hz", tool.emitter_mod_freq),
+                tool.emitter_mod_freq,
+                0.20..=MAX_MOD_FREQ,
+            );
+            if (next_freq - tool.emitter_mod_freq).abs() > 1e-5 {
+                actions.push(UiAction::Tool(ToolAction::SetEmitterModFreq(next_freq)));
+            }
+            let next_duty = slider_row(
+                ui,
+                pal,
+                "Duty cycle",
+                format!("{:.0}%", tool.emitter_mod_duty * 100.0),
+                tool.emitter_mod_duty,
+                0.10..=0.85,
+            );
+            if (next_duty - tool.emitter_mod_duty).abs() > 1e-4 {
+                actions.push(UiAction::Tool(ToolAction::SetEmitterModDuty(next_duty)));
+            }
+        }
+    });
 }
 
 pub fn draw_selected_emitter(
@@ -493,7 +616,7 @@ pub fn draw_selected_emitter(
     time_sec: f32,
     actions: &mut Vec<UiAction>,
 ) {
-    let _ = solver_mode;
+    let is_comp = solver_mode == SolverMode::Compressible;
     let Some(idx) = scene.selected_emitter_idx() else {
         return;
     };
@@ -553,27 +676,61 @@ pub fn draw_selected_emitter(
         }
     });
 
-    surface_card(ui, pal, "Thermal & Jet", None, |ui| {
-        let w3 = (ui.available_width() - 12.0) / 3.0;
+    let section_title = if is_comp {
+        "Energy & Jet"
+    } else {
+        "Thermal & Jet"
+    };
+    surface_card(ui, pal, section_title, None, |ui| {
         let tmode = em.thermal_mode();
-        label_row(ui, pal, "Thermal", tmode.label());
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            for t in [ThermalMode::Off, ThermalMode::Heat, ThermalMode::Cool] {
-                if seg_btn(ui, pal, t.label(), tmode == t, vec2(w3, 28.0)) && tmode != t {
-                    actions.push(UiAction::Scene(SceneAction::SetEmitterThermalMode {
+        let mod_mode = em.mod_mode();
+        let is_sound = is_comp && mod_mode == EmitterModMode::Acoustic;
+        let energy_lbl = if is_sound { "Sound" } else { tmode.label() };
+        label_row(
+            ui,
+            pal,
+            if is_comp { "Energy" } else { "Thermal" },
+            energy_lbl,
+        );
+        if is_comp {
+            let w4 = (ui.available_width() - 18.0) / 4.0;
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                for t in [ThermalMode::Off, ThermalMode::Heat, ThermalMode::Cool] {
+                    let active = !is_sound && tmode == t;
+                    if seg_btn(ui, pal, t.label(), active, vec2(w4, 28.0)) && !active {
+                        actions.push(UiAction::Scene(SceneAction::SetEmitterThermalMode {
+                            idx,
+                            mode: t,
+                        }));
+                    }
+                }
+                if seg_btn(ui, pal, "Sound", is_sound, vec2(w4, 28.0)) && !is_sound {
+                    actions.push(UiAction::Scene(SceneAction::SetEmitterModMode {
                         idx,
-                        mode: t,
+                        mode: EmitterModMode::Acoustic,
                     }));
                 }
-            }
-        });
+            });
+        } else {
+            let w3 = (ui.available_width() - 12.0) / 3.0;
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                for t in [ThermalMode::Off, ThermalMode::Heat, ThermalMode::Cool] {
+                    if seg_btn(ui, pal, t.label(), tmode == t, vec2(w3, 28.0)) && tmode != t {
+                        actions.push(UiAction::Scene(SceneAction::SetEmitterThermalMode {
+                            idx,
+                            mode: t,
+                        }));
+                    }
+                }
+            });
+        }
 
         let signed_h = em.signed_heat();
-        let mod_mode = em.mod_mode();
         if signed_h.abs() > 1e-4 {
             let mag = signed_h.abs();
-            let lbl = if mod_mode == EmitterModMode::Acoustic {
+            let lbl = if is_sound {
                 "Wave amp"
             } else {
                 "Thermal power"
@@ -593,30 +750,30 @@ pub fn draw_selected_emitter(
                 }));
             }
         }
-        if em.matter() == MatterKind::Fuel && tmode == ThermalMode::Cool {
-            ui.label(
-                egui::RichText::new("Check-valve cold premix: refills in low-p wakes.")
-                    .size(11.0)
-                    .color(pal.muted),
-            );
+        let energy_hint = if is_sound {
+            Some("Isentropic pressure wave (zero heating, pure acoustics).")
+        } else if em.matter() == MatterKind::Fuel && tmode == ThermalMode::Cool {
+            Some("Check-valve cold premix: refills in low-p wakes & closes under shocks.")
+        } else if tmode == ThermalMode::Heat {
+            Some(if is_comp {
+                "Hot pilot / igniter (raises temperature & pressure)."
+            } else {
+                "Heater / pilot flame (raises temperature & buoyancy)."
+            })
+        } else if tmode == ThermalMode::Cool {
+            Some(if is_comp {
+                "Local cooling / pressure sink."
+            } else {
+                "Local cooling (sinks by negative buoyancy)."
+            })
+        } else {
+            None
+        };
+        if let Some(hint) = energy_hint {
+            ui.label(egui::RichText::new(hint).size(11.0).color(pal.muted));
         }
 
-        label_row(ui, pal, "Waveform", mod_mode.label());
-        let w4 = (ui.available_width() - 18.0) / 4.0;
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            for mode in EmitterModMode::ALL {
-                if seg_btn(ui, pal, mode.label(), mod_mode == mode, vec2(w4, 26.0))
-                    && mod_mode != mode
-                {
-                    actions.push(UiAction::Scene(SceneAction::SetEmitterModMode {
-                        idx,
-                        mode,
-                    }));
-                }
-            }
-        });
-        if matches!(mod_mode, EmitterModMode::Pulse | EmitterModMode::Acoustic) {
+        if is_sound {
             let freq = em.mod_freq();
             let next_freq = slider_row(
                 ui,
@@ -647,7 +804,81 @@ pub fn draw_selected_emitter(
                     phase_deg: next_phase,
                 }));
             }
-            if mod_mode == EmitterModMode::Pulse {
+            ui.label(
+                RichText::new("Phase offset in degrees (0°–360° = 1 full cycle).")
+                    .size(10.5)
+                    .color(pal.faint),
+            );
+        } else {
+            let trig_modes = [
+                EmitterModMode::Continuous,
+                EmitterModMode::OneShot,
+                EmitterModMode::Pulse,
+            ];
+            let trig_active = if mod_mode == EmitterModMode::Acoustic {
+                EmitterModMode::Continuous
+            } else {
+                mod_mode
+            };
+            label_row(ui, pal, "Trigger", trig_active.label());
+            let w3 = (ui.available_width() - 12.0) / 3.0;
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                for mode in trig_modes {
+                    if seg_btn(ui, pal, mode.label(), trig_active == mode, vec2(w3, 26.0))
+                        && trig_active != mode
+                    {
+                        actions.push(UiAction::Scene(SceneAction::SetEmitterModMode {
+                            idx,
+                            mode,
+                        }));
+                    }
+                }
+            });
+            let trig_hint = match trig_active {
+                EmitterModMode::Continuous => "Steady output while running (all active channels).",
+                EmitterModMode::OneShot => {
+                    "Single pulse at start/reset, then turns off (RDE starter)."
+                }
+                EmitterModMode::Pulse => {
+                    "Repeats on/off bursts by Frequency & Duty (PDE / vortex rings)."
+                }
+                EmitterModMode::Acoustic => "",
+            };
+            if !trig_hint.is_empty() {
+                ui.label(egui::RichText::new(trig_hint).size(11.0).color(pal.muted));
+            }
+            if trig_active == EmitterModMode::Pulse {
+                let freq = em.mod_freq();
+                let next_freq = slider_row(
+                    ui,
+                    pal,
+                    "Frequency",
+                    format!("{freq:.2} Hz"),
+                    freq,
+                    0.20..=MAX_MOD_FREQ,
+                );
+                if (next_freq - freq).abs() > 1e-5 {
+                    actions.push(UiAction::Scene(SceneAction::SetEmitterModFreq {
+                        idx,
+                        freq: next_freq,
+                    }));
+                }
+                let phase_deg = em.mod_phase_deg();
+                let next_phase = slider_row(
+                    ui,
+                    pal,
+                    "Phase",
+                    format!("{phase_deg:.0}°"),
+                    phase_deg,
+                    0.0..=360.0,
+                );
+                if (next_phase - phase_deg).abs() > 1e-3 {
+                    actions.push(UiAction::Scene(SceneAction::SetEmitterModPhaseDeg {
+                        idx,
+                        phase_deg: next_phase,
+                    }));
+                }
                 let duty = em.mod_duty();
                 let next_duty = slider_row(
                     ui,
@@ -709,15 +940,22 @@ pub fn draw_selected_emitter(
             }));
         }
 
-        if action_btn(
-            ui,
-            pal,
-            Some(Icon::Trash),
-            "Delete emitter",
-            vec2(ui.available_width(), 30.0),
-            true,
-        ) {
-            actions.push(UiAction::Scene(SceneAction::DeleteEmitter(idx)));
-        }
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let w2 = (ui.available_width() - 6.0) * 0.5;
+            if action_btn(
+                ui,
+                pal,
+                Some(Icon::Copy),
+                "Duplicate",
+                vec2(w2, 28.0),
+                false,
+            ) {
+                actions.push(UiAction::DuplicateSelection);
+            }
+            if action_btn(ui, pal, Some(Icon::Trash), "Delete", vec2(w2, 28.0), true) {
+                actions.push(UiAction::Scene(SceneAction::DeleteEmitter(idx)));
+            }
+        });
     });
 }

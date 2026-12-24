@@ -149,7 +149,19 @@ pub fn draw_tool_rail(
                     ui.vertical_centered(|ui| {
                         ui.spacing_mut().item_spacing.y = 4.0;
 
-                        for tool in ToolKind::ALL {
+                        for (idx, &tool) in ToolKind::ALL.iter().enumerate() {
+                            // Subtle dividers separate: Select | Fluid Brushes | Scene Authoring
+                            if idx == 1 || idx == 4 {
+                                let (div_r, _) =
+                                    ui.allocate_exact_size(vec2(22.0, 6.0), Sense::hover());
+                                ui.painter().line_segment(
+                                    [
+                                        pos2(div_r.min.x, div_r.center().y),
+                                        pos2(div_r.max.x, div_r.center().y),
+                                    ],
+                                    Stroke::new(1.0, pal.hairline),
+                                );
+                            }
                             let active = tool == active_tool;
                             let (r, resp) =
                                 ui.allocate_exact_size(vec2(34.0, 34.0), Sense::click());

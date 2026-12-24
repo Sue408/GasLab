@@ -27,7 +27,7 @@ use crate::layout::WorkspaceLayout;
 use crate::project::ProjectStore;
 use crate::scales::{format_live_probe, format_topbar_science};
 use crate::scene::SceneObjects;
-use crate::tool::{ToolKind, ToolState};
+use crate::tool::ToolState;
 use crate::ui::icons::Icon;
 use crate::ui::state::UiState;
 use crate::ui::theme::{Palette, font_semibold};
@@ -70,6 +70,7 @@ pub fn build_ui(
     let probe_text = format_live_probe(stats, sim.solver_mode, domain_m);
     let mut actions = Vec::new();
 
+    let scene_tool = tool.active.is_scene_tool();
     overlays::draw_emitter_overlays(
         ctx,
         layout,
@@ -77,7 +78,7 @@ pub fn build_ui(
         emitter_preview,
         scene.selected_emitter_idx(),
         hovered_emitter,
-        tool.active == ToolKind::Emitter,
+        scene_tool,
         ui_state.clean_view,
     );
     overlays::draw_dynamic_solid_markers(
@@ -91,7 +92,7 @@ pub fn build_ui(
         ctx,
         layout,
         scene.selected_solid_idx().map(|i| scene.shapes[i]),
-        tool.active == ToolKind::Solid,
+        scene_tool,
         sim.canvas_style.is_light(),
         ui_state.clean_view,
     );
@@ -103,7 +104,7 @@ pub fn build_ui(
         sim.solver_mode,
         stats,
         domain_m,
-        tool.active == ToolKind::Solid,
+        scene_tool,
         sim.canvas_style.is_light(),
         ui_state.clean_view,
     );

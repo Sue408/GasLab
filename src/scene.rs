@@ -12,6 +12,21 @@ pub enum Selection {
     Boundary(usize),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ClipboardItem {
+    Solid(ShapeGpu),
+    Emitter(EmitterGpu),
+}
+
+impl ClipboardItem {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Solid(s) => s.label(),
+            Self::Emitter(_) => "Emitter",
+        }
+    }
+}
+
 /// Owns all editable scene objects plus the single global selection.
 #[derive(Debug, Clone, Default)]
 pub struct SceneObjects {
@@ -142,9 +157,54 @@ impl SceneObjects {
         }
     }
 
-    /// Deletes the selection only when it belongs to the active tool's visible context.
+    /// Copies the currently selected Solid or Emitter into a clean clipboard snapshot
+    /// (zeroing transient dynamic velocities so pasted copies start cleanly at rest).
+    pub fn copy_selected(&self) -> Option<ClipboardItem> {
+        match self.selection? {
+            Selection::Solid(i) => {
+                let mut s = *self.shapes.get(i)?;
+                s.set_velocity([0.0, 0.0]);
+                s.set_omega(0.0);
+                s.set_selected(false);
+                Some(ClipboardItem::Solid(s))
+            }
+            Selection::Emitter(i) => Some(ClipboardItem::Emitter(*self.emitters.get(i)?)),
+            Selection::Boundary(_) => None,
+        }
+    }
+
+    /// Pastes a clipboard Solid or Emitter at `target_uv` (or offset slightly down-right from
+    /// its stored position when `target_uv` is None). Returns the pasted object's label.
+    pub fn paste_item(
+        &mut self,
+        item: ClipboardItem,
+        target_uv: Option<[f32; 2]>,
+    ) -> Option<&'static str> {
+        match item {
+            ClipboardItem::Solid(mut s) => {
+                let c = target_uv.unwrap_or_else(|| {
+                    let cur = s.center();
+                    [(cur[0] + 0.045).min(0.94), (cur[1] + 0.045).min(0.94)]
+                });
+                s.set_center(c);
+                s.set_velocity([0.0, 0.0]);
+                s.set_omega(0.0);
+                self.push_solid(s).map(|_| s.label())
+            }
+            ClipboardItem::Emitter(mut e) => {
+                let c = target_uv.unwrap_or_else(|| {
+                    let cur = e.pos();
+                    [(cur[0] + 0.045).min(0.95), (cur[1] + 0.045).min(0.95)]
+                });
+                e.set_pos(c);
+                self.push_emitter(e).map(|_| "Emitter")
+            }
+        }
+    }
+
+    /// Deletes the selection only when scene objects are interactive under the active tool.
     pub fn delete_selected_for_tool(&mut self, tool: ToolKind) -> bool {
-        if self.selection_tool() == Some(tool) {
+        if tool.is_scene_tool() {
             self.delete_selected()
         } else {
             false
@@ -152,16 +212,8 @@ impl SceneObjects {
     }
 
     pub fn retain_selection_for_tool(&mut self, tool: ToolKind) {
-        if self.selection.is_some() && self.selection_tool() != Some(tool) {
+        if self.selection.is_some() && !tool.is_scene_tool() {
             self.selection = None;
-        }
-    }
-
-    fn selection_tool(&self) -> Option<ToolKind> {
-        match self.selection? {
-            Selection::Solid(_) => Some(ToolKind::Solid),
-            Selection::Emitter(_) => Some(ToolKind::Emitter),
-            Selection::Boundary(_) => Some(ToolKind::Boundary),
         }
     }
 

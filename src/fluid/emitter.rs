@@ -40,10 +40,10 @@ impl EmitterModMode {
 
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Continuous => "Const",
+            Self::Continuous => "Always",
             Self::OneShot => "1-Shot",
             Self::Pulse => "Pulse",
-            Self::Acoustic => "Wave",
+            Self::Acoustic => "Sound",
         }
     }
 }

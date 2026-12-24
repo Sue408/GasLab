@@ -206,6 +206,7 @@ fn tool_actions_update_brush_and_emitter_defaults() {
             matter: MatterKind::None,
             thermal: ThermalMode::Heat,
             jet: 0.25,
+            mod_mode: crate::fluid::emitter::EmitterModMode::Continuous,
         },
     );
     apply(&mut session, ToolAction::SetEmitterMatter(MatterKind::Fuel));
@@ -628,4 +629,135 @@ fn solver_mode_switch_normalizes_boundary_mode_and_fuel_brushes() {
         session.tool.boundary_brush_mode,
         InflowMode::TotalPressurePlenum
     );
+}
+
+#[test]
+fn copy_paste_and_duplicate_work_for_solids_and_emitters_with_undo() {
+    let mut session = crate::session::AppSession::default();
+    session.tool.active = ToolKind::Select;
+    let mut solid = ShapeGpu::airfoil(0.30, 0.50, 0.12, 0.025, 0.2);
+    solid.set_velocity([1.5, -0.8]);
+    solid.set_omega(4.0);
+    session.scene.push_solid(solid);
+    session.history.reset_to(&session.scene);
+
+    let ctrl = ModifiersState::CONTROL;
+    // Ctrl+C copies the selected airfoil (stripping transient velocities).
+    handle_key_code(KeyCode::KeyC, ctrl, &mut session.action_ctx());
+    assert!(session.clipboard.is_some());
+
+    // Ctrl+V with pointer over viewport pastes directly at cursor UV and commits Undo.
+    session.canvas_input.pointer_uv = Some([0.65, 0.40]);
+    handle_key_code(KeyCode::KeyV, ctrl, &mut session.action_ctx());
+    assert_eq!(session.scene.shapes.len(), 2);
+    let pasted = session.scene.shapes[1];
+    assert!((pasted.center()[0] - 0.65).abs() < 1e-4);
+    assert!((pasted.center()[1] - 0.40).abs() < 1e-4);
+    assert_eq!(pasted.velocity(), [0.0, 0.0]);
+    assert_eq!(pasted.omega(), 0.0);
+    assert_eq!(session.scene.selection, Some(Selection::Solid(1)));
+
+    // Ctrl+Z undoes the paste cleanly.
+    handle_key_code(KeyCode::KeyZ, ctrl, &mut session.action_ctx());
+    assert_eq!(session.scene.shapes.len(), 1);
+
+    // Ctrl+D duplicates an Emitter cleanly next to the original.
+    let em = EmitterGpu::acoustic_source([0.25, 0.50], 0.02, 1.5, 6.5, 0.25);
+    session.scene.push_emitter(em);
+    handle_key_code(KeyCode::KeyD, ctrl, &mut session.action_ctx());
+    assert_eq!(session.scene.emitters.len(), 2);
+    assert_eq!(session.scene.selection, Some(Selection::Emitter(1)));
+    assert!(session.scene.emitters[1].is_acoustic());
+    assert!((session.scene.emitters[1].pos()[0] - 0.295).abs() < 1e-4);
+}
+
+#[test]
+fn select_tool_cross_picks_solids_emitters_and_boundaries_without_creating_objects() {
+    let mut session = crate::session::AppSession::default();
+    session.scene.push_solid(ShapeGpu::circle(0.55, 0.50, 0.08));
+    session.scene.push_emitter(EmitterGpu::acoustic_source(
+        [0.25, 0.50],
+        0.025,
+        1.5,
+        6.0,
+        0.0,
+    ));
+    session.scene.selection = None;
+
+    // Bare 'S' activates Select tool without triggering Save.
+    handle_key_code(
+        KeyCode::KeyS,
+        ModifiersState::empty(),
+        &mut session.action_ctx(),
+    );
+    assert_eq!(session.tool.active, ToolKind::Select);
+
+    // Click Solid directly in Select tool.
+    session.canvas_input.pointer_uv = Some([0.55, 0.50]);
+    session.canvas_input.handle_mouse_button(
+        &mut session.tool,
+        &mut session.scene,
+        &mut session.prev_sim_uv,
+        600.0,
+        0.0,
+        winit::event::MouseButton::Left,
+        true,
+    );
+    session.canvas_input.handle_mouse_button(
+        &mut session.tool,
+        &mut session.scene,
+        &mut session.prev_sim_uv,
+        600.0,
+        0.0,
+        winit::event::MouseButton::Left,
+        false,
+    );
+    assert_eq!(session.scene.selection, Some(Selection::Solid(0)));
+
+    // Click Emitter directly without switching tools.
+    session.canvas_input.pointer_uv = Some([0.25, 0.50]);
+    session.canvas_input.handle_mouse_button(
+        &mut session.tool,
+        &mut session.scene,
+        &mut session.prev_sim_uv,
+        600.0,
+        0.0,
+        winit::event::MouseButton::Left,
+        true,
+    );
+    session.canvas_input.handle_mouse_button(
+        &mut session.tool,
+        &mut session.scene,
+        &mut session.prev_sim_uv,
+        600.0,
+        0.0,
+        winit::event::MouseButton::Left,
+        false,
+    );
+    assert_eq!(session.scene.selection, Some(Selection::Emitter(0)));
+
+    // Dragging blank space in Select clears selection and creates zero stray objects.
+    session.canvas_input.pointer_uv = Some([0.85, 0.85]);
+    session.canvas_input.handle_mouse_button(
+        &mut session.tool,
+        &mut session.scene,
+        &mut session.prev_sim_uv,
+        600.0,
+        0.0,
+        winit::event::MouseButton::Left,
+        true,
+    );
+    session.canvas_input.pointer_uv = Some([0.92, 0.92]);
+    session.canvas_input.handle_mouse_button(
+        &mut session.tool,
+        &mut session.scene,
+        &mut session.prev_sim_uv,
+        600.0,
+        0.0,
+        winit::event::MouseButton::Left,
+        false,
+    );
+    assert_eq!(session.scene.selection, None);
+    assert_eq!(session.scene.shapes.len(), 1);
+    assert_eq!(session.scene.emitters.len(), 1);
 }

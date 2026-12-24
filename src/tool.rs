@@ -1,11 +1,12 @@
 use crate::config::SolverMode;
 use crate::fluid::boundary::{BoundaryKind, InflowMode};
-use crate::fluid::emitter::{MatterKind, ThermalMode};
+use crate::fluid::emitter::{EmitterModMode, MatterKind, ThermalMode};
 
 pub use crate::input::{CanvasInputState, PendingClears};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolKind {
+    Select,
     Tracer,
     Stir,
     Temperature,
@@ -15,7 +16,8 @@ pub enum ToolKind {
 }
 
 impl ToolKind {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
+        Self::Select,
         Self::Tracer,
         Self::Stir,
         Self::Temperature,
@@ -24,8 +26,16 @@ impl ToolKind {
         Self::Emitter,
     ];
 
+    pub const fn is_scene_tool(self) -> bool {
+        matches!(
+            self,
+            Self::Select | Self::Solid | Self::Boundary | Self::Emitter
+        )
+    }
+
     pub const fn key_label(self) -> &'static str {
         match self {
+            Self::Select => "S",
             Self::Tracer => "1",
             Self::Stir => "2",
             Self::Temperature => "3",
@@ -37,6 +47,7 @@ impl ToolKind {
 
     pub const fn title(self) -> &'static str {
         match self {
+            Self::Select => "Select",
             Self::Tracer => "Matter",
             Self::Stir => "Stir",
             Self::Temperature => "Thermal",
@@ -54,6 +65,9 @@ impl ToolKind {
     ) -> &'static str {
         let is_comp = matches!(solver_mode, SolverMode::Compressible);
         match self {
+            Self::Select => {
+                "LMB select/drag any object · Ctrl+C/V/D copy · Del remove · Wheel resize"
+            }
             Self::Tracer => match (is_comp, tracer_mode) {
                 (false, TracerBrushMode::Fuel) => {
                     "LMB inject fuel · RMB ignite spark · Wheel radius"
@@ -68,9 +82,9 @@ impl ToolKind {
                     "LMB heat gas · RMB cool gas · Wheel radius"
                 }
             }
-            Self::Solid => "LMB create/drag/rotate · RMB delete · Wheel resize",
+            Self::Solid => "LMB create/drag/rotate · Ctrl+D clone · RMB delete · Wheel resize",
             Self::Boundary => "LMB select or paint port · RMB erase · Wheel span",
-            Self::Emitter => "LMB click passive / drag jet · RMB delete · Wheel radius",
+            Self::Emitter => "LMB click passive / drag jet · Ctrl+D clone · RMB delete",
         }
     }
 }
@@ -290,6 +304,10 @@ pub struct ToolState {
     pub emitter_heat_power: f32,
     pub emitter_jet_power: f32,
     pub emitter_radius_px: f32,
+    pub emitter_mod_mode: EmitterModMode,
+    pub emitter_mod_freq: f32,
+    pub emitter_mod_phase_deg: f32,
+    pub emitter_mod_duty: f32,
 }
 
 impl Default for ToolState {
@@ -317,12 +335,19 @@ impl Default for ToolState {
             emitter_heat_power: 1.00,
             emitter_jet_power: 0.0,
             emitter_radius_px: 16.0,
+            emitter_mod_mode: EmitterModMode::Continuous,
+            emitter_mod_freq: 2.0,
+            emitter_mod_phase_deg: 0.0,
+            emitter_mod_duty: 0.30,
         }
     }
 }
 
 impl ToolState {
     pub fn emitter_signed_heat(&self) -> f32 {
+        if self.emitter_mod_mode == EmitterModMode::Acoustic {
+            return self.emitter_heat_power.max(0.2);
+        }
         match self.emitter_thermal {
             ThermalMode::Off => 0.0,
             ThermalMode::Heat => self.emitter_heat_power,
@@ -330,10 +355,22 @@ impl ToolState {
         }
     }
 
-    pub fn apply_emitter_template(&mut self, matter: MatterKind, thermal: ThermalMode, jet: f32) {
+    pub fn apply_emitter_template(
+        &mut self,
+        matter: MatterKind,
+        thermal: ThermalMode,
+        jet: f32,
+        mod_mode: EmitterModMode,
+    ) {
         self.emitter_matter = matter;
         self.emitter_thermal = thermal;
         self.emitter_jet_power = jet;
+        self.emitter_mod_mode = mod_mode;
+        if mod_mode == EmitterModMode::Acoustic {
+            self.emitter_heat_power = 1.5;
+            self.emitter_mod_freq = 6.5;
+            self.emitter_radius_px = 14.0;
+        }
     }
 
     pub fn active_brush_radius_px(&self) -> f32 {
@@ -342,7 +379,7 @@ impl ToolState {
             ToolKind::Stir => self.stir_radius_px,
             ToolKind::Temperature => self.temp_radius_px,
             ToolKind::Emitter => self.emitter_radius_px,
-            ToolKind::Solid | ToolKind::Boundary => 24.0,
+            ToolKind::Select | ToolKind::Solid | ToolKind::Boundary => 24.0,
         }
     }
 
@@ -361,7 +398,7 @@ impl ToolState {
             ToolKind::Emitter => {
                 self.emitter_radius_px = (self.emitter_radius_px + delta).clamp(8.0, 48.0);
             }
-            ToolKind::Solid => {}
+            ToolKind::Select | ToolKind::Solid => {}
             ToolKind::Boundary => {
                 self.boundary_brush_pct =
                     (self.boundary_brush_pct + delta_steps * 5.0).clamp(5.0, 100.0);
@@ -371,6 +408,7 @@ impl ToolState {
 
     pub fn accent_rgb_f32(&self, rmb_down: bool, time_sec: f32) -> [f32; 3] {
         match self.active {
+            ToolKind::Select => [226.0 / 255.0, 232.0 / 255.0, 240.0 / 255.0],
             ToolKind::Tracer => match self.tracer_mode {
                 TracerBrushMode::Smoke => self.tracer_color.resolve_rgb_f32(time_sec),
                 TracerBrushMode::Fuel => {
@@ -397,10 +435,16 @@ impl ToolState {
             }
             ToolKind::Solid => [246.0 / 255.0, 189.0 / 255.0, 79.0 / 255.0],
             ToolKind::Boundary => [45.0 / 255.0, 212.0 / 255.0, 191.0 / 255.0],
-            ToolKind::Emitter => match (self.emitter_matter, self.emitter_thermal) {
-                (MatterKind::Smoke, _) => self.emitter_color.resolve_rgb_f32(time_sec),
-                (matter, thermal) => rgb_u8_to_f32(emitter_brush_rgb_u8(matter, thermal)),
-            },
+            ToolKind::Emitter => {
+                if self.emitter_mod_mode == EmitterModMode::Acoustic {
+                    [56.0 / 255.0, 189.0 / 255.0, 248.0 / 255.0]
+                } else {
+                    match (self.emitter_matter, self.emitter_thermal) {
+                        (MatterKind::Smoke, _) => self.emitter_color.resolve_rgb_f32(time_sec),
+                        (matter, thermal) => rgb_u8_to_f32(emitter_brush_rgb_u8(matter, thermal)),
+                    }
+                }
+            }
         }
     }
 }

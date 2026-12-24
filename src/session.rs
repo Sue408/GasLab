@@ -4,7 +4,7 @@ use crate::config::{SimConfig, ViewLayoutState};
 use crate::history::UndoHistory;
 use crate::input::{ActionCtx, CanvasInputState, PendingClears};
 use crate::project::{ProjectRecipe, ProjectStore};
-use crate::scene::SceneObjects;
+use crate::scene::{ClipboardItem, SceneObjects};
 use crate::tool::ToolState;
 use crate::ui::state::UiState;
 
@@ -14,6 +14,7 @@ pub struct AppSession {
     pub views: ViewLayoutState,
     pub tool: ToolState,
     pub scene: SceneObjects,
+    pub clipboard: Option<ClipboardItem>,
     pub ui: UiState,
     pub projects: ProjectStore,
     pub history: UndoHistory,
@@ -61,6 +62,7 @@ impl Default for AppSession {
             views,
             tool: ToolState::default(),
             scene,
+            clipboard: None,
             ui: UiState::default(),
             projects,
             history: UndoHistory::default(),
@@ -91,6 +93,7 @@ impl AppSession {
             views: &mut self.views,
             tool: &mut self.tool,
             scene: &mut self.scene,
+            clipboard: &mut self.clipboard,
             ui: &mut self.ui,
             projects: &mut self.projects,
             history: &mut self.history,

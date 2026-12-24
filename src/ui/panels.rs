@@ -9,7 +9,7 @@ use crate::fluid::fields::SimStats;
 use crate::fluid::forces::SolidForceGpu;
 use crate::layout::WorkspaceLayout;
 use crate::scales::{DT_SCALE_K, HEAT_SOURCE_RATE_SIM, format_inflow_setting_explicit};
-use crate::scene::SceneObjects;
+use crate::scene::{SceneObjects, Selection};
 use crate::tool::{SolidShapeKind, ToolKind, ToolState, TracerBrushMode};
 use crate::ui::color_picker::draw_smoke_color_picker;
 use crate::ui::icons::{self, Icon};
@@ -70,7 +70,43 @@ pub fn draw_left_pane(
                 );
             }
 
-            // Header with crisp Lucide tool badge + title & regime subtitle
+            // Resolve exclusive Inspector header when a scene object is selected
+            let active_selection = if tool.active.is_scene_tool() {
+                scene.selection
+            } else {
+                None
+            };
+            let (hdr_icon, hdr_title, hdr_sub) = match active_selection {
+                Some(Selection::Solid(i)) if i < scene.shapes.len() => (
+                    Icon::Shapes,
+                    scene.shapes[i].label().to_owned(),
+                    "Obstacle · Inspector".to_owned(),
+                ),
+                Some(Selection::Emitter(i)) if i < scene.emitters.len() => (
+                    Icon::Radio,
+                    scene.emitters[i].summary_label(),
+                    "Emitter · Inspector".to_owned(),
+                ),
+                Some(Selection::Boundary(i)) if i < scene.boundary.ports.len() => {
+                    let p = scene.boundary.ports[i];
+                    (
+                        Icon::Boundary,
+                        format!("{} {}", p.edge.label(), p.kind.label()),
+                        "Vent · Inspector".to_owned(),
+                    )
+                }
+                _ => (
+                    Icon::for_tool(tool.active),
+                    tool.active.title().to_owned(),
+                    if is_comp {
+                        "Supersonic · Euler".to_owned()
+                    } else {
+                        "Low-Mach · Thermal".to_owned()
+                    },
+                ),
+            };
+
+            // Header with crisp Lucide badge + title & optional Deselect/Back button
             ui.scope_builder(egui::UiBuilder::new().max_rect(header_rect), |ui| {
                 Frame::NONE
                     .inner_margin(Margin::symmetric(12, 6))
@@ -98,28 +134,46 @@ pub fn draw_left_pane(
                                 Stroke::new(1.0, badge_stroke),
                                 StrokeKind::Inside,
                             );
-                            icons::paint_icon(
-                                p,
-                                icon_r.center(),
-                                15.0,
-                                Icon::for_tool(tool.active),
-                                badge_fg,
-                            );
+                            icons::paint_icon(p, icon_r.center(), 15.0, hdr_icon, badge_fg);
 
                             ui.vertical(|ui| {
                                 ui.spacing_mut().item_spacing.y = 1.0;
                                 ui.label(
-                                    RichText::new(tool.active.title())
-                                        .font(font_semibold(14.5))
+                                    RichText::new(&hdr_title)
+                                        .font(font_semibold(14.0))
                                         .color(pal.text),
                                 );
-                                let sub = if is_comp {
-                                    "Supersonic · Euler"
-                                } else {
-                                    "Low-Mach · Thermal"
-                                };
-                                ui.label(RichText::new(sub).size(11.5).color(pal.faint));
+                                ui.label(RichText::new(&hdr_sub).size(11.0).color(pal.faint));
                             });
+
+                            if active_selection.is_some() {
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        let (cr, resp) = ui.allocate_exact_size(
+                                            vec2(24.0, 24.0),
+                                            egui::Sense::click(),
+                                        );
+                                        if resp.hovered() {
+                                            ui.painter().rect_filled(
+                                                cr,
+                                                CornerRadius::same(3),
+                                                pal.hover,
+                                            );
+                                        }
+                                        icons::paint_icon(
+                                            ui.painter(),
+                                            cr.center(),
+                                            13.0,
+                                            Icon::Close,
+                                            if resp.hovered() { pal.text } else { pal.muted },
+                                        );
+                                        if resp.on_hover_text("Done / Back (Esc)").clicked() {
+                                            actions.push(UiAction::ClearSelection);
+                                        }
+                                    },
+                                );
+                            }
                         });
                     });
             });
@@ -129,6 +183,16 @@ pub fn draw_left_pane(
                 pos2(rect.min.x, rect.min.y + header_h),
                 pos2(rect.max.x - 1.0, rect.max.y),
             );
+            let tip_text = match active_selection {
+                Some(Selection::Solid(_)) => {
+                    "Drag move/rotate · Wheel resize · Ctrl+C/V/D copy · Del remove · Esc back"
+                }
+                Some(Selection::Emitter(_)) => {
+                    "Drag move/aim · Wheel radius · Ctrl+C/V/D copy · Del remove · Esc back"
+                }
+                Some(Selection::Boundary(_)) => "Adjust span/speed below · Del remove · Esc back",
+                None => tool.active.context_hint(tool.tracer_mode, solver_mode),
+            };
             ui.scope_builder(egui::UiBuilder::new().max_rect(body_rect), |ui| {
                 Frame::NONE
                     .inner_margin(Margin {
@@ -151,12 +215,7 @@ pub fn draw_left_pane(
                                     .show(ui, |ui| {
                                         ui.set_min_width(ui.available_width());
                                         ui.label(
-                                            RichText::new(
-                                                tool.active
-                                                    .context_hint(tool.tracer_mode, solver_mode),
-                                            )
-                                            .size(11.0)
-                                            .color(pal.muted),
+                                            RichText::new(tip_text).size(11.0).color(pal.muted),
                                         );
                                     });
                                 draw_tool_body(
@@ -195,7 +254,100 @@ fn draw_tool_body(
     let is_comp = solver_mode == SolverMode::Compressible;
     let px_to_cm = |px: f32| (px / sim_width.max(1.0)) * domain_m * 100.0;
 
+    // Exclusive Inspector mode: whenever a scene object is selected under a scene tool,
+    // show only that object's inspector (no stacked duplicate creation sliders).
+    if tool.active.is_scene_tool()
+        && let Some(sel) = scene.selection
+    {
+        match sel {
+            Selection::Solid(_) => {
+                draw_selected_solid(
+                    ui,
+                    pal,
+                    scene,
+                    solver_mode,
+                    stats,
+                    selected_solid_force,
+                    domain_m,
+                    actions,
+                );
+                return;
+            }
+            Selection::Emitter(_) => {
+                draw_selected_emitter(ui, pal, solver_mode, scene, sim_width, time_sec, actions);
+                return;
+            }
+            Selection::Boundary(_) => {
+                draw_selected_boundary(ui, pal, solver_mode, domain_m, scene, actions);
+                return;
+            }
+        }
+    }
+
     match tool.active {
+        ToolKind::Select => {
+            surface_card(ui, pal, "Scene Objects", None, |ui| {
+                ui.label(
+                    RichText::new(
+                        "Click any obstacle, emitter, or boundary vent on the chamber to inspect, drag, resize, or clone it.",
+                    )
+                    .size(11.5)
+                    .color(pal.muted),
+                );
+                ui.add_space(4.0);
+                crate::ui::widgets::label_row(
+                    ui,
+                    pal,
+                    "Obstacles",
+                    &format!("{}", scene.shapes.len()),
+                );
+                crate::ui::widgets::label_row(
+                    ui,
+                    pal,
+                    "Emitters",
+                    &format!("{}", scene.emitters.len()),
+                );
+                crate::ui::widgets::label_row(
+                    ui,
+                    pal,
+                    "Boundary vents",
+                    &format!("{}", scene.boundary.ports.len()),
+                );
+            });
+            surface_card(ui, pal, "Quick Create", None, |ui| {
+                let w = ui.available_width();
+                if action_btn(
+                    ui,
+                    pal,
+                    Some(Icon::Shapes),
+                    "Add Obstacle (4)",
+                    vec2(w, 28.0),
+                    false,
+                ) {
+                    actions.push(UiAction::SelectTool(ToolKind::Solid));
+                }
+                if action_btn(
+                    ui,
+                    pal,
+                    Some(Icon::Radio),
+                    "Add Emitter (6)",
+                    vec2(w, 28.0),
+                    false,
+                ) {
+                    actions.push(UiAction::SelectTool(ToolKind::Emitter));
+                }
+                if action_btn(
+                    ui,
+                    pal,
+                    Some(Icon::Boundary),
+                    "Edit Vents (5)",
+                    vec2(w, 28.0),
+                    false,
+                ) {
+                    actions.push(UiAction::SelectTool(ToolKind::Boundary));
+                }
+            });
+        }
         ToolKind::Tracer => {
             // Section 1: Medium (Smoke vs Fuel supported in both Low-Mach & Supersonic Reactive Euler)
             let show_smoke_color = tool.tracer_mode == TracerBrushMode::Smoke;
@@ -369,16 +521,18 @@ fn draw_tool_body(
                     }
                 },
             );
-            draw_selected_solid(
-                ui,
-                pal,
-                scene,
-                solver_mode,
-                stats,
-                selected_solid_force,
-                domain_m,
-                actions,
-            );
+            if !scene.shapes.is_empty()
+                && action_btn(
+                    ui,
+                    pal,
+                    Some(Icon::Trash),
+                    &format!("Clear all obstacles ({})", scene.shapes.len()),
+                    vec2(ui.available_width(), 28.0),
+                    true,
+                )
+            {
+                actions.push(UiAction::ClearSolids);
+            }
         }
         ToolKind::Boundary => {
             surface_card(ui, pal, "Quick Layout", None, |ui| {
@@ -478,23 +632,11 @@ fn draw_tool_body(
                 },
             );
 
-            draw_selected_boundary(ui, pal, solver_mode, domain_m, scene, actions);
+            // Boundary creation mode (selected boundary routes to exclusive inspector above)
         }
         ToolKind::Emitter => {
             let emitter_count = scene.emitters.len();
-            if scene.selected_emitter_idx().is_some() {
-                draw_selected_emitter(ui, pal, solver_mode, scene, sim_width, time_sec, actions);
-            } else {
-                draw_emitter_create_cards(
-                    ui,
-                    pal,
-                    solver_mode,
-                    tool,
-                    emitter_count,
-                    time_sec,
-                    actions,
-                );
-            }
+            draw_emitter_create_cards(ui, pal, solver_mode, tool, emitter_count, time_sec, actions);
 
             if emitter_count > 0
                 && action_btn(
@@ -502,7 +644,7 @@ fn draw_tool_body(
                     pal,
                     Some(Icon::Trash),
                     &format!("Clear all emitters ({emitter_count})"),
-                    vec2(ui.available_width(), 30.0),
+                    vec2(ui.available_width(), 28.0),
                     true,
                 )
             {

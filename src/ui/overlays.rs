@@ -189,20 +189,24 @@ fn draw_single_emitter(
         }
     }
 
-    match e.thermal_mode() {
-        ThermalMode::Heat => {
-            let s = 3.2;
-            let hc = Stroke::new(1.4, Color32::from_rgba_unmultiplied(251, 113, 133, alpha));
-            painter.line_segment([center + vec2(-s, 0.0), center + vec2(s, 0.0)], hc);
-            painter.line_segment([center + vec2(0.0, -s), center + vec2(0.0, s)], hc);
-        }
-        ThermalMode::Cool => {
-            let s = 3.2;
-            let cc = Stroke::new(1.4, Color32::from_rgba_unmultiplied(125, 211, 252, alpha));
-            painter.line_segment([center + vec2(-s, 0.0), center + vec2(s, 0.0)], cc);
-        }
-        ThermalMode::Off => {
-            painter.circle_filled(center, 1.8, accent_col);
+    if e.is_acoustic() && e.matter() == MatterKind::None {
+        painter.circle_filled(center, 2.2, accent_col);
+    } else {
+        match e.thermal_mode() {
+            ThermalMode::Heat => {
+                let s = 3.2;
+                let hc = Stroke::new(1.4, Color32::from_rgba_unmultiplied(251, 113, 133, alpha));
+                painter.line_segment([center + vec2(-s, 0.0), center + vec2(s, 0.0)], hc);
+                painter.line_segment([center + vec2(0.0, -s), center + vec2(0.0, s)], hc);
+            }
+            ThermalMode::Cool => {
+                let s = 3.2;
+                let cc = Stroke::new(1.4, Color32::from_rgba_unmultiplied(125, 211, 252, alpha));
+                painter.line_segment([center + vec2(-s, 0.0), center + vec2(s, 0.0)], cc);
+            }
+            ThermalMode::Off => {
+                painter.circle_filled(center, 1.8, accent_col);
+            }
         }
     }
 
