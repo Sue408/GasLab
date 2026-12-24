@@ -289,3 +289,78 @@ fn fuel_ignites_exothermically_expands_and_creates_soot() {
         stats[0].max_smoke
     );
 }
+
+#[test]
+fn combustion_reaches_real_flame_temp_depletes_o2_and_stays_buoyancy_stable() {
+    let (device, queue) = create_headless_device();
+    let dims = GridDims::new(64, 64);
+    let mut fluid = GpuFluid::new(&device, dims);
+    // Sealed closed box: no fresh O2 inflow from boundaries.
+    fluid.boundary = super::boundary::BoundaryConfig::closed();
+    fluid.write_boundary_uniform(&queue, None, None);
+
+    // Fill a rich fuel core (fuel=1.5 > 1/O2_STOICH) so unburned fuel remains after local O2 runs out.
+    let fuel_src = SourceUniform {
+        pos_uv: [0.50, 0.55],
+        prev_uv: [0.50, 0.55],
+        radius_uv: 0.16,
+        strength: 1.5,
+        mode: 7,
+        dt: FIXED_DT * 8.0,
+        ..Default::default()
+    };
+    fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 1.7, 0.05, fuel_src);
+    let mut enc = device.create_command_encoder(&Default::default());
+    fluid.encode_step(&mut enc, 0.0, 1.7, true);
+    queue.submit(std::iter::once(enc.finish()));
+
+    // Spark center above 300 °C ignition threshold.
+    let spark = SourceUniform {
+        pos_uv: [0.50, 0.55],
+        prev_uv: [0.50, 0.55],
+        radius_uv: 0.07,
+        strength: 1.0,
+        mode: 8,
+        dt: FIXED_DT,
+        ..Default::default()
+    };
+    fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 1.7, 0.05, spark);
+    let mut enc = device.create_command_encoder(&Default::default());
+    fluid.encode_step(&mut enc, 0.0, 1.7, true);
+    queue.submit(std::iter::once(enc.finish()));
+
+    // Step 45 frames with full default buoyancy=1.7 to verify ideal-gas buoyancy stays bounded.
+    let idle = SourceUniform::default();
+    fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 1.7, 0.05, idle);
+    let mut enc = device.create_command_encoder(&Default::default());
+    for _ in 0..45 {
+        fluid.encode_step(&mut enc, 0.0, 1.7, false);
+    }
+    queue.submit(std::iter::once(enc.finish()));
+
+    let cells: Vec<[f32; 4]> = readback_vec(
+        &device,
+        &queue,
+        fluid.buffers.temperature.read(),
+        dims.vel_cells(),
+    );
+    let stats: Vec<SimStats> = readback_vec(&device, &queue, &fluid.buffers.stats, 1);
+
+    let peak_temp_c = crate::scales::low_mach_temp_c(stats[0].max_temp);
+    let max_d_o2 = cells.iter().fold(0.0_f32, |acc, c| acc.max(c[3]));
+    let any_nan = cells.iter().any(|c| c.iter().any(|v| !v.is_finite()));
+    assert!(!any_nan, "combustion & O2 channels must remain finite");
+    assert!(
+        peak_temp_c > 600.0 && peak_temp_c <= 1420.5,
+        "ignited hydrocarbon flame should reach realistic 600..1420 °C, got {peak_temp_c:.1} °C"
+    );
+    assert!(
+        max_d_o2 > 0.70 && max_d_o2 <= 1.0001,
+        "rich combustion in sealed box must deplete local O2: max_d_o2={max_d_o2:.3}"
+    );
+    assert!(
+        stats[0].max_speed.is_finite() && stats[0].max_speed < 8.0,
+        "ideal-gas density-ratio buoyancy must stay bounded under >600 °C flames: max_speed={}",
+        stats[0].max_speed
+    );
+}

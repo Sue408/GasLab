@@ -585,8 +585,21 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         }
         default: {
             let t_val = sample_cell_thermal(uv).x;
-            let t_norm = max(max(abs(stats.min_temp), abs(stats.max_temp)), 0.5);
-            color = eval_diverging_style(t_val, t_norm, 2u, style_id);
+            if is_comp {
+                let t_norm = max(max(abs(stats.min_temp), abs(stats.max_temp)), 0.5);
+                color = eval_diverging_style(t_val, t_norm, 2u, style_id);
+            } else {
+                // Asymmetric asinh compression: linear for gentle 20..80 °C plumes, logarithmic up to 1420 °C flames.
+                let k = 12.0;
+                let t_cold = max(-stats.min_temp, 0.5);
+                let t_hot = max(stats.max_temp, 0.5);
+                let norm_v = select(
+                    asinh(t_val / k) / max(asinh(t_hot / k), 1e-4),
+                    asinh(t_val / k) / max(asinh(t_cold / k), 1e-4),
+                    t_val < 0.0,
+                );
+                color = eval_diverging_style(norm_v, 1.0, 2u, style_id);
+            }
         }
     }
     if panel.lic_strength > 0.005 && (panel.view_mode == 1u || (lic_all && panel.view_mode != 0u)) {

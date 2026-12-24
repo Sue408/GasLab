@@ -142,11 +142,12 @@ fn colorbar_ticks(
             (format!("-{w:.0}"), "0".into(), format!("+{w:.0} s⁻¹"), None)
         }
         (_, ViewKind::Temperature) => {
-            let t = stats.min_temp.abs().max(stats.max_temp.abs()).max(0.5);
+            let t_cold = (-stats.min_temp).max(0.5);
+            let t_hot = stats.max_temp.max(0.5);
             (
-                format!("{:.0}", low_mach_temp_c(-t)),
+                format!("{:.0}", low_mach_temp_c(-t_cold)),
                 "20".into(),
-                format!("{:.0} °C", low_mach_temp_c(t)),
+                format!("{:.0} °C", low_mach_temp_c(t_hot)),
                 None,
             )
         }

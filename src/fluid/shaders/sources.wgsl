@@ -161,15 +161,21 @@ fn apply_temp_sources(@builtin(global_invocation_id) gid: vec3<u32>) {
     let idx = gid.y * n + gid.x;
     var cell = temp_field[idx];
     if src.mode == 4u || src.mode == 5u {
-        let sign = select(-1.0, 1.0, src.mode == 4u);
-        let delta_t = sign * src.strength * w * src.dt * 28.0;
-        cell.x = clamp(cell.x + delta_t, -params.temp_max, params.temp_max);
+        if src.mode == 4u {
+            // Heat brush: gentle swipe makes a warm plume; holding can heat above 300 °C ignition (~80 -> 420 °C).
+            let delta_t = src.strength * w * src.dt * 42.0;
+            cell.x = clamp(cell.x + delta_t, -40.0, min(params.temp_max, 84.0));
+        } else {
+            // Cool brush: cools down to -100 °C (-24 T_sim) without hitting absolute zero.
+            let delta_t = src.strength * w * src.dt * 28.0;
+            cell.x = clamp(cell.x - delta_t, -24.0, params.temp_max);
+        }
     } else if src.mode == 7u {
         let add_f = src.strength * w * src.dt * 26.0;
         cell.y = min(params.fuel_max, cell.y + add_f);
     } else if src.mode == 8u {
-        // Spark / ignite: rapidly heat above ignition point.
-        let spark_t = mix(cell.x, 3.6, clamp(w * 0.9, 0.0, 1.0));
+        // Spark / ignite: rapidly heat to ~720 °C (140 T_sim), reliably igniting fuel above 300 °C.
+        let spark_t = mix(cell.x, 140.0, clamp(w * 0.94, 0.0, 1.0));
         cell.x = max(cell.x, spark_t);
     }
     temp_field[idx] = cell;

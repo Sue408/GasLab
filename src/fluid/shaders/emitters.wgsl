@@ -187,8 +187,14 @@ fn apply_emitter_temp(@builtin(global_invocation_id) gid: vec3<u32>) {
             touched = true;
         }
         if has_heat {
-            // Target-bounded thermal relaxation: high power reaches high temp rapidly without unbounded drift.
-            let target_t = clamp(heat * 2.6, -params.temp_max, params.temp_max);
+            // Target-bounded thermal relaxation:
+            //   heat < 0: cooling emitter down to -100 °C (-24 T_sim)
+            //   heat > 0: heater / pilot igniter (heat >= 1.15 exceeds 300 °C ignition threshold)
+            let target_t = select(
+                clamp(heat * 52.0, 0.0, min(params.temp_max, 200.0)),
+                clamp(heat * 5.0, -24.0, 0.0),
+                heat < 0.0,
+            );
             let alpha = 1.0 - exp(-18.0 * w * em.dt);
             if (heat > 0.0 && cell.x < target_t) || (heat < 0.0 && cell.x > target_t) {
                 cell.x = mix(cell.x, target_t, alpha);

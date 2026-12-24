@@ -100,8 +100,8 @@ fn cs_bake_media(@builtin(global_invocation_id) gid: vec3<u32>) {
             if th.z > 0.015 {
                 emission += fire_emission_hdr(th.z) * 16.0;
             }
-            // Hot non-combusting thermal plumes emit a soft amber-infrared glow
-            let hot_plume = smoothstep(0.42, 1.40, th.x);
+            // Hot non-combusting thermal plumes above ~150 °C emit a soft amber-infrared glow
+            let hot_plume = smoothstep(26.0, 140.0, th.x);
             emission += vec3<f32>(1.35, 0.45, 0.12) * (hot_plume * 2.4);
         }
     }

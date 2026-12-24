@@ -13,7 +13,7 @@ pub const AIR_T0_K: f32 = 293.15; // K (20 C)
 pub const AIR_T0_C: f32 = 20.0; // C
 pub const AIR_GAMMA: f32 = 1.4;
 
-/// One dimensionless temperature unit maps to 5 K (TEMP_MAX=8 -> +/-40 K).
+/// One dimensionless temperature unit maps to 5 K (TEMP_MIN=-40 -> -180 °C, TEMP_MAX=280 -> 1420 °C).
 pub const DT_SCALE_K: f32 = 5.0;
 /// Interactive kinematic viscosity limit in simulation units (domain^2 / s).
 pub const MAX_SIM_VISCOSITY: f32 = 0.006;
@@ -305,9 +305,18 @@ pub fn format_live_probe(stats: SimStats, mode: SolverMode, domain_m: f32) -> Op
             let dp_pa = scales.sim_pressure_to_pa(stats.probe_p);
             let t_c = scales.sim_temp_to_c(stats.probe_temp);
             let w = stats.probe_vort;
-            Some(format!(
-                "|u| {u_ms:.2} m/s · Δp {dp_pa:+.2} Pa · {t_c:.0} °C · ω {w:+.0} s⁻¹"
-            ))
+            let fuel = stats.probe_aux1.max(0.0);
+            let d_o2 = stats.probe_aux2.clamp(0.0, 1.0);
+            if d_o2 > 0.015 || fuel > 0.01 {
+                let o2_pct = (1.0 - d_o2) * 21.0;
+                Some(format!(
+                    "|u| {u_ms:.2} m/s · Δp {dp_pa:+.2} Pa · {t_c:.0} °C · O₂ {o2_pct:.0}% · ω {w:+.0} s⁻¹"
+                ))
+            } else {
+                Some(format!(
+                    "|u| {u_ms:.2} m/s · Δp {dp_pa:+.2} Pa · {t_c:.0} °C · ω {w:+.0} s⁻¹"
+                ))
+            }
         }
     }
 }

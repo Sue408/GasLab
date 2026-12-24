@@ -176,7 +176,7 @@ fn reduce_vel_pass1(
                 omega_field[pidx],
                 th.x,
                 th.y,
-                th.z,
+                select(th.w, th.z, params.solver_mode == 1u),
                 solid_fraction[pidx],
             );
         } else {
