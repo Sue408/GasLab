@@ -607,11 +607,8 @@ fn solver_mode_switch_normalizes_boundary_mode_and_fuel_brushes() {
         UiAction::SetSolverMode(SolverMode::Compressible),
     );
     assert_eq!(session.sim.solver_mode, SolverMode::Compressible);
-    assert_eq!(
-        session.tool.tracer_mode,
-        crate::tool::TracerBrushMode::Smoke
-    );
-    assert_eq!(session.tool.emitter_matter, MatterKind::None);
+    assert_eq!(session.tool.tracer_mode, crate::tool::TracerBrushMode::Fuel);
+    assert_eq!(session.tool.emitter_matter, MatterKind::Fuel);
 
     session.tool.boundary_brush_mode = InflowMode::MachFreestream;
     apply(

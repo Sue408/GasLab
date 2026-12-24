@@ -62,7 +62,7 @@ impl CanvasInputState {
         };
         let synthetic_mode = match tool.active {
             ToolKind::Tracer if tool.tracer_mode == TracerBrushMode::Fuel => {
-                (solver_mode != SolverMode::Compressible).then_some((7u32, tool.tracer_release))
+                Some((7u32, tool.tracer_release))
             }
             ToolKind::Tracer => Some((1u32, tool.tracer_release)),
             ToolKind::Stir => Some((3u32, tool.stir_strength)),
@@ -122,26 +122,13 @@ impl CanvasInputState {
             (pos[1] - prev[1]) * inv_steps,
         ];
 
+        let _ = solver_mode;
         let (mode, strength) = match tool.active {
-            ToolKind::Tracer
-                if tool.tracer_mode == TracerBrushMode::Fuel
-                    && self.lmb_down
-                    && solver_mode != SolverMode::Compressible =>
-            {
+            ToolKind::Tracer if tool.tracer_mode == TracerBrushMode::Fuel && self.lmb_down => {
                 (7u32, tool.tracer_release)
             }
-            ToolKind::Tracer
-                if tool.tracer_mode == TracerBrushMode::Fuel
-                    && self.rmb_down
-                    && solver_mode != SolverMode::Compressible =>
-            {
+            ToolKind::Tracer if tool.tracer_mode == TracerBrushMode::Fuel && self.rmb_down => {
                 (8u32, 1.0)
-            }
-            ToolKind::Tracer
-                if tool.tracer_mode == TracerBrushMode::Fuel
-                    && (self.lmb_down || self.rmb_down) =>
-            {
-                return (src, false);
             }
             ToolKind::Tracer if self.lmb_down => (1u32, tool.tracer_release),
             ToolKind::Tracer if self.rmb_down => (2u32, 1.0),

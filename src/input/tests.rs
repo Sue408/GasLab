@@ -464,10 +464,16 @@ fn source_modes_cover_tracer_fuel_stir_heat_and_erase() {
     assert!(on && src.mode == 7 && src.strength == fuel.tracer_release);
     let (src, on) = run(&mut input, &fuel, SolverMode::Incompressible, false, true);
     assert!(on && src.mode == 8 && src.strength == 1.0);
-    let (_, on) = run(&mut input, &fuel, SolverMode::Compressible, true, false);
-    assert!(!on, "fuel brush is disabled in Supersonic mode");
-    let (_, on) = run(&mut input, &fuel, SolverMode::Compressible, false, true);
-    assert!(!on, "fuel ignite is disabled in Supersonic mode");
+    let (src, on) = run(&mut input, &fuel, SolverMode::Compressible, true, false);
+    assert!(
+        on && src.mode == 7 && src.strength == fuel.tracer_release,
+        "fuel brush works in Supersonic Reactive Euler mode"
+    );
+    let (src, on) = run(&mut input, &fuel, SolverMode::Compressible, false, true);
+    assert!(
+        on && src.mode == 8 && src.strength == 1.0,
+        "fuel spark ignite works in Supersonic Reactive Euler mode"
+    );
 
     let stir = ToolState {
         active: ToolKind::Stir,

@@ -193,33 +193,35 @@ fn draw_tool_body(
 
     match tool.active {
         ToolKind::Tracer => {
-            // Section 1: Medium (Smoke vs Fuel as sibling media, not Fuel under Tracer)
-            let show_smoke_color = is_comp || tool.tracer_mode == TracerBrushMode::Smoke;
-            if !is_comp {
-                let badge = match tool.tracer_mode {
-                    TracerBrushMode::Smoke => "Tracer",
-                    TracerBrushMode::Fuel => "Combustible",
-                };
-                surface_card(ui, pal, "Medium", Some(badge), |ui| {
-                    if let Some(mode) = segmented_pair(
-                        ui,
-                        pal,
-                        ("Smoke", TracerBrushMode::Smoke),
-                        ("Fuel", TracerBrushMode::Fuel),
-                        tool.tracer_mode,
-                    ) {
-                        actions.push(UiAction::Tool(ToolAction::SetTracerMode(mode)));
-                    }
-                });
-            } else {
-                surface_card(ui, pal, "Medium", Some("Streamlines"), |ui| {
+            // Section 1: Medium (Smoke vs Fuel supported in both Low-Mach & Supersonic Reactive Euler)
+            let show_smoke_color = tool.tracer_mode == TracerBrushMode::Smoke;
+            let badge = match (is_comp, tool.tracer_mode) {
+                (true, TracerBrushMode::Fuel) => "Detonation",
+                (false, TracerBrushMode::Fuel) => "Combustible",
+                (true, TracerBrushMode::Smoke) => "Streamlines",
+                (false, TracerBrushMode::Smoke) => "Tracer",
+            };
+            surface_card(ui, pal, "Medium", Some(badge), |ui| {
+                if let Some(mode) = segmented_pair(
+                    ui,
+                    pal,
+                    ("Smoke", TracerBrushMode::Smoke),
+                    ("Fuel", TracerBrushMode::Fuel),
+                    tool.tracer_mode,
+                ) {
+                    actions.push(UiAction::Tool(ToolAction::SetTracerMode(mode)));
+                }
+                if is_comp && tool.tracer_mode == TracerBrushMode::Fuel {
+                    ui.add_space(4.0);
                     ui.label(
-                        RichText::new("Supersonic smoke traces streamlines. Fuel combustion is Low-Mach only.")
-                            .size(11.5)
-                            .color(pal.mach),
+                        RichText::new(
+                            "LMB paint premixed fuel · RMB spark to launch Ma 3+ detonation waves.",
+                        )
+                        .size(11.0)
+                        .color(pal.mach),
                     );
-                });
-            }
+                }
+            });
 
             // Section 2: Smoke Color (clearly separated card from Brush parameters)
             if show_smoke_color {

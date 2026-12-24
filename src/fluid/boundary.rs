@@ -218,6 +218,97 @@ impl BoundaryConfig {
         }
     }
 
+    /// Rocket / supersonic nozzle test stand with exterior subsonic co-flow:
+    /// Center left plenum (bins 20..44) drives the nozzle/combustor throttle, while top/bottom
+    /// exterior subsonic plenum co-flow sweeps smoothly past the hull (mathematically well-posed
+    /// for subsonic inflow, unlike over-constrained subsonic MachFreestream).
+    pub fn rocket_coflow(plenum_speed: f32, coflow_plenum: f32) -> Self {
+        Self {
+            ports: vec![
+                BoundaryPort {
+                    edge: BoundaryEdge::Left,
+                    b0: 0,
+                    b1: 20,
+                    kind: BoundaryKind::Inflow,
+                    speed: coflow_plenum.clamp(0.10, 2.50),
+                    inflow_mode: InflowMode::TotalPressurePlenum,
+                },
+                BoundaryPort {
+                    edge: BoundaryEdge::Left,
+                    b0: 20,
+                    b1: 44,
+                    kind: BoundaryKind::Inflow,
+                    speed: plenum_speed.clamp(0.10, 2.50),
+                    inflow_mode: InflowMode::TotalPressurePlenum,
+                },
+                BoundaryPort {
+                    edge: BoundaryEdge::Left,
+                    b0: 44,
+                    b1: EDGE_BINS_U8,
+                    kind: BoundaryKind::Inflow,
+                    speed: coflow_plenum.clamp(0.10, 2.50),
+                    inflow_mode: InflowMode::TotalPressurePlenum,
+                },
+                BoundaryPort {
+                    edge: BoundaryEdge::Right,
+                    b0: 0,
+                    b1: EDGE_BINS_U8,
+                    kind: BoundaryKind::Outflow,
+                    speed: 0.0,
+                    inflow_mode: InflowMode::default(),
+                },
+                BoundaryPort {
+                    edge: BoundaryEdge::Top,
+                    b0: 0,
+                    b1: EDGE_BINS_U8,
+                    kind: BoundaryKind::Outflow,
+                    speed: 0.0,
+                    inflow_mode: InflowMode::default(),
+                },
+                BoundaryPort {
+                    edge: BoundaryEdge::Bottom,
+                    b0: 0,
+                    b1: EDGE_BINS_U8,
+                    kind: BoundaryKind::Outflow,
+                    speed: 0.0,
+                    inflow_mode: InflowMode::default(),
+                },
+            ],
+        }
+    }
+
+    /// Closed left breech with open ambient Right, Top, and Bottom (for detonation tubes & PDEs).
+    pub fn open_muzzle() -> Self {
+        Self {
+            ports: vec![
+                BoundaryPort {
+                    edge: BoundaryEdge::Right,
+                    b0: 0,
+                    b1: EDGE_BINS_U8,
+                    kind: BoundaryKind::Outflow,
+                    speed: 0.0,
+                    inflow_mode: InflowMode::default(),
+                },
+                BoundaryPort {
+                    edge: BoundaryEdge::Top,
+                    b0: 0,
+                    b1: EDGE_BINS_U8,
+                    kind: BoundaryKind::Outflow,
+                    speed: 0.0,
+                    inflow_mode: InflowMode::default(),
+                },
+                BoundaryPort {
+                    edge: BoundaryEdge::Bottom,
+                    b0: 0,
+                    b1: EDGE_BINS_U8,
+                    kind: BoundaryKind::Outflow,
+                    speed: 0.0,
+                    inflow_mode: InflowMode::default(),
+                },
+            ],
+        }
+    }
+
     pub fn has_outflow(&self) -> bool {
         self.ports.iter().any(|p| p.kind == BoundaryKind::Outflow)
     }

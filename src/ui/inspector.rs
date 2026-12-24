@@ -270,25 +270,22 @@ pub fn draw_emitter_create_cards(
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             for (lbl, m, th, jet, act) in tmpls {
-                let enabled = !(is_comp && m == MatterKind::Fuel);
-                ui.add_enabled_ui(enabled, |ui| {
-                    if seg_btn(ui, pal, lbl, act, vec2(w4, 28.0)) {
-                        actions.push(UiAction::Tool(ToolAction::ApplyEmitterTemplate {
-                            matter: m,
-                            thermal: th,
-                            jet,
-                        }));
-                    }
-                })
-                .response
-                .on_disabled_hover_text("Fuel combustion is available in Low-Mach mode only");
+                if seg_btn(ui, pal, lbl, act, vec2(w4, 28.0)) {
+                    actions.push(UiAction::Tool(ToolAction::ApplyEmitterTemplate {
+                        matter: m,
+                        thermal: th,
+                        jet,
+                    }));
+                }
             }
         });
         if is_comp {
             ui.label(
-                egui::RichText::new("Supersonic mode: smoke, thermal and jet channels only.")
-                    .size(11.5)
-                    .color(pal.mach),
+                egui::RichText::new(
+                    "Supersonic Reactive Euler: Fuel + Heat drives rocket plumes & detonations.",
+                )
+                .size(11.0)
+                .color(pal.mach),
             );
         }
     });
@@ -298,16 +295,11 @@ pub fn draw_emitter_create_cards(
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             for m in [MatterKind::None, MatterKind::Smoke, MatterKind::Fuel] {
-                let enabled = !(is_comp && m == MatterKind::Fuel);
-                ui.add_enabled_ui(enabled, |ui| {
-                    if seg_btn(ui, pal, m.label(), tool.emitter_matter == m, vec2(w3, 28.0))
-                        && tool.emitter_matter != m
-                    {
-                        actions.push(UiAction::Tool(ToolAction::SetEmitterMatter(m)));
-                    }
-                })
-                .response
-                .on_disabled_hover_text("Fuel combustion is available in Low-Mach mode only");
+                if seg_btn(ui, pal, m.label(), tool.emitter_matter == m, vec2(w3, 28.0))
+                    && tool.emitter_matter != m
+                {
+                    actions.push(UiAction::Tool(ToolAction::SetEmitterMatter(m)));
+                }
             }
         });
         if tool.emitter_matter == MatterKind::Smoke
@@ -400,7 +392,7 @@ pub fn draw_selected_emitter(
     time_sec: f32,
     actions: &mut Vec<UiAction>,
 ) {
-    let is_comp = solver_mode == SolverMode::Compressible;
+    let _ = solver_mode;
     let Some(idx) = scene.selected_emitter_idx() else {
         return;
     };
@@ -417,17 +409,12 @@ pub fn draw_selected_emitter(
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             for m in [MatterKind::None, MatterKind::Smoke, MatterKind::Fuel] {
-                let enabled = !(is_comp && m == MatterKind::Fuel);
-                ui.add_enabled_ui(enabled, |ui| {
-                    if seg_btn(ui, pal, m.label(), matter == m, vec2(w3, 28.0)) && matter != m {
-                        actions.push(UiAction::Scene(SceneAction::SetEmitterMatter {
-                            idx,
-                            matter: m,
-                        }));
-                    }
-                })
-                .response
-                .on_disabled_hover_text("Fuel combustion is available in Low-Mach mode only");
+                if seg_btn(ui, pal, m.label(), matter == m, vec2(w3, 28.0)) && matter != m {
+                    actions.push(UiAction::Scene(SceneAction::SetEmitterMatter {
+                        idx,
+                        matter: m,
+                    }));
+                }
             }
         });
 

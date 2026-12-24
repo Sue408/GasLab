@@ -292,14 +292,7 @@ pub fn apply_ui_action(action: UiAction, c: &mut ActionCtx<'_>) -> bool {
             if c.sim.solver_mode != mode {
                 c.sim.solver_mode = mode;
                 c.projects.active.solver_mode = mode;
-                if mode == SolverMode::Compressible {
-                    if c.tool.tracer_mode == crate::tool::TracerBrushMode::Fuel {
-                        c.tool.tracer_mode = crate::tool::TracerBrushMode::Smoke;
-                    }
-                    if c.tool.emitter_matter == crate::fluid::emitter::MatterKind::Fuel {
-                        c.tool.emitter_matter = crate::fluid::emitter::MatterKind::None;
-                    }
-                } else {
+                if mode == SolverMode::Incompressible {
                     // Mach-freestream bin encoding is compressible-only; normalize against incompressible inflows.
                     c.scene.boundary.ports.iter_mut().for_each(|p| {
                         p.inflow_mode = InflowMode::TotalPressurePlenum;

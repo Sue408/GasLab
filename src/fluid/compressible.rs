@@ -43,7 +43,7 @@ fn make_const_uniform(
 /// while propagating across the domain at a smooth, inspectable real-time pace.
 pub fn euler_cfl_schedule(vel_n: u32) -> (u32, f32) {
     let dx = 1.0 / vel_n as f32;
-    let dt_sub = 0.08 * dx; // Safe up to max wave speed |u|+c <= 5.0 (CFL <= 0.40)
+    let dt_sub = 0.068 * dx; // Safe up to reactive detonation wave speed |u|+c <= 6.2 (CFL <= 0.42)
     let substeps = match vel_n {
         0..=64 => 4,
         65..=128 => 6,
@@ -53,18 +53,22 @@ pub fn euler_cfl_schedule(vel_n: u32) -> (u32, f32) {
     (substeps, dt_sub)
 }
 
-/// Independent 2D Compressible Ideal-Gas Euler solver (MUSCL + HLLC + SSP-RK2).
-/// Owns conserved state buffers U = (rho, rho*u, rho*v, E) and syncs derived primitive fields
-/// back into shared `FluidBuffers` so rendering, tracer advection, and diagnostics work seamlessly.
+/// Independent 2D Reactive Compressible Ideal-Gas Euler solver (MUSCL + HLLC + SSP-RK2 + Chemistry).
+/// Owns conserved state buffers U = (rho, rho*u, rho*v, E) and species (rho*Y_fuel, burn_rate),
+/// syncing derived primitive fields back into shared `FluidBuffers` so rendering, tracer advection,
+/// and diagnostics work seamlessly.
 pub struct CompressibleSolver {
     pub conserved: PingPongBuffer,
+    pub species: PingPongBuffer,
     _mid: wgpu::Buffer,
+    _species_mid: wgpu::Buffer,
     initialized: bool,
     substeps: u32,
     vel_n: u32,
     dt_sub: f32,
     rk2_pipe: wgpu::ComputePipeline,
     reset_pipe: wgpu::ComputePipeline,
+    clear_species_pipe: wgpu::ComputePipeline,
     sources_pipe: wgpu::ComputePipeline,
     emitters_pipe: wgpu::ComputePipeline,
     sync_pipe: wgpu::ComputePipeline,
@@ -89,10 +93,14 @@ impl CompressibleSolver {
         let dx = buffers.dims.dx();
         let (substeps, dt_sub) = euler_cfl_schedule(vel_n);
         let cell_bytes = buffers.dims.vel_cells() as u64 * std::mem::size_of::<[f32; 4]>() as u64;
+        let sp_bytes = buffers.dims.vel_cells() as u64 * std::mem::size_of::<[f32; 2]>() as u64;
         let empty = wgpu::BufferUsages::empty();
 
         let conserved = PingPongBuffer::new(device, "euler-conserved", cell_bytes, empty);
+        let species = PingPongBuffer::new(device, "euler-species", sp_bytes, empty);
         let mid = create_zeroed_storage_buffer(device, "euler-mid", cell_bytes, empty);
+        let species_mid =
+            create_zeroed_storage_buffer(device, "euler-species-mid", sp_bytes, empty);
 
         let params_s0 = make_const_uniform(
             device,
@@ -135,6 +143,9 @@ impl CompressibleSolver {
                 storage_entry(4, true),
                 uniform_entry(5),
                 uniform_entry(6),
+                storage_entry(7, true),
+                storage_entry(8, true),
+                storage_entry(9, false),
             ],
         );
         let rk2_pl = make_pl(device, "euler-rk2-pl", &[Some(&rk2_bgl)]);
@@ -143,7 +154,11 @@ impl CompressibleSolver {
         let reset_bgl = make_bgl(
             device,
             "euler-reset-bgl",
-            &[uniform_entry(0), storage_entry(1, false)],
+            &[
+                uniform_entry(0),
+                storage_entry(1, false),
+                storage_entry(4, false),
+            ],
         );
         let reset_pl = make_pl(device, "euler-reset-pl", &[Some(&reset_bgl)]);
         let reset_pipe = make_compute(
@@ -152,6 +167,13 @@ impl CompressibleSolver {
             &reset_pl,
             &module,
             "euler_reset_ambient",
+        );
+        let clear_species_pipe = make_compute(
+            device,
+            "euler-clear-species",
+            &reset_pl,
+            &module,
+            "euler_clear_species",
         );
 
         let src_bgl = make_bgl(
@@ -162,6 +184,7 @@ impl CompressibleSolver {
                 storage_entry(1, false),
                 storage_entry(2, true),
                 uniform_entry(3),
+                storage_entry(4, false),
             ],
         );
         let src_pl = make_pl(device, "euler-src-pl", &[Some(&src_bgl)]);
@@ -191,12 +214,14 @@ impl CompressibleSolver {
                 storage_entry(4, false),
                 storage_entry(5, false),
                 storage_entry(6, false),
+                storage_entry(7, true),
             ],
         );
         let sync_pl = make_pl(device, "euler-sync-pl", &[Some(&sync_bgl)]);
         let sync_pipe = make_compute(device, "euler-sync", &sync_pl, &module, "euler_sync_fields");
 
         let c_pair = [&conserved.a, &conserved.b];
+        let sp_pair = [&species.a, &species.b];
         let u_pair = [&buffers.u.a, &buffers.u.b];
         let v_pair = [&buffers.v.a, &buffers.v.b];
         let temp_pair = [&buffers.temperature.a, &buffers.temperature.b];
@@ -214,6 +239,9 @@ impl CompressibleSolver {
                     buf_entry(4, &buffers.solid_fraction),
                     buf_entry(5, bc_buf),
                     buf_entry(6, solid_buf),
+                    buf_entry(7, sp_pair[es]),
+                    buf_entry(8, sp_pair[es]),
+                    buf_entry(9, &species_mid),
                 ],
             )
         });
@@ -230,6 +258,9 @@ impl CompressibleSolver {
                     buf_entry(4, &buffers.solid_fraction),
                     buf_entry(5, bc_buf),
                     buf_entry(6, solid_buf),
+                    buf_entry(7, sp_pair[es]),
+                    buf_entry(8, &species_mid),
+                    buf_entry(9, sp_pair[1 - es]),
                 ],
             )
         });
@@ -238,7 +269,11 @@ impl CompressibleSolver {
                 device,
                 "euler-reset-bg",
                 &reset_bgl,
-                &[buf_entry(0, &params_s0), buf_entry(1, c_pair[es])],
+                &[
+                    buf_entry(0, &params_s0),
+                    buf_entry(1, c_pair[es]),
+                    buf_entry(4, sp_pair[es]),
+                ],
             )
         });
         let sources_bgs = std::array::from_fn(|es| {
@@ -251,6 +286,7 @@ impl CompressibleSolver {
                     buf_entry(1, c_pair[es]),
                     buf_entry(2, &buffers.solid_fraction),
                     buf_entry(3, source_buf),
+                    buf_entry(4, sp_pair[es]),
                 ],
             )
         });
@@ -264,6 +300,7 @@ impl CompressibleSolver {
                     buf_entry(1, c_pair[es]),
                     buf_entry(2, &buffers.solid_fraction),
                     buf_entry(3, emitter_buf),
+                    buf_entry(4, sp_pair[es]),
                 ],
             )
         });
@@ -281,6 +318,7 @@ impl CompressibleSolver {
                         buf_entry(4, v_pair[vs]),
                         buf_entry(5, &buffers.p),
                         buf_entry(6, temp_pair[vs]),
+                        buf_entry(7, sp_pair[es]),
                     ],
                 )
             })
@@ -288,13 +326,16 @@ impl CompressibleSolver {
 
         Self {
             conserved,
+            species,
             _mid: mid,
+            _species_mid: species_mid,
             initialized: false,
             substeps,
             vel_n,
             dt_sub,
             rk2_pipe,
             reset_pipe,
+            clear_species_pipe,
             sources_pipe,
             emitters_pipe,
             sync_pipe,
@@ -329,6 +370,19 @@ impl CompressibleSolver {
         self.initialized = true;
     }
 
+    pub fn encode_clear_species(&self, encoder: &mut wgpu::CommandEncoder) {
+        let wg = self.vel_n.div_ceil(16);
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("euler-clear-species"),
+            timestamp_writes: None,
+        });
+        pass.set_pipeline(&self.clear_species_pipe);
+        for bg in &self.reset_bgs {
+            pass.set_bind_group(0, bg, &[]);
+            pass.dispatch_workgroups(wg, wg, 1);
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn encode_flow_step(
         &mut self,
@@ -360,7 +414,7 @@ impl CompressibleSolver {
                 label: Some("euler-sources-pass"),
                 timestamp_writes: ts_w(1),
             });
-            if has_source && (3..=6).contains(&source_mode) {
+            if has_source && (3..=8).contains(&source_mode) {
                 pass.set_pipeline(&self.sources_pipe);
                 pass.set_bind_group(0, &self.sources_bgs[es], &[]);
                 pass.dispatch_workgroups(wg_vel, wg_vel, 1);
@@ -411,6 +465,7 @@ impl CompressibleSolver {
                 pass.set_bind_group(0, &self.rk2_stage1_bgs[es], &[]);
                 pass.dispatch_workgroups(wg_vel, wg_vel, 1);
                 self.conserved.swap();
+                self.species.swap();
             }
         }
 

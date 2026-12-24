@@ -93,9 +93,23 @@ fn cs_bake_media(@builtin(global_invocation_id) gid: vec3<u32>) {
     var emission = vec3<f32>(0.0);
     if solid < 0.55 {
         if is_comp {
-            // Subtle shock-compression thermal glow at very high stagnation temperatures
-            let hot_shock = smoothstep(0.32, 1.35, th.x);
-            emission += vec3<f32>(1.45, 0.62, 0.20) * (hot_shock * 3.2);
+            // Density-weighted supersonic combustion front + glowing Mach-diamond exhaust plume.
+            let rho = max(1.0 + th.y, 0.03);
+            let p_rel = rho * max(1.0 + th.x, 0.01);
+            let rho_w = smoothstep(0.24, 0.95, rho);
+            let burn = max(th.w, 0.0);
+            if burn > 0.015 {
+                let ch = vec3<f32>(0.35, 0.65, 1.60) * smoothstep(0.15, 1.5, burn);
+                emission += (fire_emission_hdr(burn * 1.1) + ch) * (10.0 * smoothstep(0.15, 0.65, rho));
+            }
+            let hot_plume = smoothstep(1.15, 4.80, th.x);
+            let p_boost = smoothstep(0.85, 2.50, p_rel);
+            let plume_col = mix(
+                vec3<f32>(0.35, 0.65, 1.65),
+                vec3<f32>(2.90, 1.50, 0.45),
+                smoothstep(0.15, 0.72, hot_plume * mix(0.4, 1.2, p_boost)),
+            );
+            emission += plume_col * (hot_plume * rho_w * mix(0.35, 1.35, p_boost) * 7.5);
         } else {
             if th.z > 0.015 {
                 emission += fire_emission_hdr(th.z) * 16.0;

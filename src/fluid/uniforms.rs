@@ -53,7 +53,7 @@ impl GpuFluid {
             self.emitter_vel |= jet;
             self.emitter_tracer |= smoke;
             self.emitter_temp |= heat || fuel;
-            self.emitter_euler |= jet || heat;
+            self.emitter_euler |= jet || heat || fuel;
         }
         queue.write_buffer(&self.emitter_uniform_buf, 0, bytemuck::bytes_of(&u));
     }

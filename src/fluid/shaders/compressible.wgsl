@@ -1,12 +1,15 @@
 // Prepended at runtime with SOLID_SDF_WGSL (ShapeGpu, SolidUniform, shape_sdf).
-// 2D Ideal-Gas Compressible Euler Solver: MUSCL (Van Leer) + HLLC Riemann flux + SSP-RK2.
-// Conserved state per cell: U = (rho, rho*u, rho*v, E), gamma = 1.4, ambient c0 = 1.0.
+// 2D Ideal-Gas Reactive Compressible Euler Solver:
+//   MUSCL (Van Leer) + HLLC Riemann flux + Contact-Upwind Species Transport + SSP-RK2 + Exothermic Chemistry.
+// Conserved state per cell:
+//   U  = (rho, rho*u, rho*v, E), gamma = 1.4, ambient c0 = 1.0, P_AMB = 1/1.4, T_amb = 293 K.
+//   Sp = (rho*Y_fuel, burn_rate), where Y_fuel in [0, 1] is premixed stoichiometric fuel mass fraction.
 
 struct EulerParams {
     vel_n: u32,
     dt_sub: f32,
     dx: f32,
-    stage: u32, // 0 = RK2 predictor (U1 = U0 + dt*L(U0)), 1 = RK2 corrector (Un+1 = 0.5*(U0 + U1 + dt*L(U1)))
+    stage: u32, // 0 = RK2 predictor, 1 = RK2 corrector + operator-split exothermic chemistry
 };
 
 struct BoundaryUniform {
@@ -40,7 +43,14 @@ const E_AMB: f32 = 1.0 / (1.4 * 0.4);
 const RHO_MIN: f32 = 0.03;
 const RHO_MAX: f32 = 12.0;
 const P_MIN: f32 = 0.015;
-const P_MAX: f32 = 25.0;
+const P_MAX: f32 = 32.0;
+
+// Reactive Euler thermochemistry:
+//   Q_CHEM = 7.2 -> Chapman-Jouguet detonation Ma_CJ ≈ 3.9, self-sustaining even in 2D unconfined clouds.
+//   T_IGN_REL = 1.48 -> ~434 K auto-ignition (safely above ambient & oblique wedge shocks, triggered by spark or Ma > 2 shock).
+const Q_CHEM: f32 = 7.2;
+const T_IGN_REL: f32 = 1.48;
+const K_RXN: f32 = 260.0;
 
 fn cons_to_prim(u: vec4<f32>) -> vec4<f32> {
     let rho = clamp(u.x, RHO_MIN, RHO_MAX);
@@ -69,6 +79,13 @@ fn van_leer(a: vec4<f32>, b: vec4<f32>) -> vec4<f32> {
     let denom = a + b;
     let safe_d = select(vec4<f32>(1.0), denom, abs(denom) > vec4<f32>(1e-8));
     return select(vec4<f32>(0.0), (2.0 * prod) / safe_d, prod > vec4<f32>(0.0));
+}
+
+fn van_leer_f(a: f32, b: f32) -> f32 {
+    let prod = a * b;
+    let denom = a + b;
+    let safe_d = select(1.0, denom, abs(denom) > 1e-8);
+    return select(0.0, (2.0 * prod) / safe_d, prod > 0.0);
 }
 
 // Rotational-invariant HLLC Riemann flux in normal/tangent frame: w = (rho, un, ut, p).
@@ -126,7 +143,7 @@ fn hllc_flux_y(wl: vec4<f32>, wr: vec4<f32>) -> vec4<f32> {
     return vec4<f32>(f.x, f.z, f.y, f.w);
 }
 
-// --- RK2 stage pass bindings ---
+// --- RK2 stage pass bindings (7 storage buffers <= WebGPU 8-buffer limit) ---
 @group(0) @binding(0) var<uniform> ep: EulerParams;
 @group(0) @binding(1) var<storage, read> u_orig: array<vec4<f32>>;
 @group(0) @binding(2) var<storage, read> u_src: array<vec4<f32>>;
@@ -134,6 +151,9 @@ fn hllc_flux_y(wl: vec4<f32>, wr: vec4<f32>) -> vec4<f32> {
 @group(0) @binding(4) var<storage, read> solid_frac: array<f32>;
 @group(0) @binding(5) var<uniform> bc: BoundaryUniform;
 @group(0) @binding(6) var<uniform> solid: SolidUniform;
+@group(0) @binding(7) var<storage, read> sp_orig: array<vec2<f32>>;
+@group(0) @binding(8) var<storage, read> sp_src: array<vec2<f32>>;
+@group(0) @binding(9) var<storage, read_write> sp_dst: array<vec2<f32>>;
 
 fn is_solid_cell(i: i32, j: i32, n: i32) -> bool {
     if i < 0 || i >= n || j < 0 || j >= n {
@@ -182,15 +202,28 @@ fn boundary_ghost(w_in: vec4<f32>, bv: f32, is_x: bool, outward: f32) -> vec4<f3
     var gp = w_in.w;
 
     if bv < 0.0 {
-        // Non-reflecting outflow: supersonic extrapolates fully; subsonic relaxes pressure to P_AMB.
+        // Non-reflecting characteristic outflow:
+        // Supersonic outflow extrapolates all 4 waves; subsonic outflow uses zero-gradient
+        // velocity with a gentle isentropic pressure anchor (sigma = 0.06) so incident shocks
+        // exit cleanly while steady back-pressure never drifts; inward backflow is damped to
+        // prevent runaway reverse jets at open boundaries.
         let c = sound_speed(w_in);
         let u_out = un * outward;
         if u_out >= c {
             gn = un;
+        } else if u_out >= 0.0 {
+            let sigma = 0.06;
+            gp = clamp(mix(w_in.w, P_AMB, sigma), P_MIN, P_MAX);
+            let dp = gp - w_in.w;
+            gr = clamp(w_in.x + dp / max(c * c, 1e-4), RHO_MIN, RHO_MAX);
+            gn = un;
         } else {
-            gp = P_AMB;
-            gr = clamp(w_in.x * pow(P_AMB / max(w_in.w, P_MIN), 1.0 / GAMMA), RHO_MIN, RHO_MAX);
-            gn = select(un * 0.65, un, u_out > 0.0);
+            // Strictly damp inward backflow at an outflow boundary so it can never self-amplify
+            // into a supersonic reverse jet.
+            gp = clamp(mix(w_in.w, P_AMB, 0.25), P_MIN, P_MAX);
+            gr = clamp(mix(w_in.x, RHO_AMB, 0.25), RHO_MIN, RHO_MAX);
+            gn = un * 0.20;
+            gt = ut * 0.50;
         }
     } else if bv > 0.0 {
         // Explicit inflow mode encoded by BoundaryConfig::to_uniform:
@@ -251,6 +284,35 @@ fn fetch_prim(i: i32, j: i32, n: i32, ref_w: vec4<f32>, is_x: bool) -> vec4<f32>
     return cons_to_prim(u_src[u32(j) * nu + u32(i)]);
 }
 
+fn cell_yf(idx: u32) -> f32 {
+    let rho = max(u_src[idx].x, RHO_MIN);
+    return clamp(sp_src[idx].x / rho, 0.0, 1.0);
+}
+
+fn fetch_yf(i: i32, j: i32, n: i32, ref_y: f32) -> f32 {
+    let nu = u32(n);
+    if i < 0 {
+        let bv = edge_bc_val(0u, u32(clamp(j, 0, n - 1)), nu);
+        return select(ref_y, 0.0, bv > 0.0);
+    }
+    if i >= n {
+        let bv = edge_bc_val(1u, u32(clamp(j, 0, n - 1)), nu);
+        return select(ref_y, 0.0, bv > 0.0);
+    }
+    if j < 0 {
+        let bv = edge_bc_val(2u, u32(clamp(i, 0, n - 1)), nu);
+        return select(ref_y, 0.0, bv > 0.0);
+    }
+    if j >= n {
+        let bv = edge_bc_val(3u, u32(clamp(i, 0, n - 1)), nu);
+        return select(ref_y, 0.0, bv > 0.0);
+    }
+    if is_solid_cell(i, j, n) {
+        return ref_y;
+    }
+    return cell_yf(u32(j) * nu + u32(i));
+}
+
 fn slope_x(i: i32, j: i32, n: i32, w: vec4<f32>) -> vec4<f32> {
     if i <= 0 || i >= n - 1 || is_solid_cell(i - 1, j, n) || is_solid_cell(i + 1, j, n) {
         return vec4<f32>(0.0);
@@ -269,6 +331,26 @@ fn slope_y(i: i32, j: i32, n: i32, w: vec4<f32>) -> vec4<f32> {
     return van_leer(w - wu, wd - w);
 }
 
+fn slope_yf_x(i: i32, j: i32, n: i32, yc: f32) -> f32 {
+    if i <= 0 || i >= n - 1 || is_solid_cell(i - 1, j, n) || is_solid_cell(i + 1, j, n) {
+        return 0.0;
+    }
+    let nu = u32(n);
+    let yl = cell_yf(u32(j) * nu + u32(i - 1));
+    let yr = cell_yf(u32(j) * nu + u32(i + 1));
+    return van_leer_f(yc - yl, yr - yc);
+}
+
+fn slope_yf_y(i: i32, j: i32, n: i32, yc: f32) -> f32 {
+    if j <= 0 || j >= n - 1 || is_solid_cell(i, j - 1, n) || is_solid_cell(i, j + 1, n) {
+        return 0.0;
+    }
+    let nu = u32(n);
+    let yu = cell_yf(u32(j - 1) * nu + u32(i));
+    let yd = cell_yf(u32(j + 1) * nu + u32(i));
+    return van_leer_f(yc - yu, yd - yc);
+}
+
 fn safe_prim(w: vec4<f32>) -> vec4<f32> {
     return vec4<f32>(clamp(w.x, RHO_MIN, RHO_MAX), clamp(w.y, -8.0, 8.0), clamp(w.z, -8.0, 8.0), clamp(w.w, P_MIN, P_MAX));
 }
@@ -284,41 +366,102 @@ fn euler_rk2_stage(@builtin(global_invocation_id) gid: vec3<u32>) {
     let idx = gid.y * ep.vel_n + gid.x;
     if is_solid_cell(i, j, n) {
         u_dst[idx] = vec4<f32>(RHO_AMB, 0.0, 0.0, E_AMB);
+        sp_dst[idx] = vec2<f32>(0.0);
         return;
     }
 
     let u_c = u_src[idx];
     let w_c = cons_to_prim(u_c);
+    let sp_c = sp_src[idx];
+    let y_c = clamp(sp_c.x / w_c.x, 0.0, 1.0);
+
     let sx_c = slope_x(i, j, n, w_c);
     let sy_c = slope_y(i, j, n, w_c);
+    let syfx_c = slope_yf_x(i, j, n, y_c);
+    let syfy_c = slope_yf_y(i, j, n, y_c);
 
     // X fluxes: left face (i - 1/2) and right face (i + 1/2)
     let w_l = fetch_prim(i - 1, j, n, w_c, true);
     let w_r = fetch_prim(i + 1, j, n, w_c, true);
-    let sx_l = select(vec4<f32>(0.0), slope_x(i - 1, j, n, w_l), i > 0 && !is_solid_cell(i - 1, j, n));
-    let sx_r = select(vec4<f32>(0.0), slope_x(i + 1, j, n, w_r), i + 1 < n && !is_solid_cell(i + 1, j, n));
+    let y_l = fetch_yf(i - 1, j, n, y_c);
+    let y_r = fetch_yf(i + 1, j, n, y_c);
+    let valid_l = i > 0 && !is_solid_cell(i - 1, j, n);
+    let valid_r = i + 1 < n && !is_solid_cell(i + 1, j, n);
+    let sx_l = select(vec4<f32>(0.0), slope_x(i - 1, j, n, w_l), valid_l);
+    let sx_r = select(vec4<f32>(0.0), slope_x(i + 1, j, n, w_r), valid_r);
+    let syfx_l = select(0.0, slope_yf_x(i - 1, j, n, y_l), valid_l);
+    let syfx_r = select(0.0, slope_yf_x(i + 1, j, n, y_r), valid_r);
 
     let f_left = hllc_flux_x(safe_prim(w_l + 0.5 * sx_l), safe_prim(w_c - 0.5 * sx_c));
     let f_right = hllc_flux_x(safe_prim(w_c + 0.5 * sx_c), safe_prim(w_r - 0.5 * sx_r));
+    let fy_left = f_left.x * select(clamp(y_c - 0.5 * syfx_c, 0.0, 1.0), clamp(y_l + 0.5 * syfx_l, 0.0, 1.0), f_left.x >= 0.0);
+    let fy_right = f_right.x * select(clamp(y_r - 0.5 * syfx_r, 0.0, 1.0), clamp(y_c + 0.5 * syfx_c, 0.0, 1.0), f_right.x >= 0.0);
 
     // Y fluxes: top face (j - 1/2) and bottom face (j + 1/2)
     let w_u = fetch_prim(i, j - 1, n, w_c, false);
     let w_d = fetch_prim(i, j + 1, n, w_c, false);
-    let sy_u = select(vec4<f32>(0.0), slope_y(i, j - 1, n, w_u), j > 0 && !is_solid_cell(i, j - 1, n));
-    let sy_d = select(vec4<f32>(0.0), slope_y(i, j + 1, n, w_d), j + 1 < n && !is_solid_cell(i, j + 1, n));
+    let y_u = fetch_yf(i, j - 1, n, y_c);
+    let y_d = fetch_yf(i, j + 1, n, y_c);
+    let valid_u = j > 0 && !is_solid_cell(i, j - 1, n);
+    let valid_d = j + 1 < n && !is_solid_cell(i, j + 1, n);
+    let sy_u = select(vec4<f32>(0.0), slope_y(i, j - 1, n, w_u), valid_u);
+    let sy_d = select(vec4<f32>(0.0), slope_y(i, j + 1, n, w_d), valid_d);
+    let syfy_u = select(0.0, slope_yf_y(i, j - 1, n, y_u), valid_u);
+    let syfy_d = select(0.0, slope_yf_y(i, j + 1, n, y_d), valid_d);
 
     let g_up = hllc_flux_y(safe_prim(w_u + 0.5 * sy_u), safe_prim(w_c - 0.5 * sy_c));
     let g_down = hllc_flux_y(safe_prim(w_c + 0.5 * sy_c), safe_prim(w_d - 0.5 * sy_d));
+    let gy_up = g_up.x * select(clamp(y_c - 0.5 * syfy_c, 0.0, 1.0), clamp(y_u + 0.5 * syfy_u, 0.0, 1.0), g_up.x >= 0.0);
+    let gy_down = g_down.x * select(clamp(y_d - 0.5 * syfy_d, 0.0, 1.0), clamp(y_c + 0.5 * syfy_c, 0.0, 1.0), g_down.x >= 0.0);
 
     let inv_dx = 1.0 / ep.dx;
     let rhs = -((f_right - f_left) + (g_down - g_up)) * inv_dx;
     let u_euler = u_c + ep.dt_sub * rhs;
-    let u_next = select(u_euler, 0.5 * (u_orig[idx] + u_euler), ep.stage != 0u);
+    var u_next = select(u_euler, 0.5 * (u_orig[idx] + u_euler), ep.stage != 0u);
+
+    let rhs_y = -((fy_right - fy_left) + (gy_down - gy_up)) * inv_dx;
+    let ry_euler = sp_c.x + ep.dt_sub * rhs_y;
+    var ry_next = select(ry_euler, 0.5 * (sp_orig[idx].x + ry_euler), ep.stage != 0u);
+    ry_next = clamp(ry_next, 0.0, max(u_next.x, RHO_MIN));
+
+    // Operator-split exothermic reaction on RK2 corrector (strictly energy-conserving & positivity-preserving)
+    var burn_out = sp_c.y;
+    if ep.stage != 0u {
+        let w_n = cons_to_prim(u_next);
+        let theta = w_n.w / max(w_n.x * P_AMB, 1e-6);
+        let yf_n = clamp(ry_next / w_n.x, 0.0, 1.0);
+        if yf_n > 1e-4 && theta > T_IGN_REL {
+            let arrh = smoothstep(T_IGN_REL, T_IGN_REL + 0.55, theta);
+            let frac = 1.0 - exp(-K_RXN * arrh * ep.dt_sub);
+            let dy = yf_n * frac;
+            let d_ry = w_n.x * dy;
+            ry_next = max(0.0, ry_next - d_ry);
+            u_next.w += d_ry * Q_CHEM;
+            let inst_burn = clamp((dy / max(ep.dt_sub, 1e-6)) * 0.025, 0.0, 6.0);
+            burn_out = max(inst_burn, sp_c.y * 0.78);
+        } else {
+            burn_out = select(0.0, sp_c.y * 0.65, sp_c.y > 0.02);
+            // Gentle thermal radiation cooling for very hot exhaust (theta > 1.85 / >540 K):
+            // keeps fast supersonic Mach-diamond cores bright while preventing stagnant waste
+            // heat from cooking the surrounding chamber up to the temperature clamp.
+            if theta > 1.85 {
+                let ke = 0.5 * w_n.x * (w_n.y * w_n.y + w_n.z * w_n.z);
+                let e_int = max(u_next.w - ke, P_MIN / GM1);
+                let e_amb_local = (w_n.x * P_AMB) / GM1;
+                let rad_k = 1.1 * smoothstep(1.85, 4.2, theta);
+                let e_cool = mix(e_amb_local, e_int, exp(-rad_k * ep.dt_sub));
+                u_next.w = ke + e_cool;
+            }
+        }
+    }
+
     u_dst[idx] = u_next;
+    sp_dst[idx] = vec2<f32>(ry_next, burn_out);
 }
 
-// --- Reset ambient state ---
+// --- Reset ambient state / clear species ---
 @group(0) @binding(1) var<storage, read_write> u_rw: array<vec4<f32>>;
+@group(0) @binding(4) var<storage, read_write> sp_rw: array<vec2<f32>>;
 
 @compute @workgroup_size(16, 16)
 fn euler_reset_ambient(@builtin(global_invocation_id) gid: vec3<u32>) {
@@ -326,7 +469,18 @@ fn euler_reset_ambient(@builtin(global_invocation_id) gid: vec3<u32>) {
     if gid.x >= n || gid.y >= n {
         return;
     }
-    u_rw[gid.y * n + gid.x] = vec4<f32>(RHO_AMB, 0.0, 0.0, E_AMB);
+    let idx = gid.y * n + gid.x;
+    u_rw[idx] = vec4<f32>(RHO_AMB, 0.0, 0.0, E_AMB);
+    sp_rw[idx] = vec2<f32>(0.0);
+}
+
+@compute @workgroup_size(16, 16)
+fn euler_clear_species(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let n = ep.vel_n;
+    if gid.x >= n || gid.y >= n {
+        return;
+    }
+    sp_rw[gid.y * n + gid.x] = vec2<f32>(0.0);
 }
 
 // --- Interactive mouse sources & persistent emitters in compressible mode ---
@@ -336,7 +490,7 @@ fn euler_reset_ambient(@builtin(global_invocation_id) gid: vec3<u32>) {
 @compute @workgroup_size(16, 16)
 fn euler_apply_sources(@builtin(global_invocation_id) gid: vec3<u32>) {
     let n = ep.vel_n;
-    if gid.x >= n || gid.y >= n || src_u.mode < 3u || src_u.mode > 6u {
+    if gid.x >= n || gid.y >= n || src_u.mode < 3u || src_u.mode > 8u {
         return;
     }
     let idx = gid.y * n + gid.x;
@@ -354,6 +508,7 @@ fn euler_apply_sources(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let w_g = exp(-d * d / (r * r * 0.45));
     var w = cons_to_prim(u_rw[idx]);
+    var sp = sp_rw[idx];
     if src_u.mode == 3u {
         let dv = clamp(src_u.delta_uv * (src_u.strength * 26.0 * w_g), vec2<f32>(-2.5), vec2<f32>(2.5));
         w.y = clamp(w.y + dv.x, -5.0, 5.0);
@@ -363,7 +518,7 @@ fn euler_apply_sources(@builtin(global_invocation_id) gid: vec3<u32>) {
         w.y *= damp;
         w.z *= damp;
     } else if src_u.mode == 4u {
-        // LMB Heat/Blast: inject high pressure & energy -> launches sharp blast shockwave!
+        // LMB Heat/Blast: inject high pressure & energy -> launches sharp blast shockwave (and ignites fuel!)
         let dp = src_u.strength * 18.0 * w_g * src_u.dt;
         w.w = clamp(w.w + dp, P_MIN, P_MAX);
         w.x = clamp(w.x + dp * 0.35, RHO_MIN, RHO_MAX);
@@ -372,8 +527,17 @@ fn euler_apply_sources(@builtin(global_invocation_id) gid: vec3<u32>) {
         let factor = exp(-src_u.strength * 8.0 * w_g * src_u.dt);
         w.w = max(w.w * factor, P_MIN * 2.0);
         w.x = max(w.x * (0.5 + 0.5 * factor), RHO_MIN * 2.0);
+    } else if src_u.mode == 7u {
+        // LMB Fuel brush: paint rich premixed combustible gas without disturbing pressure/shockwaves.
+        let alpha = 1.0 - exp(-52.0 * max(src_u.strength, 0.3) * w_g * src_u.dt);
+        sp.x = mix(sp.x, w.x, alpha);
+    } else if src_u.mode == 8u {
+        // RMB Spark/Ignite: crisp high-temperature ignition spot (~1350 K) that launches a detonation wave in fuel.
+        let target_p = clamp(w.x * P_AMB * mix(1.0, 4.6, w_g), P_MIN, P_MAX);
+        w.w = max(w.w, target_p);
     }
     u_rw[idx] = prim_to_cons(w);
+    sp_rw[idx] = vec2<f32>(clamp(sp.x, 0.0, w.x), sp.y);
 }
 
 @group(0) @binding(3) var<uniform> em_u: EmitterUniform;
@@ -391,6 +555,7 @@ fn euler_apply_emitters(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let p = vec2<f32>((f32(gid.x) + 0.5) * ep.dx, (f32(gid.y) + 0.5) * ep.dx);
     var w = cons_to_prim(u_rw[idx]);
+    var sp = sp_rw[idx];
     var touched = false;
     for (var k = 0u; k < count; k += 1u) {
         let e = em_u.emitters[k];
@@ -399,7 +564,8 @@ fn euler_apply_emitters(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
         let jpwr = length(e.pos_dir.zw);
         let heat = e.geom_heat.z;
-        if jpwr < 1e-4 && abs(heat) < 1e-4 {
+        let is_fuel = u32(round(e.geom_heat.y)) == 2u && e.color_rate.w > 1e-4;
+        if jpwr < 1e-4 && abs(heat) < 1e-4 && !is_fuel {
             continue;
         }
         let r = max(e.geom_heat.x, ep.dx);
@@ -408,32 +574,49 @@ fn euler_apply_emitters(@builtin(global_invocation_id) gid: vec3<u32>) {
             continue;
         }
         let wg = exp(-d * d / (r * r * 0.45));
-        let alpha = 1.0 - exp(-22.0 * wg * em_u.dt);
+        let alpha = 1.0 - exp(-26.0 * wg * em_u.dt);
         if jpwr >= 1e-4 {
             let tv = e.pos_dir.zw * 1.45;
             w.y = mix(w.y, tv.x, alpha);
             w.z = mix(w.z, tv.y, alpha);
-            w.w = mix(w.w, P_AMB * (1.0 + 0.8 * jpwr), alpha * 0.6);
+            w.w = mix(w.w, P_AMB * (1.0 + 0.8 * jpwr), alpha * 0.55);
+            touched = true;
+        }
+        if is_fuel {
+            let target_yf = clamp(e.color_rate.w * 0.85, 0.0, 1.0);
+            let f_alpha = 1.0 - exp(-42.0 * wg * em_u.dt);
+            sp.x = mix(sp.x, w.x * target_yf, f_alpha);
             touched = true;
         }
         if abs(heat) >= 1e-4 {
-            let tp = clamp(P_AMB * (1.0 + heat * 1.6), P_MIN * 2.0, P_MAX);
-            w.w = mix(w.w, tp, alpha);
+            if heat > 0.0 {
+                // Combustor pilot / heater: raises pressure & temperature up to theta ~ 3.2..4.5
+                // without stripping density, keeping choked supersonic mass flow strong.
+                let target_theta = clamp(1.0 + heat * 1.9, 1.0, 4.8);
+                let tp = clamp(max(w.x * P_AMB * target_theta, P_AMB * (1.0 + heat * 1.8)), P_MIN * 2.0, P_MAX);
+                let h_alpha = 1.0 - exp(-36.0 * wg * em_u.dt);
+                w.w = mix(w.w, max(w.w, tp), h_alpha);
+            } else {
+                let tp = clamp(P_AMB * max(1.0 + heat * 0.28, 0.15), P_MIN * 2.0, P_MAX);
+                w.w = mix(w.w, tp, alpha);
+            }
             touched = true;
         }
     }
     if touched {
         u_rw[idx] = prim_to_cons(w);
+        sp_rw[idx] = vec2<f32>(clamp(sp.x, 0.0, w.x), sp.y);
     }
 }
 
-// --- Sync conserved Euler state to shared display/tracer/stats buffers (zero extra display bindings!) ---
+// --- Sync conserved Euler state to shared display/tracer/stats buffers (7 storage buffers <= 8 limit) ---
 @group(0) @binding(1) var<storage, read> u_sync: array<vec4<f32>>;
 @group(0) @binding(2) var<storage, read> solid_sync: array<f32>;
 @group(0) @binding(3) var<storage, read_write> u_mac: array<f32>;
 @group(0) @binding(4) var<storage, read_write> v_mac: array<f32>;
 @group(0) @binding(5) var<storage, read_write> p_out: array<f32>;
 @group(0) @binding(6) var<storage, read_write> temp_out: array<vec4<f32>>;
+@group(0) @binding(7) var<storage, read> sp_sync: array<vec2<f32>>;
 
 fn face_avg_vel(idx_a: u32, idx_b: u32, is_x: bool) -> f32 {
     if solid_sync[idx_a] >= FULL_SOLID || solid_sync[idx_b] >= FULL_SOLID {
@@ -458,9 +641,14 @@ fn euler_sync_fields(@builtin(global_invocation_id) gid: vec3<u32>) {
         } else {
             let w = cons_to_prim(u_sync[idx]);
             let mach = length(w.yz) / max(sound_speed(w), 1e-4);
-            let t_rel = clamp(w.w / (w.x * P_AMB) - 1.0, -0.99, 8.0);
+            let t_rel = clamp(w.w / (w.x * P_AMB) - 1.0, -0.99, 12.0);
+            let sp = sp_sync[idx];
+            let y_f = clamp(sp.x / max(w.x, RHO_MIN), 0.0, 1.0);
+            let burn = max(sp.y, 0.0);
+            // Signed w channel: >0 active combustion/detonation front, <0 unburned premixed fuel.
+            let packed_fb = select(-y_f, burn, burn > 0.02);
             p_out[idx] = w.w - P_AMB;
-            temp_out[idx] = vec4<f32>(t_rel, w.x - RHO_AMB, mach, 0.0);
+            temp_out[idx] = vec4<f32>(t_rel, w.x - RHO_AMB, mach, packed_fb);
         }
     }
     if i <= n && j < n {

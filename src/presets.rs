@@ -19,12 +19,15 @@ pub enum PresetId {
     TwinJets,
     TubeBank,
     DeLavalNozzle,
+    RocketEngine,
+    PulseDetonation,
+    ScramjetCombustor,
     SupersonicWedge,
     SupersonicAirfoil,
 }
 
 impl PresetId {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 14] = [
         Self::FreeChamber,
         Self::KarmanVortex,
         Self::ThermalPlume,
@@ -34,6 +37,9 @@ impl PresetId {
         Self::TwinJets,
         Self::TubeBank,
         Self::DeLavalNozzle,
+        Self::RocketEngine,
+        Self::PulseDetonation,
+        Self::ScramjetCombustor,
         Self::SupersonicWedge,
         Self::SupersonicAirfoil,
     ];
@@ -41,12 +47,24 @@ impl PresetId {
     pub const fn is_supersonic(self) -> bool {
         matches!(
             self,
-            Self::DeLavalNozzle | Self::SupersonicWedge | Self::SupersonicAirfoil
+            Self::DeLavalNozzle
+                | Self::RocketEngine
+                | Self::PulseDetonation
+                | Self::ScramjetCombustor
+                | Self::SupersonicWedge
+                | Self::SupersonicAirfoil
         )
     }
 
     pub const fn prefers_dark_chamber(self) -> bool {
-        matches!(self, Self::BunsenBurner | Self::Afterburner)
+        matches!(
+            self,
+            Self::BunsenBurner
+                | Self::Afterburner
+                | Self::RocketEngine
+                | Self::PulseDetonation
+                | Self::ScramjetCombustor
+        )
     }
 
     pub const fn default_view(self) -> ViewKind {
@@ -94,6 +112,15 @@ impl PresetId {
             Self::DeLavalNozzle => {
                 "Pressurized plenum chokes the throat to Ma = 1.0 (sharp contour line) and expands into supersonic shock diamonds."
             }
+            Self::RocketEngine => {
+                "Reactive combustion heats and pressurizes the chamber, driving glowing Mach shock diamonds out the bell nozzle. Select Left Vent (5) to throttle."
+            }
+            Self::PulseDetonation => {
+                "Breech oxidizer feed refills the detonation barrel as fuel ignites into a roaring supersonic blast and shock train out the muzzle."
+            }
+            Self::ScramjetCombustor => {
+                "Mach 2.1 freestream compresses through oblique inlet shocks, igniting fuel behind the central wedge strut in supersonic flow."
+            }
             Self::SupersonicWedge => {
                 "Mach 2.0 flow strikes the symmetric wedge, creating crisp attached oblique shocks and trailing expansion fans in Schlieren."
             }
@@ -135,6 +162,9 @@ impl PresetId {
             Self::TwinJets => "Twin Colliding Jets",
             Self::TubeBank => "Tube Bank",
             Self::DeLavalNozzle => "de Laval Nozzle",
+            Self::RocketEngine => "Rocket Exhaust",
+            Self::PulseDetonation => "Detonation Tube",
+            Self::ScramjetCombustor => "Scramjet Duct",
             Self::SupersonicWedge => "Supersonic Wedge",
             Self::SupersonicAirfoil => "Transonic Airfoil",
         }
@@ -151,6 +181,9 @@ impl PresetId {
             Self::TwinJets => "Closed cavity · opposing fans & shear roll-up",
             Self::TubeBank => "Wind tunnel · staggered 5-cylinder wake interference",
             Self::DeLavalNozzle => "Euler · choked throat, Mach > 1.5 & shock diamonds",
+            Self::RocketEngine => "Reactive Euler · glowing Mach-diamond bell exhaust",
+            Self::PulseDetonation => "Reactive Euler · Ma 3+ detonation wave & muzzle blast",
+            Self::ScramjetCombustor => "Reactive Euler · Ma 2.1 oblique shock-train combustor",
             Self::SupersonicWedge => "Euler · Mach 2.0 oblique shock & expansion fan",
             Self::SupersonicAirfoil => "Euler · Mach 1.65 bow shock on 8° NACA airfoil",
         }
@@ -290,16 +323,68 @@ impl PresetId {
                 0.05,
             ),
             Self::DeLavalNozzle => PresetScene::incomp(
-                BoundaryConfig::wind_tunnel(1.05),
+                BoundaryConfig::rocket_coflow(1.18, 0.30),
                 vec![
-                    ShapeGpu::rect_from_corners([0.0, 0.0], [0.44, 0.23]),
-                    ShapeGpu::rect_from_corners([0.0, 0.77], [0.44, 1.0]),
-                    ShapeGpu::capsule([0.12, 0.25], [0.32, 0.405], 0.044),
-                    ShapeGpu::capsule([0.12, 0.75], [0.32, 0.595], 0.044),
-                    ShapeGpu::capsule([0.32, 0.405], [0.55, 0.295], 0.044),
-                    ShapeGpu::capsule([0.32, 0.595], [0.55, 0.705], 0.044),
+                    ShapeGpu::capsule([0.0, 0.32], [0.20, 0.32], 0.032),
+                    ShapeGpu::capsule([0.0, 0.68], [0.20, 0.68], 0.032),
+                    ShapeGpu::capsule([0.20, 0.32], [0.32, 0.412], 0.032),
+                    ShapeGpu::capsule([0.20, 0.68], [0.32, 0.588], 0.032),
+                    ShapeGpu::capsule([0.32, 0.412], [0.48, 0.362], 0.026),
+                    ShapeGpu::capsule([0.32, 0.588], [0.48, 0.638], 0.026),
                 ],
                 vec![smoke(0.08, 0.50, 0.022, 0.75, 0)],
+                0.0,
+                0.0,
+                0.0,
+            ),
+            Self::RocketEngine => PresetScene::incomp(
+                BoundaryConfig::rocket_coflow(1.48, 0.35),
+                vec![
+                    ShapeGpu::capsule([0.0, 0.32], [0.21, 0.32], 0.032),
+                    ShapeGpu::capsule([0.0, 0.68], [0.21, 0.68], 0.032),
+                    ShapeGpu::capsule([0.21, 0.32], [0.32, 0.410], 0.032),
+                    ShapeGpu::capsule([0.21, 0.68], [0.32, 0.590], 0.032),
+                    ShapeGpu::capsule([0.32, 0.410], [0.46, 0.370], 0.025),
+                    ShapeGpu::capsule([0.32, 0.590], [0.46, 0.630], 0.025),
+                ],
+                vec![
+                    EmitterGpu::fuel_jet([0.11, 0.445], [1.0, 0.0], 0.42, 0.034, 0.72),
+                    EmitterGpu::fuel_jet([0.11, 0.555], [1.0, 0.0], 0.42, 0.034, 0.72),
+                    EmitterGpu::thermal([0.18, 0.50], 0.038, 1.40),
+                ],
+                0.0,
+                0.0,
+                0.0,
+            ),
+            Self::PulseDetonation => PresetScene::incomp(
+                BoundaryConfig::rocket_coflow(0.88, 0.20),
+                vec![
+                    ShapeGpu::rect_from_corners([0.0, 0.25], [0.52, 0.34]),
+                    ShapeGpu::rect_from_corners([0.0, 0.66], [0.52, 0.75]),
+                ],
+                vec![
+                    EmitterGpu::fuel_jet([0.16, 0.50], [1.0, 0.0], 0.45, 0.065, 1.05),
+                    EmitterGpu::fuel_jet([0.34, 0.50], [1.0, 0.0], 0.40, 0.062, 0.95),
+                    EmitterGpu::thermal([0.09, 0.50], 0.042, 1.80),
+                ],
+                0.0,
+                0.0,
+                0.0,
+            ),
+            Self::ScramjetCombustor => PresetScene::incomp(
+                BoundaryConfig::wind_tunnel_mach(2.1),
+                vec![
+                    ShapeGpu::capsule([0.14, 0.22], [0.36, 0.34], 0.024),
+                    ShapeGpu::capsule([0.36, 0.34], [0.68, 0.28], 0.024),
+                    ShapeGpu::capsule([0.14, 0.78], [0.36, 0.66], 0.024),
+                    ShapeGpu::capsule([0.36, 0.66], [0.68, 0.72], 0.024),
+                    ShapeGpu::wedge(0.32, 0.50, 0.065, 0.028, 0.0),
+                ],
+                vec![
+                    EmitterGpu::fuel_jet([0.40, 0.455], [1.0, 0.0], 0.55, 0.028, 1.20),
+                    EmitterGpu::fuel_jet([0.40, 0.545], [1.0, 0.0], 0.55, 0.028, 1.20),
+                    EmitterGpu::thermal([0.39, 0.50], 0.028, 1.65),
+                ],
                 0.0,
                 0.0,
                 0.0,

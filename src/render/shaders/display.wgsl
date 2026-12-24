@@ -364,6 +364,37 @@ fn sample_local_smoke_vis(uv: vec2<f32>, key_2d: vec2<f32>, shadow_depth: f32) -
     return exp(-tau);
 }
 
+fn eval_supersonic_plume_hdr(t_rel: f32, rho_delta: f32, mach: f32, packed_fb: f32) -> vec3<f32> {
+    var out = vec3<f32>(0.0);
+    let rho = max(1.0 + rho_delta, 0.03);
+    let p_rel = rho * max(1.0 + t_rel, 0.01);
+    // Physical optical depth / emissivity scales with gas density: rarefied waste gas (rho ~ 0.1)
+    // stays transparent instead of washing out the chamber in white fog.
+    let rho_w = smoothstep(0.24, 0.95, rho);
+    // 1. Translucent electric-blue / violet CH* cone in hot supersonic expansion zones.
+    let plume_blue = smoothstep(0.65, 2.20, t_rel) * smoothstep(0.45, 1.55, mach) * smoothstep(0.22, 0.85, rho);
+    out += vec3<f32>(0.16, 0.46, 1.55) * (plume_blue * 0.95);
+    // 2. Incandescent blackbody radiation peaking sharply at compressed Mach shock diamonds & combustor core.
+    let hot = smoothstep(1.30, 5.20, t_rel);
+    if hot > 1e-4 && rho_w > 1e-4 {
+        let low = mix(vec3<f32>(1.10, 0.20, 0.03), vec3<f32>(2.45, 0.96, 0.12), clamp(hot * 1.85, 0.0, 1.0));
+        let mid = mix(low, vec3<f32>(3.45, 2.35, 0.68), smoothstep(0.32, 0.78, hot));
+        let white_core = mix(mid, vec3<f32>(4.60, 4.35, 4.05), smoothstep(0.70, 1.0, hot));
+        let p_boost = smoothstep(0.85, 2.50, p_rel);
+        let disk_vis = hot * hot * rho_w * mix(0.22, 1.45, p_boost);
+        out += white_core * disk_vis;
+    }
+    // 3. Active exothermic detonation / combustion front (electric blue-white tip + blazing flame core).
+    let burn = max(packed_fb, 0.0);
+    if burn > 0.02 {
+        let rxn_w = smoothstep(0.15, 0.65, rho);
+        let rxn = eval_fire_hdr(burn * 1.15);
+        let ch_tip = vec3<f32>(0.45, 0.85, 2.20) * (smoothstep(0.15, 1.6, burn) * 0.55);
+        out += (rxn + ch_tip) * rxn_w;
+    }
+    return out;
+}
+
 fn eval_tracer_hdr(uv: vec2<f32>, is_main: bool) -> vec3<f32> {
     let refract_amt = select(0.0, clamp(panel.refraction, 0.0, 1.0), is_main);
     let rf = compute_refraction(uv, refract_amt);
@@ -448,8 +479,16 @@ fn eval_tracer_hdr(uv: vec2<f32>, is_main: bool) -> vec3<f32> {
 
     if is_comp {
         let g = sample_density_grad(uv);
-        let sch = 1.0 - exp(-length(g) * 0.075);
-        hdr = max(hdr, vec3<f32>(0.015, 0.022, 0.032)) + vec3<f32>(0.55, 0.72, 0.92) * (sch * 0.42);
+        let sch = 1.0 - exp(-length(g) * 0.065);
+        let th = sample_cell_thermal(uv);
+        let unburned = max(-th.w, 0.0);
+        if unburned > 0.005 {
+            hdr = mix(hdr, vec3<f32>(0.10, 0.44, 0.76), (1.0 - exp(-1.2 * unburned)) * 0.18);
+        }
+        hdr = max(hdr, vec3<f32>(0.012, 0.018, 0.028)) + vec3<f32>(0.50, 0.68, 0.90) * (sch * 0.22);
+        let plume = eval_supersonic_plume_hdr(th.x, th.y, th.z, th.w);
+        let fire_boost = select(1.0, 1.25, style_id == 4u);
+        hdr += plume * (fire_boost * exp(-0.40 * smoke));
     } else {
         let th = sample_cell_thermal(uv);
         if th.y > 0.005 {
@@ -481,10 +520,13 @@ fn eval_tracer(uv: vec2<f32>, is_main: bool, tone_mode: u32, style_id: u32) -> v
         }
         let is_comp = (panel.flags & 128u) != 0u;
         let dg = select(vec2<f32>(0.0), sample_density_grad(uv), is_comp);
-        let th = select(sample_cell_thermal(uv), vec4<f32>(0.0), is_comp);
+        let th = sample_cell_thermal(uv);
+        let rho_w = smoothstep(0.24, 0.95, max(1.0 + th.y, 0.03));
+        let fuel_vis = select(th.y, max(-th.w, 0.0), is_comp);
+        let burn_vis = select(th.z, (max(th.w, 0.0) + smoothstep(1.35, 4.8, th.x) * 1.4) * rho_w, is_comp);
         let bg_srgb = eval_chamber_bg_paper_srgb(rf.bg_uv);
         var col = eval_tracer_paper_srgb(
-            bg_srgb, base_lin, smoke, rf.normal, refract_amt, is_comp, dg.x, dg.y, th.y, th.z,
+            bg_srgb, base_lin, smoke, rf.normal, refract_amt, is_comp, dg.x, dg.y, fuel_vis, burn_vis,
         );
         if gi_cfg.enabled > 0.5 {
             let gi = textureSampleLevel(gi_tex, gi_sampler, uv, 0.0);

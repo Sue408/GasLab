@@ -259,6 +259,8 @@ impl GpuFluid {
                 self.vel_swap_index(),
                 thermal::ThermalClearKind::Fuel,
             );
+        } else {
+            self.compressible.encode_clear_species(encoder);
         }
     }
 
