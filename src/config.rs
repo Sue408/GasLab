@@ -138,6 +138,105 @@ impl ToneMapKind {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CanvasStyle {
+    #[default]
+    Darkroom,
+    Publication,
+    WindTunnel,
+    SoapFilm,
+    Thermal,
+}
+
+impl CanvasStyle {
+    pub const ALL: [Self; 5] = [
+        Self::Darkroom,
+        Self::Publication,
+        Self::WindTunnel,
+        Self::SoapFilm,
+        Self::Thermal,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Darkroom => "Darkroom",
+            Self::Publication => "Publication",
+            Self::WindTunnel => "Wind Tunnel",
+            Self::SoapFilm => "Soap Film",
+            Self::Thermal => "Thermal",
+        }
+    }
+
+    pub const fn description(self) -> &'static str {
+        match self {
+            Self::Darkroom => "Darkroom laser sheet, glowing OKLab smoke & semantic CFD hues.",
+            Self::Publication => {
+                "Warm lab paper, Beer-Lambert ink & ParaView Viridis / Cool-to-Warm."
+            }
+            Self::WindTunnel => {
+                "Slate wind-tunnel chamber, Turbo speed map & engineering CFD hues."
+            }
+            Self::SoapFilm => {
+                "Pure darkbox thin-film interference (n = 1.333) & optical dark hues."
+            }
+            Self::Thermal => "Obsidian combustion chamber, Inferno thermal scale & vivid glow.",
+        }
+    }
+
+    pub const fn is_light(self) -> bool {
+        matches!(self, Self::Publication)
+    }
+
+    /// 4 representative RGB preview stops `[bg, low, mid, high]` for the Display style selector.
+    pub const fn swatch_stops(self) -> [[u8; 3]; 4] {
+        match self {
+            Self::Darkroom => [[12, 22, 34], [52, 162, 232], [220, 56, 68], [250, 224, 78]],
+            Self::Publication => [[248, 246, 240], [68, 1, 84], [33, 145, 140], [253, 231, 37]],
+            Self::WindTunnel => [[24, 34, 48], [48, 18, 59], [40, 188, 235], [251, 126, 33]],
+            Self::SoapFilm => [[10, 12, 18], [88, 118, 246], [56, 232, 206], [248, 198, 92]],
+            Self::Thermal => [[14, 8, 22], [120, 28, 109], [237, 105, 37], [252, 255, 164]],
+        }
+    }
+
+    pub const fn gpu_id(self) -> u32 {
+        match self {
+            Self::Darkroom => 0,
+            Self::Publication => 1,
+            Self::WindTunnel => 2,
+            Self::SoapFilm => 3,
+            Self::Thermal => 4,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PivStyle {
+    #[default]
+    Laser,
+    Speed,
+    Spectral,
+}
+
+impl PivStyle {
+    pub const ALL: [Self; 3] = [Self::Laser, Self::Speed, Self::Spectral];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Laser => "Laser",
+            Self::Speed => "Speed",
+            Self::Spectral => "Spectral",
+        }
+    }
+
+    pub const fn gpu_id(self) -> u32 {
+        match self {
+            Self::Laser => 0,
+            Self::Speed => 1,
+            Self::Spectral => 2,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct SimConfig {
     pub paused: bool,
@@ -152,6 +251,14 @@ pub struct SimConfig {
     pub refraction_pct: f32,
     pub bloom: f32,
     pub tone_map: ToneMapKind,
+    pub canvas_style: CanvasStyle,
+    pub lic_strength: f32,
+    pub lic_all_views: bool,
+    pub piv_enabled: bool,
+    pub piv_count_k: u32,
+    pub piv_trail: f32,
+    pub piv_inertia: f32,
+    pub piv_style: PivStyle,
     pub approx_tracer_single_pass: bool,
     pub approx_visual_f16: bool,
     pub approx_tracer_once_per_frame: bool,
@@ -173,6 +280,14 @@ impl Default for SimConfig {
             refraction_pct: 45.0,
             bloom: 0.20,
             tone_map: ToneMapKind::Agx,
+            canvas_style: CanvasStyle::Darkroom,
+            lic_strength: 0.0,
+            lic_all_views: false,
+            piv_enabled: false,
+            piv_count_k: 64,
+            piv_trail: 0.64,
+            piv_inertia: 0.0,
+            piv_style: PivStyle::Laser,
             approx_tracer_single_pass: false,
             approx_visual_f16: false,
             approx_tracer_once_per_frame: false,

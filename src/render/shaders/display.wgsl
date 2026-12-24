@@ -12,9 +12,11 @@ struct PanelUniform {
     // bit7=compressible, bit8=chamber_light, bit9=hdr_half, bit10=tracer_f16
     flags: u32,
     bloom: f32,              // 0..1 HDR bloom intensity
-    _pad0: u32,
-    _pad1: u32,
-    _pad2: u32,
+    time_sec: f32,           // simulation time for animated LIC
+    lic_strength: f32,       // 0..1 animated LIC oil-flow texture intensity
+    // bits 0..2 = CanvasStyle (0=Darkroom, 1=Publication, 2=WindTunnel, 3=SoapFilm, 4=Thermal)
+    // bit 8 = lic_all_views
+    optics_mode: u32,
 };
 
 struct BoundaryUniform {
@@ -141,7 +143,50 @@ fn sample_density_grad(uv: vec2<f32>) -> vec2<f32> {
     return vec2<f32>(rr - rl, rd - ru) / (2.0 * eps);
 }
 
-fn overlay_solids(base_col: vec3<f32>, uv: vec2<f32>, px_uv: f32, is_main: bool, is_light: bool) -> vec3<f32> {
+fn eval_animated_lic(uv: vec2<f32>) -> vec2<f32> {
+    let v0 = sample_vel(uv);
+    let spd0 = length(v0);
+    let speed_norm = clamp(spd0 / max(stats.max_speed, 0.20), 0.0, 1.0);
+    let speed_mask = smoothstep(0.02, 0.16, speed_norm);
+    if speed_mask <= 0.001 {
+        return vec2<f32>(0.5, 0.0);
+    }
+
+    let step_len = 0.90 / max(panel.rect_px.z, 320.0);
+    var sum_v = lic_fine_noise(uv);
+    var sum_w = 1.0;
+
+    var pf = uv;
+    var pb = uv;
+    for (var s = 1; s <= 9; s += 1) {
+        let sf = f32(s);
+        let hann = 0.5 + 0.5 * cos(sf * 0.314159);
+        let wave_f = 1.0 + 0.26 * sin(sf * 0.62 - panel.time_sec * 4.2);
+        let wave_b = 1.0 + 0.26 * sin(-sf * 0.62 - panel.time_sec * 4.2);
+
+        let vf = sample_vel(pf);
+        let lf = length(vf);
+        if lf > 1e-4 {
+            pf = clamp(pf + (vf / lf) * step_len, vec2<f32>(0.0), vec2<f32>(1.0));
+        }
+        let wf = hann * wave_f;
+        sum_v += lic_fine_noise(pf) * wf;
+        sum_w += wf;
+
+        let vb = sample_vel(pb);
+        let lb = length(vb);
+        if lb > 1e-4 {
+            pb = clamp(pb - (vb / lb) * step_len, vec2<f32>(0.0), vec2<f32>(1.0));
+        }
+        let wb = hann * wave_b;
+        sum_v += lic_fine_noise(pb) * wb;
+        sum_w += wb;
+    }
+    return vec2<f32>(sum_v / max(sum_w, 1e-4), speed_mask);
+}
+
+fn overlay_solids(base_col: vec3<f32>, uv: vec2<f32>, px_uv: f32, is_main: bool, style_id: u32) -> vec3<f32> {
+    let is_light = style_id == 1u;
     var col = base_col;
     let has_shapes = solid_cfg.shape_count > 0u;
     if has_shapes {
@@ -159,15 +204,32 @@ fn overlay_solids(base_col: vec3<f32>, uv: vec2<f32>, px_uv: f32, is_main: bool,
                 }
             }
             let bevel = clamp(0.5 + (-uv.x - uv.y + 1.0) * 0.25, 0.35, 0.85);
-            let dark_fill = vec3<f32>(0.10, 0.135, 0.185) * (0.85 + 0.35 * bevel);
-            let light_fill = vec3<f32>(0.155, 0.165, 0.185) * (0.90 + 0.18 * bevel);
-            let fill = select(dark_fill, light_fill, is_light);
+            var fill = vec3<f32>(0.10, 0.135, 0.185) * (0.85 + 0.35 * bevel);
+            var rim_col = vec3<f32>(0.48, 0.62, 0.74);
+            switch style_id {
+                case 1u: {
+                    fill = vec3<f32>(0.155, 0.165, 0.185) * (0.90 + 0.18 * bevel);
+                    rim_col = vec3<f32>(0.04, 0.05, 0.07);
+                }
+                case 2u: {
+                    fill = vec3<f32>(0.155, 0.175, 0.205) * (0.88 + 0.24 * bevel);
+                    rim_col = vec3<f32>(0.62, 0.70, 0.80);
+                }
+                case 3u: {
+                    fill = vec3<f32>(0.055, 0.065, 0.085) * (0.84 + 0.36 * bevel);
+                    rim_col = vec3<f32>(0.46, 0.72, 0.80);
+                }
+                case 4u: {
+                    fill = vec3<f32>(0.095, 0.082, 0.090) * (0.86 + 0.28 * bevel);
+                    rim_col = vec3<f32>(0.68, 0.44, 0.28);
+                }
+                default: {}
+            }
             let fill_alpha = smoothstep(0.02, 0.92, s_val) * select(0.92, 0.96, is_light);
             col = mix(col, fill, fill_alpha);
 
             let rim = 1.0 - smoothstep(px_uv * 0.7, px_uv * 2.0, abs(min_d));
             let rim_vis = smoothstep(0.05, 0.65, s_val);
-            let rim_col = select(vec3<f32>(0.48, 0.62, 0.74), vec3<f32>(0.04, 0.05, 0.07), is_light);
             col = mix(col, rim_col, rim * rim_vis * select(0.75, 0.88, is_light));
             if is_main && sel_d < 1e5 {
                 let sel_rim = 1.0 - smoothstep(px_uv * 0.9, px_uv * 2.6, abs(sel_d));
@@ -228,7 +290,19 @@ fn eval_tracer_hdr(uv: vec2<f32>, is_main: bool) -> vec3<f32> {
     let rf = compute_refraction(uv, refract_amt);
     let tr = sample_tracer(rf.smoke_uv);
     let smoke = max(tr.w, 0.0);
-    let bg_lin = eval_chamber_bg_dark_linear(rf.bg_uv);
+    let style_id = panel.optics_mode & 7u;
+    let is_comp = (panel.flags & 128u) != 0u;
+
+    if style_id == 3u {
+        let vort_norm = clamp(abs(sample_cell_omega(uv)) / max(stats.max_vort, 2.0), 0.0, 1.5);
+        let dg = select(vec2<f32>(0.0), sample_density_grad(uv), is_comp);
+        let th = select(sample_cell_thermal(uv), vec4<f32>(0.0), is_comp);
+        return eval_soap_film_hdr(
+            rf.bg_uv, smoke, vort_norm, rf.normal, refract_amt, is_comp, dg, th.y, th.z,
+        );
+    }
+
+    let bg_lin = eval_style_chamber_bg_linear(rf.bg_uv, style_id);
     var hdr = bg_lin;
 
     if smoke > 1e-4 {
@@ -246,15 +320,16 @@ fn eval_tracer_hdr(uv: vec2<f32>, is_main: bool) -> vec3<f32> {
         let fresnel = pow(1.0 - clamp(rf.normal.z, 0.0, 1.0), 2.4) * refract_amt;
         let half_v = normalize(key_dir + vec3<f32>(0.0, 0.0, 1.0));
         let spec = pow(max(dot(rf.normal, half_v), 0.0), 24.0) * 0.22 * refract_amt;
-        let smoke_lit = base_lin * (wrap_shade * core_ao * 1.12)
+        let style_gain = select(1.12, 1.02, style_id == 2u);
+        let smoke_lit = base_lin * (wrap_shade * core_ao * style_gain)
             + (base_lin * 0.5 + vec3<f32>(0.5)) * (fresnel * 0.28 + spec);
-        hdr = mix(bg_lin, smoke_lit, 1.0 - exp(-2.4 * smoke));
+        let density_k = select(2.4, 2.75, style_id == 2u);
+        hdr = mix(bg_lin, smoke_lit, 1.0 - exp(-density_k * smoke));
     }
 
-    let is_comp = (panel.flags & 128u) != 0u;
     if is_comp {
-        let g = length(sample_density_grad(uv));
-        let sch = 1.0 - exp(-g * 0.075);
+        let g = sample_density_grad(uv);
+        let sch = 1.0 - exp(-length(g) * 0.075);
         hdr = max(hdr, vec3<f32>(0.015, 0.022, 0.032)) + vec3<f32>(0.55, 0.72, 0.92) * (sch * 0.42);
     } else {
         let th = sample_cell_thermal(uv);
@@ -262,14 +337,15 @@ fn eval_tracer_hdr(uv: vec2<f32>, is_main: bool) -> vec3<f32> {
             hdr = mix(hdr, vec3<f32>(0.12, 0.42, 0.72), (1.0 - exp(-1.1 * th.y)) * 0.15);
         }
         if th.z > 0.02 {
-            hdr += eval_fire_hdr(th.z) * exp(-0.55 * smoke);
+            let fire_boost = select(1.0, 1.25, style_id == 4u);
+            hdr += eval_fire_hdr(th.z) * (fire_boost * exp(-0.55 * smoke));
         }
     }
     return hdr;
 }
 
-fn eval_tracer(uv: vec2<f32>, is_main: bool, tone_mode: u32, is_light: bool) -> vec3<f32> {
-    if is_light {
+fn eval_tracer(uv: vec2<f32>, is_main: bool, tone_mode: u32, style_id: u32) -> vec3<f32> {
+    if style_id == 1u {
         let refract_amt = select(0.0, clamp(panel.refraction, 0.0, 1.0), is_main);
         let rf = compute_refraction(uv, refract_amt);
         let tr = sample_tracer(rf.smoke_uv);
@@ -296,7 +372,8 @@ fn eval_tracer(uv: vec2<f32>, is_main: bool, tone_mode: u32, is_light: bool) -> 
     var hdr = eval_tracer_hdr(uv, is_main);
     if is_main && panel.bloom > 0.001 {
         let bloom_rgb = textureSampleLevel(bloom_tex, bloom_sampler, uv, 0.0).rgb;
-        hdr += bloom_rgb * (panel.bloom * 0.85);
+        let bloom_scale = select(0.85, 0.48, style_id == 2u);
+        hdr += bloom_rgb * (panel.bloom * bloom_scale);
     }
     return apply_tonemap_to_srgb(hdr, tone_mode);
 }
@@ -307,10 +384,11 @@ fn fs_tracer_hdr(in: VsOut) -> @location(0) vec4<f32> {
     return vec4<f32>(eval_tracer_hdr(uv, true), 1.0);
 }
 
-fn finish_panel(base_color: vec3<f32>, uv: vec2<f32>, is_main: bool, is_light: bool) -> vec3<f32> {
+fn finish_panel(base_color: vec3<f32>, uv: vec2<f32>, is_main: bool, style_id: u32) -> vec3<f32> {
+    let is_light = style_id == 1u;
     var color = base_color;
     let px_uv = 1.25 / max(panel.rect_px.z, 1.0);
-    color = overlay_solids(color, uv, px_uv, is_main, is_light);
+    color = overlay_solids(color, uv, px_uv, is_main, style_id);
 
     let bc_tool = (panel.flags & 32u) != 0u;
     let hide_brush = bc_tool || (panel.flags & 64u) != 0u;
@@ -352,37 +430,43 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let is_main = (panel.flags & 4u) != 0u;
     let tone_mode = (panel.flags >> 3u) & 3u;
     let is_comp = (panel.flags & 128u) != 0u;
-    let is_light = (panel.flags & 256u) != 0u;
+    let style_id = panel.optics_mode & 7u;
+    let is_light = style_id == 1u;
+    let lic_all = (panel.optics_mode & 256u) != 0u;
 
     let uv = clamp(local_px / size_px, vec2<f32>(0.0), vec2<f32>(1.0));
     var color: vec3<f32>;
     switch panel.view_mode {
-        case 0u: { color = eval_tracer(uv, is_main, tone_mode, is_light); }
+        case 0u: { color = eval_tracer(uv, is_main, tone_mode, style_id); }
         case 1u: {
             if is_comp {
-                color = colormap_mach(sample_cell_thermal(uv).z, is_light);
+                color = eval_mach_style(sample_cell_thermal(uv).z, style_id);
             } else {
                 let spd = clamp(length(sample_vel(uv)) / max(stats.max_speed, 0.25), 0.0, 1.0);
-                color = colormap_velocity(spd, is_light);
+                color = eval_velocity_style(spd, style_id);
             }
         }
         case 2u: {
-            color = colormap_pressure(sample_cell_p(uv), max(stats.max_pressure, 0.05), is_light);
+            color = eval_diverging_style(sample_cell_p(uv), max(stats.max_pressure, 0.05), 0u, style_id);
         }
         case 3u: {
             if is_comp {
-                let g = sample_density_grad(uv);
-                color = colormap_schlieren(g.x, g.y, is_light);
+                color = eval_schlieren_classic(sample_density_grad(uv), 0.09, is_light);
             } else {
-                color = colormap_vorticity(sample_cell_omega(uv), max(stats.max_vort, 1.0), is_light);
+                color = eval_diverging_style(sample_cell_omega(uv), max(stats.max_vort, 1.0), 1u, style_id);
             }
         }
         default: {
+            let t_val = sample_cell_thermal(uv).x;
             let t_norm = max(max(abs(stats.min_temp), abs(stats.max_temp)), 0.5);
-            color = colormap_temperature(sample_cell_thermal(uv).x, t_norm, is_light);
+            color = eval_diverging_style(t_val, t_norm, 2u, style_id);
         }
     }
-    color = finish_panel(color, uv, is_main, is_light);
+    if panel.lic_strength > 0.005 && (panel.view_mode == 1u || (lic_all && panel.view_mode != 0u)) {
+        let lic = eval_animated_lic(uv);
+        color = blend_lic_oil_flow(color, lic.x, lic.y, panel.lic_strength, is_light);
+    }
+    color = finish_panel(color, uv, is_main, style_id);
     return vec4<f32>(color, alpha);
 }
 
@@ -397,14 +481,15 @@ fn fs_tracer_composite(in: VsOut) -> @location(0) vec4<f32> {
         discard;
     }
     let uv = clamp(local_px / size_px, vec2<f32>(0.0), vec2<f32>(1.0));
+    let style_id = panel.optics_mode & 7u;
     let hdr_base = textureSampleLevel(hdr_tex, bloom_sampler, uv, 0.0).rgb;
     let bloom_rgb = textureSampleLevel(bloom_tex, bloom_sampler, uv, 0.0).rgb;
-    let hdr = hdr_base + bloom_rgb * (panel.bloom * 0.85);
+    let bloom_scale = select(0.85, 0.48, style_id == 2u);
+    let hdr = hdr_base + bloom_rgb * (panel.bloom * bloom_scale);
     let tone_mode = (panel.flags >> 3u) & 3u;
     let color = apply_tonemap_to_srgb(hdr, tone_mode);
     let is_main = (panel.flags & 4u) != 0u;
-    let is_light = (panel.flags & 256u) != 0u;
-    return vec4<f32>(finish_panel(color, uv, is_main, is_light), alpha);
+    return vec4<f32>(finish_panel(color, uv, is_main, style_id), alpha);
 }
 
 fn edge_strip_col(col: vec3<f32>, edge: u32, dist: f32, t: f32, strip: f32, bc_tool: bool, is_light: bool) -> vec3<f32> {
@@ -423,15 +508,13 @@ fn edge_strip_col(col: vec3<f32>, edge: u32, dist: f32, t: f32, strip: f32, bc_t
     if bc_tool {
         if (bc.selected_meta & 15u) == edge && t >= bc.overlay_ranges.z && t <= bc.overlay_ranges.w {
             let sel_m = 1.0 - smoothstep(strip * 0.85, strip * 1.35, dist);
-            let sel_c = select(vec3<f32>(0.96, 0.98, 1.0), vec3<f32>(0.08, 0.10, 0.14), is_light);
-            out = mix(out, sel_c, sel_m * 0.48);
+            out = mix(out, select(vec3<f32>(0.96, 0.98, 1.0), vec3<f32>(0.08, 0.10, 0.14), is_light), sel_m * 0.48);
         }
         if (bc.hover_meta & 15u) == edge && t >= bc.overlay_ranges.x && t <= bc.overlay_ranges.y {
-            let h_kind = (bc.hover_meta >> 4u) & 3u;
-            let wall_c = select(vec3<f32>(0.85, 0.90, 0.95), vec3<f32>(0.25, 0.28, 0.34), is_light);
-            let h_col = select(wall_c, select(out_col, in_col, h_kind == 1u), h_kind != 0u);
-            let h_m = 1.0 - smoothstep(0.0, strip * 1.45, dist);
-            out = mix(out, h_col, h_m * 0.55);
+            let hk = (bc.hover_meta >> 4u) & 3u;
+            let wc = select(vec3<f32>(0.85, 0.90, 0.95), vec3<f32>(0.25, 0.28, 0.34), is_light);
+            let hc = select(wc, select(out_col, in_col, hk == 1u), hk != 0u);
+            out = mix(out, hc, (1.0 - smoothstep(0.0, strip * 1.45, dist)) * 0.55);
         }
     }
     return out;

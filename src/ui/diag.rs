@@ -8,6 +8,7 @@ use crate::fluid::fields::SimStats;
 use crate::layout::WorkspaceLayout;
 use crate::scales::{comp_pressure_kpa, comp_temp_k, low_mach_dp_pa, low_mach_temp_c};
 use crate::scene::SceneObjects;
+use crate::ui::display_tab;
 use crate::ui::state::{RightTab, UiAction, UiState};
 use crate::ui::theme::{Palette, font_semibold};
 use crate::ui::tune;
@@ -203,7 +204,7 @@ pub fn draw_right_pane(
                                 ScrollArea::vertical()
                                     .auto_shrink([false, false])
                                     .show(ui, |ui| {
-                                        tune::draw_display_contents(
+                                        display_tab::draw_display_contents(
                                             ui, pal, sim, ui_state, actions,
                                         );
                                     });

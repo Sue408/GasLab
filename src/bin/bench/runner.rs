@@ -264,6 +264,9 @@ pub fn run_case(
         sim.bloom,
         [0.38, 0.92, 0.83],
         if case.tracer_f16 { 1024 } else { 0 },
+        0.0,
+        0.0,
+        0,
     );
     let raw_input = egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(
@@ -358,6 +361,7 @@ pub fn run_case(
                 &egui_ctx,
                 full_output,
                 ui::theme::Palette::for_scheme(bench_ui.color_scheme).clear_color_wgpu(),
+                None,
                 rts,
             );
             if sampling {

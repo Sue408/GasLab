@@ -18,7 +18,10 @@ pub struct PanelUniform {
     pub accent_rgb: [f32; 3],
     pub flags: u32,
     pub bloom: f32,
-    pub _pad: [u32; 3],
+    pub time_sec: f32,
+    pub lic_strength: f32,
+    /// `bits 0..2 = CanvasStyle`, `bit 8 = lic_all_views`.
+    pub optics_mode: u32,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -33,6 +36,9 @@ pub fn build_panel_uniforms(
     bloom: f32,
     accent_rgb: [f32; 3],
     base_flags: u32,
+    time_sec: f32,
+    lic_strength: f32,
+    optics_mode: u32,
 ) -> Vec<PanelUniform> {
     let mut out = Vec::with_capacity(MAX_PANELS);
     let main_px = layout.sim_viewport.scale(ppp);
@@ -47,7 +53,9 @@ pub fn build_panel_uniforms(
         accent_rgb,
         flags: base_flags | 4,
         bloom,
-        _pad: [0; 3],
+        time_sec,
+        lic_strength,
+        optics_mode,
     });
 
     for (i, card_opt) in layout.diag_cards.iter().enumerate() {
@@ -64,7 +72,9 @@ pub fn build_panel_uniforms(
             accent_rgb,
             flags: base_flags,
             bloom: 0.0,
-            _pad: [0; 3],
+            time_sec,
+            lic_strength: lic_strength * 0.75,
+            optics_mode,
         });
     }
     out

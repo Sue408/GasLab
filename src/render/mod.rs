@@ -1,11 +1,15 @@
 pub mod bloom;
 pub mod panels;
+pub mod particles;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_visual;
 
 use bloom::BloomPipeline;
 use egui_wgpu::{Renderer as EguiRenderer, RendererOptions, ScreenDescriptor};
 use panels::{PanelRenderer, PanelUniform};
+use particles::{ParticleRenderer, PivFrameConfig};
 
 use crate::fluid::fields::FluidBuffers;
 use crate::gpu::profiler::RenderTsWriter;
@@ -13,6 +17,7 @@ use crate::gpu::profiler::RenderTsWriter;
 pub struct Renderer {
     bloom: BloomPipeline,
     panels: PanelRenderer,
+    particles: ParticleRenderer,
     egui: EguiRenderer,
     pending_free: Vec<egui::TextureId>,
 }
@@ -34,10 +39,12 @@ impl Renderer {
             solid_uniform_buf,
             boundary_uniform_buf,
         );
+        let particles = ParticleRenderer::new(device, target_format, buffers);
         let egui = EguiRenderer::new(device, target_format, RendererOptions::default());
         Self {
             bloom,
             panels,
+            particles,
             egui,
             pending_free: Vec::new(),
         }
@@ -74,6 +81,11 @@ impl Renderer {
     ) {
         self.panels
             .rebind_fields(device, buffers, solid_uniform_buf, boundary_uniform_buf);
+        self.particles.rebind_fields(device, buffers);
+    }
+
+    pub fn reset_particles(&mut self) {
+        self.particles.request_reset();
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -92,6 +104,7 @@ impl Renderer {
         egui_ctx: &egui::Context,
         full_output: egui::FullOutput,
         clear_color: wgpu::Color,
+        piv: Option<PivFrameConfig>,
     ) -> (Vec<wgpu::CommandBuffer>, Vec<egui::TextureId>) {
         self.encode_frame_profiled(
             device,
@@ -107,6 +120,7 @@ impl Renderer {
             egui_ctx,
             full_output,
             clear_color,
+            piv,
             None,
         )
     }
@@ -127,16 +141,21 @@ impl Renderer {
         egui_ctx: &egui::Context,
         full_output: egui::FullOutput,
         clear_color: wgpu::Color,
+        piv: Option<PivFrameConfig>,
         ts: Option<RenderTsWriter<'_>>,
     ) -> (Vec<wgpu::CommandBuffer>, Vec<egui::TextureId>) {
         self.panels.write_panels(queue, panel_uniforms);
+        let piv_active = piv.is_some_and(|c| c.enabled);
+        if let Some(cfg) = piv {
+            self.particles.encode_update(queue, encoder, cfg, vel_swap);
+        }
 
         let use_f16 = panel_uniforms
             .first()
             .is_some_and(|p| (p.flags & 1024) != 0);
         let bloom_active = panel_uniforms
             .first()
-            .is_some_and(|p| p.view_mode == 0 && p.bloom > 0.001 && (p.flags & 256) == 0);
+            .is_some_and(|p| p.view_mode == 0 && p.bloom > 0.001 && (p.optics_mode & 7) != 1);
         if bloom_active {
             let main_p = panel_uniforms[0];
             let half_res = (main_p.flags & 512) != 0;
@@ -214,6 +233,10 @@ impl Renderer {
                     surface_w,
                     surface_h,
                 );
+                if piv_active && let Some(main_p) = panel_uniforms.first() {
+                    self.particles
+                        .composite_main(&mut pass, main_p.rect_px, surface_w, surface_h);
+                }
             }
             {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -262,11 +285,27 @@ impl Renderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            self.panels.render(
+            self.panels.render_main(
                 &mut pass,
                 panel_uniforms,
                 bloom_bg,
                 bloom_active,
+                use_f16,
+                vel_swap,
+                tracer_swap,
+                surface_w,
+                surface_h,
+            );
+            if piv_active && let Some(main_p) = panel_uniforms.first() {
+                self.particles
+                    .composite_main(&mut pass, main_p.rect_px, surface_w, surface_h);
+            }
+            self.panels.render_range(
+                &mut pass,
+                panel_uniforms,
+                1,
+                panel_uniforms.len(),
+                bloom_bg,
                 use_f16,
                 vel_swap,
                 tracer_swap,

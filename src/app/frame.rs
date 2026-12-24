@@ -6,6 +6,7 @@ use crate::fluid::fields::GridDims;
 use crate::input::PendingClears;
 use crate::layout::WorkspaceLayout;
 use crate::render::panels::build_panel_uniforms;
+use crate::render::particles::PivFrameConfig;
 use crate::ui;
 use crate::ui::state::RightTab;
 use crate::ui::theme::Palette;
@@ -217,6 +218,7 @@ impl App {
                 label: Some("gaslab-frame-encoder"),
             });
 
+        let mut reset_piv = false;
         if let Some(recipe) = self.s.pending_recipe.take() {
             recipe.apply(
                 &mut self.s.sim,
@@ -230,10 +232,16 @@ impl App {
             self.s
                 .projects
                 .capture_live_baseline(&self.s.sim, &self.s.views, &self.s.scene);
+            rt.renderer.reset_particles();
+            reset_piv = true;
         } else {
             if mode_changed {
                 rt.fluid.clear_flow(&mut encoder);
                 rt.fluid.clear_temperature(&mut encoder);
+                reset_piv = true;
+            }
+            if self.s.pending.flow || self.s.pending.reset_all {
+                reset_piv = true;
             }
             self.s
                 .pending
@@ -339,6 +347,8 @@ impl App {
             rt.fluid.schedule_stats_copy(&mut encoder);
         }
 
+        let optics_mode =
+            self.s.sim.canvas_style.gpu_id() | (u32::from(self.s.sim.lic_all_views) << 8);
         let panel_uniforms = build_panel_uniforms(
             &rt.layout,
             &self.s.views,
@@ -355,10 +365,34 @@ impl App {
                 &self.s.tool,
                 self.s.sim.tone_map,
                 self.s.sim.solver_mode,
-                self.s.ui.chamber_mode.is_light(),
+                self.s.sim.canvas_style.is_light(),
             ) | (u32::from(self.s.sim.approx_hdr_half_res) << 9)
                 | (u32::from(rt.fluid.tracer_f16) << 10),
+            self.s.sim_time,
+            self.s.sim.lic_strength.clamp(0.0, 1.0),
+            optics_mode,
         );
+        let main_rect = panel_uniforms[0].rect_px;
+        let piv_cfg = PivFrameConfig {
+            enabled: self.s.sim.piv_enabled,
+            count_k: self.s.sim.piv_count_k,
+            style: self.s.sim.piv_style,
+            trail: self.s.sim.piv_trail,
+            inertia: self.s.sim.piv_inertia,
+            dt: if self.s.sim.paused {
+                0.0
+            } else {
+                frame_step_dt * substeps.max(1) as f32
+            },
+            max_speed: stats.max_speed,
+            time_sec: self.s.sim_time,
+            vel_n: dims.vel_n,
+            paused: self.s.sim.paused,
+            is_light: self.s.sim.canvas_style.is_light(),
+            reset: reset_piv,
+            rect_px: main_rect,
+            corner_radius_px: panel_uniforms[0].corner_radius_px,
+        };
         let clear_color = Palette::for_scheme(self.s.ui.color_scheme).clear_color_wgpu();
         let (extra_cmds, freed_textures) = rt.renderer.encode_frame(
             &rt.gpu.device,
@@ -374,6 +408,7 @@ impl App {
             &rt.egui_ctx,
             full_output,
             clear_color,
+            Some(piv_cfg),
         );
 
         rt.gpu.queue.submit(

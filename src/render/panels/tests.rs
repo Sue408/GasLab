@@ -45,7 +45,9 @@ fn headless_panel_pipeline_builds_on_gpu() {
         accent_rgb: [0.38, 0.92, 0.83],
         flags: 4,
         bloom: 0.25,
-        _pad: [0; 3],
+        time_sec: 0.0,
+        lic_strength: 0.0,
+        optics_mode: 0,
     };
     renderer.write_panels(&queue, &[sample]);
 }

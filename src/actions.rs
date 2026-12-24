@@ -1,6 +1,6 @@
 use winit::keyboard::{KeyCode, ModifiersState};
 
-use crate::config::{SimConfig, SolverMode, ViewLayoutState};
+use crate::config::{CanvasStyle, SimConfig, SolverMode, ViewLayoutState};
 use crate::fluid::GpuFluid;
 use crate::fluid::boundary::{BoundaryConfig, BoundaryKind, InflowMode};
 use crate::history::UndoHistory;
@@ -11,7 +11,7 @@ use crate::scene::SceneObjects;
 use crate::scene::Selection;
 use crate::tool::{ToolKind, ToolState};
 use crate::ui::UiAction;
-use crate::ui::state::{ChamberOpticalMode, RightTab, SceneAction, SimAction, ToolAction, UiState};
+use crate::ui::state::{RightTab, SceneAction, SimAction, ToolAction, UiState};
 
 pub struct ActionCtx<'a> {
     pub sim: &'a mut SimConfig,
@@ -28,8 +28,8 @@ pub struct ActionCtx<'a> {
 }
 
 fn queue_recipe(c: &mut ActionCtx<'_>, recipe: ProjectRecipe, toast: String) {
-    if recipe.prefers_dark_chamber {
-        c.ui.chamber_mode = ChamberOpticalMode::Darkroom;
+    if recipe.prefers_dark_chamber && c.sim.canvas_style.is_light() {
+        c.sim.canvas_style = CanvasStyle::Darkroom;
     }
     c.ui.note_open = true;
     c.ui.close_popovers();
@@ -62,6 +62,19 @@ fn apply_sim_action(action: SimAction, c: &mut ActionCtx<'_>) {
         SimAction::SetRefractionPct(v) => c.sim.refraction_pct = v.clamp(0.0, 100.0),
         SimAction::SetBloom(v) => c.sim.bloom = v.clamp(0.0, 1.0),
         SimAction::SetToneMap(v) => c.sim.tone_map = v,
+        SimAction::SetCanvasStyle(style) => {
+            if c.sim.canvas_style != style {
+                c.sim.canvas_style = style;
+                c.ui.show_toast(format!("Canvas style: {}", style.label()));
+            }
+        }
+        SimAction::SetLicStrength(v) => c.sim.lic_strength = v.clamp(0.0, 1.0),
+        SimAction::SetLicAllViews(v) => c.sim.lic_all_views = v,
+        SimAction::SetPivEnabled(v) => c.sim.piv_enabled = v,
+        SimAction::SetPivCountK(v) => c.sim.piv_count_k = v.clamp(16, 128),
+        SimAction::SetPivTrail(v) => c.sim.piv_trail = v.clamp(0.0, 1.0),
+        SimAction::SetPivInertia(v) => c.sim.piv_inertia = v.clamp(0.0, 1.0),
+        SimAction::SetPivStyle(v) => c.sim.piv_style = v,
         SimAction::SetApproxTracerSinglePass(v) => c.sim.approx_tracer_single_pass = v,
         SimAction::SetApproxTracerOncePerFrame(v) => c.sim.approx_tracer_once_per_frame = v,
         SimAction::SetApproxHdrHalfRes(v) => c.sim.approx_hdr_half_res = v,
@@ -224,16 +237,6 @@ pub fn apply_ui_action(action: UiAction, c: &mut ActionCtx<'_>) -> bool {
                 theme_changed = true;
             }
         }
-        UiAction::SetChamberMode(mode) => {
-            if c.ui.chamber_mode != mode {
-                c.ui.chamber_mode = mode;
-                let label = match mode {
-                    ChamberOpticalMode::Darkroom => "Canvas optics: Darkroom (HDR Glow)",
-                    ChamberOpticalMode::Daylight => "Canvas optics: Paper (Ink / Schlieren)",
-                };
-                c.ui.show_toast(label);
-            }
-        }
         UiAction::ToggleLeftPane => c.ui.left_open = !c.ui.left_open,
         UiAction::ToggleRightPane => c.ui.right_open = !c.ui.right_open,
         UiAction::SetRightTab(tab) => {
@@ -298,6 +301,7 @@ pub fn apply_ui_action(action: UiAction, c: &mut ActionCtx<'_>) -> bool {
         }
         UiAction::ClosePopovers => c.ui.close_popovers(),
         UiAction::ToggleNote => c.ui.note_open = !c.ui.note_open,
+        UiAction::ToggleApproxSection => c.ui.approx_open = !c.ui.approx_open,
         UiAction::LoadPreset(id) => {
             let recipe = c.projects.select_builtin(id);
             let tag = if recipe.solver_mode == SolverMode::Compressible {
@@ -351,7 +355,7 @@ pub fn apply_ui_action(action: UiAction, c: &mut ActionCtx<'_>) -> bool {
                 c.sim,
                 c.views,
                 c.scene,
-                !c.ui.chamber_mode.is_light(),
+                !c.sim.canvas_style.is_light(),
             );
             match c.projects.save_recipe(recipe) {
                 Ok(_) => c.ui.show_toast(format!("Saved \"{title}\"")),

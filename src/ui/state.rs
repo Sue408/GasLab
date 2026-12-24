@@ -1,4 +1,4 @@
-use crate::config::{PressureSolverKind, SolverMode, ToneMapKind};
+use crate::config::{CanvasStyle, PivStyle, PressureSolverKind, SolverMode, ToneMapKind};
 use crate::fluid::boundary::{BoundaryKind, InflowMode};
 use crate::fluid::emitter::{MatterKind, ThermalMode};
 use crate::presets::PresetId;
@@ -25,26 +25,6 @@ impl ColorScheme {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum ChamberOpticalMode {
-    #[default]
-    Darkroom,
-    Daylight,
-}
-
-impl ChamberOpticalMode {
-    pub const fn is_light(self) -> bool {
-        matches!(self, Self::Daylight)
-    }
-
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Darkroom => "Darkroom",
-            Self::Daylight => "Paper",
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum RightTab {
     #[default]
     Lenses,
@@ -55,7 +35,6 @@ pub enum RightTab {
 #[derive(Debug, Clone)]
 pub struct UiState {
     pub color_scheme: ColorScheme,
-    pub chamber_mode: ChamberOpticalMode,
     pub left_open: bool,
     pub right_open: bool,
     pub right_tab: RightTab,
@@ -68,6 +47,7 @@ pub struct UiState {
     pub toast_msg: Option<String>,
     pub toast_ttl: f32,
     pub f16_available: bool,
+    pub approx_open: bool,
 }
 
 impl UiState {
@@ -101,7 +81,6 @@ impl Default for UiState {
     fn default() -> Self {
         Self {
             color_scheme: ColorScheme::Graphite,
-            chamber_mode: ChamberOpticalMode::Darkroom,
             left_open: true,
             right_open: true,
             right_tab: RightTab::Lenses,
@@ -114,6 +93,7 @@ impl Default for UiState {
             toast_msg: None,
             toast_ttl: 0.0,
             f16_available: false,
+            approx_open: false,
         }
     }
 }
@@ -131,6 +111,14 @@ pub enum SimAction {
     SetRefractionPct(f32),
     SetBloom(f32),
     SetToneMap(ToneMapKind),
+    SetCanvasStyle(CanvasStyle),
+    SetLicStrength(f32),
+    SetLicAllViews(bool),
+    SetPivEnabled(bool),
+    SetPivCountK(u32),
+    SetPivTrail(f32),
+    SetPivInertia(f32),
+    SetPivStyle(PivStyle),
     SetApproxTracerSinglePass(bool),
     SetApproxTracerOncePerFrame(bool),
     SetApproxHdrHalfRes(bool),
@@ -250,7 +238,6 @@ pub enum UiAction {
     ResetCurrentScene,
     TogglePause,
     SetColorScheme(ColorScheme),
-    SetChamberMode(ChamberOpticalMode),
     ToggleLeftPane,
     ToggleRightPane,
     SetRightTab(RightTab),
@@ -261,6 +248,7 @@ pub enum UiAction {
     ClosePopovers,
     ToggleClearMenu,
     ToggleNote,
+    ToggleApproxSection,
     LoadPreset(PresetId),
     LoadSavedProject(usize),
     DeleteSavedProject(usize),

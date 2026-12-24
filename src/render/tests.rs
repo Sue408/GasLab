@@ -45,7 +45,9 @@ fn headless_hdr_bloom_pipeline_executes_cleanly_on_gpu() {
         accent_rgb: [0.38, 0.92, 0.83],
         flags: 4,
         bloom: 0.5,
-        _pad: [0; 3],
+        time_sec: 0.0,
+        lic_strength: 0.0,
+        optics_mode: 0,
     };
     panels.write_panels(&queue, &[u]);
 
@@ -196,7 +198,9 @@ fn headless_hdr_bloom_pipeline_executes_cleanly_on_gpu() {
             accent_rgb: [0.06, 0.46, 0.43],
             flags: 4 | 128 | 256,
             bloom: 0.0,
-            _pad: [0; 3],
+            time_sec: 0.0,
+            lic_strength: 0.0,
+            optics_mode: 1,
         });
     }
     panels.write_panels(&queue, &light_panels);
@@ -355,7 +359,9 @@ fn render_panel_frame(
         accent_rgb: [0.0; 3],
         flags: 4 | flags,
         bloom: 0.0,
-        _pad: [0; 3],
+        time_sec: 0.0,
+        lic_strength: 0.0,
+        optics_mode: 0,
     };
     let mut enc = device.create_command_encoder(&Default::default());
     let (extra, _) = renderer.encode_frame(
@@ -372,6 +378,7 @@ fn render_panel_frame(
         &egui_ctx,
         full_output,
         wgpu::Color::BLACK,
+        None,
     );
     queue.submit(extra.into_iter().chain(std::iter::once(enc.finish())));
     read_texture_rgba(device, queue, &target, 64, 64)

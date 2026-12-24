@@ -1,6 +1,8 @@
 mod canvas_hud;
 mod color_picker;
+mod colorbar;
 mod diag;
+mod display_tab;
 mod dock;
 mod icons;
 mod inspector;
@@ -79,7 +81,7 @@ pub fn build_ui(
         layout,
         scene.selected_solid_idx().map(|i| scene.shapes[i]),
         tool.active == ToolKind::Solid,
-        ui_state.chamber_mode.is_light(),
+        sim.canvas_style.is_light(),
     );
 
     draw_chamber_border(ctx, layout, pal);
@@ -91,7 +93,7 @@ pub fn build_ui(
         layout,
         views,
         sim.solver_mode,
-        ui_state.chamber_mode,
+        sim.canvas_style,
         &projects.active.experiment_note,
         ui_state.note_open,
         ui_state.toast_msg.as_deref(),
