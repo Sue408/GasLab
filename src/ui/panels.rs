@@ -44,18 +44,12 @@ pub fn draw_left_pane(
             ui.set_min_size(rect.size());
             ui.set_max_size(rect.size());
 
-            let header_h = 54.0;
+            let header_h = 44.0;
             let header_rect =
                 egui::Rect::from_min_size(rect.min, vec2(rect.width() - 1.0, header_h));
-            let footer_h = 52.0;
-            let footer_rect = egui::Rect::from_min_max(
-                pos2(rect.min.x, rect.max.y - footer_h),
-                pos2(rect.max.x - 1.0, rect.max.y),
-            );
             {
                 let painter = ui.painter();
                 painter.rect_filled(rect, CornerRadius::ZERO, pal.pane);
-                painter.rect_filled(footer_rect, CornerRadius::ZERO, pal.surface);
                 painter.line_segment(
                     [
                         pos2(rect.max.x - 0.5, rect.min.y),
@@ -70,24 +64,17 @@ pub fn draw_left_pane(
                     ],
                     Stroke::new(1.0, pal.hairline),
                 );
-                painter.line_segment(
-                    [
-                        pos2(footer_rect.min.x, footer_rect.min.y + 0.5),
-                        pos2(footer_rect.max.x, footer_rect.min.y + 0.5),
-                    ],
-                    Stroke::new(1.0, pal.hairline),
-                );
             }
 
             // Header with crisp Lucide tool badge + title & regime subtitle
             ui.scope_builder(egui::UiBuilder::new().max_rect(header_rect), |ui| {
                 Frame::NONE
-                    .inner_margin(Margin::symmetric(14, 10))
+                    .inner_margin(Margin::symmetric(12, 6))
                     .show(ui, |ui| {
                         ui.horizontal_centered(|ui| {
-                            ui.spacing_mut().item_spacing.x = 10.0;
+                            ui.spacing_mut().item_spacing.x = 8.0;
                             let (icon_r, _) =
-                                ui.allocate_exact_size(vec2(32.0, 32.0), egui::Sense::hover());
+                                ui.allocate_exact_size(vec2(26.0, 26.0), egui::Sense::hover());
                             let badge_fill = if is_comp {
                                 pal.mach_soft
                             } else {
@@ -100,17 +87,17 @@ pub fn draw_left_pane(
                                 pal.accent_stroke
                             };
                             let p = ui.painter();
-                            p.rect_filled(icon_r, CornerRadius::same(8), badge_fill);
+                            p.rect_filled(icon_r, CornerRadius::same(3), badge_fill);
                             p.rect_stroke(
                                 icon_r,
-                                CornerRadius::same(8),
+                                CornerRadius::same(3),
                                 Stroke::new(1.0, badge_stroke),
                                 StrokeKind::Inside,
                             );
                             icons::paint_icon(
                                 p,
                                 icon_r.center(),
-                                17.0,
+                                15.0,
                                 Icon::for_tool(tool.active),
                                 badge_fg,
                             );
@@ -133,32 +120,41 @@ pub fn draw_left_pane(
                     });
             });
 
-            // Single unified context-aware control tip strip (eliminates duplicate body pills)
-            ui.scope_builder(egui::UiBuilder::new().max_rect(footer_rect), |ui| {
-                Frame::NONE
-                    .inner_margin(Margin::symmetric(14, 8))
-                    .show(ui, |ui| {
-                        ui.label(
-                            RichText::new(tool.active.context_hint(tool.tracer_mode, solver_mode))
-                                .size(11.5)
-                                .color(pal.muted),
-                        );
-                    });
-            });
-
-            // Scrollable Material surface-card body
+            // Scrollable flat property sheet (control tip placed cleanly at the top)
             let body_rect = egui::Rect::from_min_max(
                 pos2(rect.min.x, rect.min.y + header_h),
-                pos2(rect.max.x - 1.0, rect.max.y - footer_h),
+                pos2(rect.max.x - 1.0, rect.max.y),
             );
             ui.scope_builder(egui::UiBuilder::new().max_rect(body_rect), |ui| {
                 Frame::NONE
-                    .inner_margin(Margin::symmetric(12, 12))
+                    .inner_margin(Margin {
+                        left: 12,
+                        right: 6,
+                        top: 10,
+                        bottom: 10,
+                    })
                     .show(ui, |ui| {
                         ScrollArea::vertical()
                             .auto_shrink([false, false])
                             .show(ui, |ui| {
-                                ui.spacing_mut().item_spacing.y = 10.0;
+                                ui.spacing_mut().item_spacing.y = 8.0;
+                                // Context-aware mouse control tip at the top of the inspector
+                                Frame::NONE
+                                    .fill(pal.dock)
+                                    .stroke(Stroke::new(1.0, pal.hairline))
+                                    .corner_radius(CornerRadius::same(3))
+                                    .inner_margin(Margin::symmetric(9, 6))
+                                    .show(ui, |ui| {
+                                        ui.set_min_width(ui.available_width());
+                                        ui.label(
+                                            RichText::new(
+                                                tool.active
+                                                    .context_hint(tool.tracer_mode, solver_mode),
+                                            )
+                                            .size(11.0)
+                                            .color(pal.muted),
+                                        );
+                                    });
                                 draw_tool_body(
                                     ui,
                                     pal,

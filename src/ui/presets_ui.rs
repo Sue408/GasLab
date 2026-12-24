@@ -148,6 +148,7 @@ pub fn draw_projects_popover(
 
                     ScrollArea::vertical().show(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 4.0;
+                        let row_w = ui.available_width();
 
                         if !projects.saved.is_empty() {
                             ui.label(
@@ -160,7 +161,7 @@ pub fn draw_projects_popover(
                                 let is_sup = entry.recipe.solver_mode == SolverMode::Compressible;
                                 match draw_project_row(
                                     ui,
-                                    inner_w,
+                                    row_w,
                                     &entry.recipe.title,
                                     &entry.recipe.subtitle,
                                     is_active,
@@ -190,7 +191,7 @@ pub fn draw_projects_popover(
                             if matches!(
                                 draw_project_row(
                                     ui,
-                                    inner_w,
+                                    row_w,
                                     id.title(),
                                     id.subtitle(),
                                     is_active,

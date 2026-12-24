@@ -24,7 +24,7 @@ use crate::fluid::emitter::EmitterGpu;
 use crate::fluid::fields::SimStats;
 use crate::layout::WorkspaceLayout;
 use crate::project::ProjectStore;
-use crate::scales::format_topbar_science;
+use crate::scales::{format_live_probe, format_topbar_science};
 use crate::scene::SceneObjects;
 use crate::tool::{ToolKind, ToolState};
 use crate::ui::icons::Icon;
@@ -65,6 +65,7 @@ pub fn build_ui(
     } else {
         telemetry_text
     };
+    let probe_text = format_live_probe(stats, sim.solver_mode, domain_m);
     let mut actions = Vec::new();
 
     overlays::draw_emitter_overlays(
@@ -75,6 +76,7 @@ pub fn build_ui(
         scene.selected_emitter_idx(),
         hovered_emitter,
         tool.active == ToolKind::Emitter,
+        ui_state.clean_view,
     );
     overlays::draw_selected_solid_handle(
         ctx,
@@ -82,12 +84,12 @@ pub fn build_ui(
         scene.selected_solid_idx().map(|i| scene.shapes[i]),
         tool.active == ToolKind::Solid,
         sim.canvas_style.is_light(),
+        ui_state.clean_view,
     );
 
     draw_chamber_border(ctx, layout, pal);
     let (preset_anchor_x, regime_anchor_x) =
         draw_topbar(ctx, layout, sim, ui_state, projects, fps, pal, &mut actions);
-    dock::draw_telemetry_strip(ctx, layout, sim.solver_mode, &telemetry_text, pal);
     canvas_hud::draw_canvas_hud(
         ctx,
         layout,
@@ -96,9 +98,20 @@ pub fn build_ui(
         sim.canvas_style,
         &projects.active.experiment_note,
         ui_state.note_open,
+        ui_state.clean_view,
         ui_state.toast_msg.as_deref(),
         stats,
         domain_m,
+        pal,
+        &mut actions,
+    );
+    dock::draw_tool_rail(
+        ctx,
+        layout,
+        tool.active,
+        sim.solver_mode,
+        ui_state,
+        can_undo,
         pal,
         &mut actions,
     );
@@ -126,15 +139,14 @@ pub fn build_ui(
         pal,
         &mut actions,
     );
-    dock::draw_floating_dock(
+    dock::draw_status_bar(
         ctx,
         layout,
-        tool.active,
         sim.solver_mode,
-        ui_state,
-        can_undo,
+        &telemetry_text,
+        probe_text.as_deref(),
+        ui_state.clean_view,
         pal,
-        &mut actions,
     );
 
     if ui_state.presets_open {
@@ -176,9 +188,9 @@ fn draw_chamber_border(ctx: &Context, layout: &WorkspaceLayout, pal: Palette) {
             ui.set_max_size(sim.size());
             ui.painter().rect_stroke(
                 sim,
-                CornerRadius::same(4),
-                Stroke::new(1.0, pal.hairline_strong),
-                StrokeKind::Outside,
+                CornerRadius::ZERO,
+                Stroke::new(1.0, pal.hairline),
+                StrokeKind::Inside,
             );
         });
 }
@@ -198,10 +210,10 @@ fn draw_topbar_pill(
 ) -> bool {
     let (r, resp) = ui.allocate_exact_size(size, Sense::click());
     let p = ui.painter();
-    p.rect_filled(r, CornerRadius::same(6), fill);
+    p.rect_filled(r, CornerRadius::same(3), fill);
     p.rect_stroke(
         r,
-        CornerRadius::same(6),
+        CornerRadius::same(3),
         Stroke::new(1.0, stroke),
         StrokeKind::Inside,
     );
@@ -267,24 +279,24 @@ fn draw_topbar(
             );
 
             Frame::NONE
-                .inner_margin(Margin::symmetric(12, 0))
+                .inner_margin(Margin::symmetric(8, 0))
                 .show(ui, |ui| {
-                    ui.set_min_size(vec2(rect.width() - 24.0, rect.height()));
+                    ui.set_min_size(vec2(rect.width() - 16.0, rect.height()));
                     ui.horizontal_centered(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
 
                         if icon_btn(
                             ui,
                             pal,
-                            vec2(32.0, 32.0),
+                            vec2(28.0, 28.0),
                             ui_state.left_open,
-                            "Toggle tool panel ([ or M)",
+                            "Toggle inspector panel ([ or M)",
                             Icon::PanelLeft,
                         ) {
                             actions.push(UiAction::ToggleLeftPane);
                         }
 
-                        let (dr, _) = ui.allocate_exact_size(vec2(4.0, 20.0), Sense::hover());
+                        let (dr, _) = ui.allocate_exact_size(vec2(4.0, 18.0), Sense::hover());
                         ui.painter().line_segment(
                             [pos2(dr.center().x, dr.min.y), pos2(dr.center().x, dr.max.y)],
                             Stroke::new(1.0, pal.hairline_strong),
@@ -296,7 +308,7 @@ fn draw_topbar(
                         let title_w = (scene_title.len() as f32 * 7.2 + 64.0).clamp(132.0, 210.0);
                         if draw_topbar_pill(
                             ui,
-                            vec2(title_w, 32.0),
+                            vec2(title_w, 28.0),
                             if ui_state.presets_open {
                                 pal.accent_soft
                             } else {
@@ -331,7 +343,7 @@ fn draw_topbar(
                         };
                         if draw_topbar_pill(
                             ui,
-                            vec2(108.0, 32.0),
+                            vec2(104.0, 28.0),
                             reg_fill,
                             reg_stroke,
                             reg_col,
@@ -347,7 +359,7 @@ fn draw_topbar(
                         if icon_btn(
                             ui,
                             pal,
-                            vec2(32.0, 32.0),
+                            vec2(28.0, 28.0),
                             false,
                             "Reset current project (R)",
                             Icon::RotateCcw,
@@ -358,7 +370,7 @@ fn draw_topbar(
                         if !layout.compact_topbar
                             && draw_topbar_pill(
                                 ui,
-                                vec2(74.0, 32.0),
+                                vec2(72.0, 28.0),
                                 pal.surface,
                                 pal.hairline,
                                 pal.muted,
@@ -372,14 +384,14 @@ fn draw_topbar(
                             actions.push(UiAction::OpenSavePrompt);
                         }
 
-                        // Right-aligned controls (clean, no overlapping telemetry text)
+                        // Right-aligned controls
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             ui.spacing_mut().item_spacing.x = 6.0;
 
                             if icon_btn(
                                 ui,
                                 pal,
-                                vec2(32.0, 32.0),
+                                vec2(28.0, 28.0),
                                 ui_state.right_open,
                                 "Toggle right Lenses / Physics / Display pane (Tab)",
                                 Icon::PanelRight,
@@ -387,11 +399,30 @@ fn draw_topbar(
                                 actions.push(UiAction::ToggleRightPane);
                             }
 
+                            if icon_btn(
+                                ui,
+                                pal,
+                                vec2(28.0, 28.0),
+                                ui_state.clean_view,
+                                if ui_state.clean_view {
+                                    "Restore viewport overlays (O)"
+                                } else {
+                                    "Clean viewport — hide title, tips, edge markers & emitters (O)"
+                                },
+                                if ui_state.clean_view {
+                                    Icon::EyeOff
+                                } else {
+                                    Icon::Eye
+                                },
+                            ) {
+                                actions.push(UiAction::ToggleCleanView);
+                            }
+
                             let pause_lbl = if sim.paused { "Play" } else { "Pause" };
                             let pause_ic = if sim.paused { Icon::Play } else { Icon::Pause };
                             if draw_topbar_pill(
                                 ui,
-                                vec2(82.0, 32.0),
+                                vec2(78.0, 28.0),
                                 if sim.paused {
                                     pal.accent_soft
                                 } else {
@@ -417,7 +448,7 @@ fn draw_topbar(
                                 ui.label(
                                     RichText::new(format!("{fps:.0} FPS"))
                                         .monospace()
-                                        .size(11.5)
+                                        .size(11.0)
                                         .color(pal.faint),
                                 );
                             }
@@ -501,11 +532,11 @@ mod tests {
     #[test]
     fn headless_ui_click_emits_action_instead_of_mutating_domain_state() {
         let ctx = egui::Context::default();
-        theme::apply_theme(&ctx, state::ColorScheme::Graphite);
+        theme::apply_theme(&ctx, state::ColorScheme::Charcoal);
         let layout = WorkspaceLayout::compute(1240.0, 880.0);
         let mut session = AppSession::default();
         let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1240.0, 880.0));
-        let pos = egui::pos2(28.0, 24.0);
+        let pos = egui::pos2(22.0, 21.0);
         let base = |time: f64| egui::RawInput {
             screen_rect: Some(screen),
             time: Some(time),

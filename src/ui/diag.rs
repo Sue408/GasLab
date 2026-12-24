@@ -177,7 +177,12 @@ pub fn draw_right_pane(
                 RightTab::Physics => {
                     ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
                         Frame::NONE
-                            .inner_margin(Margin::symmetric(12, 12))
+                            .inner_margin(Margin {
+                                left: 12,
+                                right: 6,
+                                top: 10,
+                                bottom: 10,
+                            })
                             .show(ui, |ui| {
                                 ScrollArea::vertical()
                                     .auto_shrink([false, false])
@@ -199,7 +204,12 @@ pub fn draw_right_pane(
                 RightTab::Display => {
                     ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
                         Frame::NONE
-                            .inner_margin(Margin::symmetric(12, 12))
+                            .inner_margin(Margin {
+                                left: 12,
+                                right: 6,
+                                top: 10,
+                                bottom: 10,
+                            })
                             .show(ui, |ui| {
                                 ScrollArea::vertical()
                                     .auto_shrink([false, false])

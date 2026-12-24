@@ -367,7 +367,8 @@ impl App {
                 self.s.sim.solver_mode,
                 self.s.sim.canvas_style.is_light(),
             ) | (u32::from(self.s.sim.approx_hdr_half_res) << 9)
-                | (u32::from(rt.fluid.tracer_f16) << 10),
+                | (u32::from(rt.fluid.tracer_f16) << 10)
+                | (u32::from(self.s.ui.clean_view) << 11),
             self.s.sim_time,
             self.s.sim.lic_strength.clamp(0.0, 1.0),
             optics_mode,
@@ -404,7 +405,8 @@ impl App {
             is_light: self.s.sim.canvas_style.is_light(),
             use_f16: rt.fluid.tracer_f16,
         };
-        let clear_color = Palette::for_scheme(self.s.ui.color_scheme).clear_color_wgpu();
+        let clear_color = Palette::for_scheme(self.s.ui.color_scheme)
+            .clear_color_wgpu(rt.gpu.surface_config.format.is_srgb());
         let (extra_cmds, freed_textures) = rt.renderer.encode_frame(
             &rt.gpu.device,
             &rt.gpu.queue,

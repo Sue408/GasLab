@@ -41,14 +41,14 @@ impl RectF {
 pub struct WorkspaceLayout {
     pub screen_pt: [f32; 2],
     pub topbar: RectF,
+    pub tool_rail: RectF,
     pub left_pane: Option<RectF>,
     pub center_stage: RectF,
     pub sim_viewport: RectF,
     pub right_pane: Option<RectF>,
     pub right_tab_h: f32,
     pub diag_cards: [Option<RectF>; 4],
-    pub telemetry_anchor: [f32; 2],
-    pub dock_anchor: [f32; 2],
+    pub status_bar: RectF,
     pub compact_topbar: bool,
 }
 
@@ -68,18 +68,23 @@ impl WorkspaceLayout {
         let height_pt = height_pt.max(320.0);
         let compact = width_pt <= 720.0;
 
-        let topbar_h = 48.0;
+        let topbar_h = 42.0;
+        let status_h = 26.0;
         let work_y = topbar_h;
-        let work_h = (height_pt - topbar_h).max(160.0);
+        let work_h = (height_pt - topbar_h - status_h).max(160.0);
         let topbar = RectF::new(0.0, 0.0, width_pt, topbar_h);
+        let status_bar = RectF::new(0.0, height_pt - status_h, width_pt, status_h);
 
-        let left_w = 272.0;
+        let tool_rail_w = 44.0;
+        let tool_rail = RectF::new(0.0, work_y, tool_rail_w, work_h);
+
+        let left_w = 256.0;
         let right_w = 248.0;
         let show_right = right_open && width_pt >= 940.0;
         let show_left = left_open && width_pt >= if show_right { 1040.0 } else { 760.0 };
 
         let left_pane = if show_left {
-            Some(RectF::new(0.0, work_y, left_w, work_h))
+            Some(RectF::new(tool_rail.right(), work_y, left_w, work_h))
         } else {
             None
         };
@@ -89,27 +94,24 @@ impl WorkspaceLayout {
             None
         };
 
-        let stage_x = left_pane.map_or(0.0, RectF::right);
+        let stage_x = left_pane.map_or(tool_rail.right(), RectF::right);
         let stage_r = right_pane.map_or(width_pt, |r| r.x);
         let center_stage = RectF::new(stage_x, work_y, (stage_r - stage_x).max(120.0), work_h);
 
-        // Fit 1:1 simulation domain cleanly between the top Telemetry Strip and bottom Tool Dock.
-        let pad_x = if compact { 12.0 } else { 20.0 };
-        let pad_top = if compact { 12.0 } else { 54.0 };
-        let dock_reserve = 68.0;
-        let avail_w = (center_stage.w - pad_x * 2.0).max(64.0);
-        let avail_h = (center_stage.h - pad_top - dock_reserve).max(64.0);
+        // Seamless flush 1:1 viewport: zero outer margin so tight edges meet panels cleanly.
+        let avail_w = center_stage.w.max(64.0);
+        let avail_h = center_stage.h.max(64.0);
         let sim_side = avail_w.min(avail_h).max(64.0);
         let sim_x = center_stage.x + (center_stage.w - sim_side) * 0.5;
-        let sim_y = center_stage.y + pad_top + (avail_h - sim_side) * 0.5;
+        let sim_y = center_stage.y + (center_stage.h - sim_side) * 0.5;
         let sim_viewport = RectF::new(sim_x, sim_y, sim_side, sim_side);
 
-        let right_tab_h = 38.0;
+        let right_tab_h = 34.0;
         let diag_cards = if let (Some(pane), true) = (right_pane, show_diag_tiles) {
             let body_y = pane.y + right_tab_h;
             let body_h = (pane.h - right_tab_h).max(80.0);
-            let inner_pad = 10.0;
-            let gap = 8.0;
+            let inner_pad = 8.0;
+            let gap = 6.0;
             let max_w = (pane.w - inner_pad * 2.0).max(40.0);
             let max_h = ((body_h - inner_pad * 2.0 - gap * 3.0) / 4.0).max(40.0);
             let side = max_w.min(max_h);
@@ -130,26 +132,17 @@ impl WorkspaceLayout {
             [None; 4]
         };
 
-        let telemetry_anchor = [
-            center_stage.x + center_stage.w * 0.5,
-            (work_y + sim_y) * 0.5,
-        ];
-        let dock_anchor = [
-            center_stage.x + center_stage.w * 0.5,
-            (sim_viewport.bottom() + height_pt) * 0.5,
-        ];
-
         Self {
             screen_pt: [width_pt, height_pt],
             topbar,
+            tool_rail,
             left_pane,
             center_stage,
             sim_viewport,
             right_pane,
             right_tab_h,
             diag_cards,
-            telemetry_anchor,
-            dock_anchor,
+            status_bar,
             compact_topbar: compact,
         }
     }
@@ -182,13 +175,15 @@ mod tests {
             let sim = layout.sim_viewport;
             assert!((sim.w - sim.h).abs() < 1e-4, "sim viewport must be 1:1");
             assert!(sim.y >= layout.topbar.bottom() - 1e-4);
+            assert!(sim.x >= layout.tool_rail.right() - 1e-4);
             if let Some(left) = layout.left_pane {
+                assert!(left.x >= layout.tool_rail.right() - 1e-4);
                 assert!(sim.x >= left.right() - 1e-4);
             }
             if let Some(right) = layout.right_pane {
                 assert!(sim.right() <= right.x + 1e-4);
             }
-            assert!(sim.bottom() <= h - 40.0);
+            assert!(sim.bottom() <= layout.status_bar.y + 1e-4);
         }
     }
 

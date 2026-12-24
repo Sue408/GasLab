@@ -43,47 +43,76 @@ pub struct Palette {
 }
 
 impl Palette {
-    pub const GRAPHITE: Self = Self {
-        canvas_bg: Color32::from_rgb(12, 14, 17),
-        pane: Color32::from_rgb(19, 22, 27),
-        surface: Color32::from_rgb(26, 30, 37),
-        pane_alt: Color32::from_rgb(31, 36, 44),
-        hover: Color32::from_rgb(40, 46, 56),
-        dock: Color32::from_rgba_unmultiplied_const(24, 28, 35, 246),
+    /// Neutral CFD dark charcoal workbench (#232323 stage, #2B2B2B panes, #333333 controls).
+    pub const CHARCOAL: Self = Self {
+        canvas_bg: Color32::from_rgb(35, 35, 35),
+        pane: Color32::from_rgb(43, 43, 43),
+        surface: Color32::from_rgb(51, 51, 51),
+        pane_alt: Color32::from_rgb(58, 58, 58),
+        hover: Color32::from_rgb(68, 68, 68),
+        dock: Color32::from_rgb(37, 37, 37),
         hairline: Color32::from_rgba_unmultiplied_const(255, 255, 255, 20),
         hairline_strong: Color32::from_rgba_unmultiplied_const(255, 255, 255, 42),
-        text: Color32::from_rgb(241, 244, 248),
-        muted: Color32::from_rgb(165, 175, 189),
-        faint: Color32::from_rgb(115, 125, 141),
+        text: Color32::from_rgb(236, 236, 236),
+        muted: Color32::from_rgb(176, 176, 176),
+        faint: Color32::from_rgb(128, 128, 128),
+        accent: Color32::from_rgb(45, 212, 191),
+        accent_soft: Color32::from_rgba_unmultiplied_const(45, 212, 191, 32),
+        accent_stroke: Color32::from_rgba_unmultiplied_const(45, 212, 191, 112),
+        mach: Color32::from_rgb(245, 185, 66),
+        mach_soft: Color32::from_rgba_unmultiplied_const(245, 185, 66, 34),
+        mach_stroke: Color32::from_rgba_unmultiplied_const(245, 185, 66, 116),
+        scrub_track: Color32::from_rgba_unmultiplied_const(255, 255, 255, 14),
+        scrub_fill: Color32::from_rgba_unmultiplied_const(45, 212, 191, 46),
+        danger: Color32::from_rgb(248, 113, 113),
+        danger_soft: Color32::from_rgba_unmultiplied_const(248, 113, 113, 28),
+        overlay_bg: Color32::from_rgba_unmultiplied_const(24, 24, 24, 214),
+        overlay_text: Color32::from_rgb(238, 238, 238),
+        overlay_stroke: Color32::from_rgba_unmultiplied_const(255, 255, 255, 36),
+    };
+
+    /// Pure-black high-contrast CFD darkroom (#000000 stage, #141414 panes, #1E1E1E controls).
+    pub const PURE_BLACK: Self = Self {
+        canvas_bg: Color32::from_rgb(0, 0, 0),
+        pane: Color32::from_rgb(20, 20, 20),
+        surface: Color32::from_rgb(28, 28, 28),
+        pane_alt: Color32::from_rgb(36, 36, 36),
+        hover: Color32::from_rgb(48, 48, 48),
+        dock: Color32::from_rgb(15, 15, 15),
+        hairline: Color32::from_rgba_unmultiplied_const(255, 255, 255, 20),
+        hairline_strong: Color32::from_rgba_unmultiplied_const(255, 255, 255, 44),
+        text: Color32::from_rgb(242, 242, 242),
+        muted: Color32::from_rgb(168, 168, 168),
+        faint: Color32::from_rgb(116, 116, 116),
         accent: Color32::from_rgb(45, 212, 191),
         accent_soft: Color32::from_rgba_unmultiplied_const(45, 212, 191, 34),
-        accent_stroke: Color32::from_rgba_unmultiplied_const(45, 212, 191, 108),
+        accent_stroke: Color32::from_rgba_unmultiplied_const(45, 212, 191, 116),
         mach: Color32::from_rgb(245, 185, 66),
         mach_soft: Color32::from_rgba_unmultiplied_const(245, 185, 66, 36),
-        mach_stroke: Color32::from_rgba_unmultiplied_const(245, 185, 66, 114),
+        mach_stroke: Color32::from_rgba_unmultiplied_const(245, 185, 66, 118),
         scrub_track: Color32::from_rgba_unmultiplied_const(255, 255, 255, 13),
-        scrub_fill: Color32::from_rgba_unmultiplied_const(45, 212, 191, 46),
-        danger: Color32::from_rgb(251, 113, 133),
-        danger_soft: Color32::from_rgba_unmultiplied_const(251, 113, 133, 28),
-        overlay_bg: Color32::from_rgba_unmultiplied_const(15, 18, 23, 212),
-        overlay_text: Color32::from_rgb(242, 245, 248),
+        scrub_fill: Color32::from_rgba_unmultiplied_const(45, 212, 191, 48),
+        danger: Color32::from_rgb(248, 113, 113),
+        danger_soft: Color32::from_rgba_unmultiplied_const(248, 113, 113, 28),
+        overlay_bg: Color32::from_rgba_unmultiplied_const(10, 10, 10, 218),
+        overlay_text: Color32::from_rgb(242, 242, 242),
         overlay_stroke: Color32::from_rgba_unmultiplied_const(255, 255, 255, 38),
     };
 
     pub const SLATE: Self = Self {
-        canvas_bg: Color32::from_rgb(11, 15, 23),
-        pane: Color32::from_rgb(17, 23, 34),
-        surface: Color32::from_rgb(24, 32, 46),
-        pane_alt: Color32::from_rgb(30, 40, 56),
-        hover: Color32::from_rgb(40, 52, 72),
-        dock: Color32::from_rgba_unmultiplied_const(22, 30, 44, 246),
+        canvas_bg: Color32::from_rgb(18, 22, 28),
+        pane: Color32::from_rgb(28, 34, 43),
+        surface: Color32::from_rgb(35, 42, 53),
+        pane_alt: Color32::from_rgb(42, 50, 63),
+        hover: Color32::from_rgb(52, 62, 78),
+        dock: Color32::from_rgb(24, 29, 37),
         hairline: Color32::from_rgba_unmultiplied_const(200, 220, 255, 22),
-        hairline_strong: Color32::from_rgba_unmultiplied_const(200, 220, 255, 46),
-        text: Color32::from_rgb(240, 245, 252),
-        muted: Color32::from_rgb(156, 173, 198),
-        faint: Color32::from_rgb(108, 126, 152),
+        hairline_strong: Color32::from_rgba_unmultiplied_const(200, 220, 255, 44),
+        text: Color32::from_rgb(238, 243, 250),
+        muted: Color32::from_rgb(158, 174, 196),
+        faint: Color32::from_rgb(112, 128, 150),
         accent: Color32::from_rgb(96, 165, 250),
-        accent_soft: Color32::from_rgba_unmultiplied_const(96, 165, 250, 36),
+        accent_soft: Color32::from_rgba_unmultiplied_const(96, 165, 250, 34),
         accent_stroke: Color32::from_rgba_unmultiplied_const(96, 165, 250, 112),
         mach: Color32::from_rgb(251, 191, 36),
         mach_soft: Color32::from_rgba_unmultiplied_const(251, 191, 36, 36),
@@ -92,58 +121,34 @@ impl Palette {
         scrub_fill: Color32::from_rgba_unmultiplied_const(96, 165, 250, 48),
         danger: Color32::from_rgb(251, 113, 133),
         danger_soft: Color32::from_rgba_unmultiplied_const(251, 113, 133, 28),
-        overlay_bg: Color32::from_rgba_unmultiplied_const(14, 19, 30, 214),
-        overlay_text: Color32::from_rgb(240, 245, 252),
+        overlay_bg: Color32::from_rgba_unmultiplied_const(16, 21, 29, 216),
+        overlay_text: Color32::from_rgb(238, 243, 250),
         overlay_stroke: Color32::from_rgba_unmultiplied_const(200, 220, 255, 40),
-    };
-
-    pub const OBSIDIAN: Self = Self {
-        canvas_bg: Color32::from_rgb(10, 10, 11),
-        pane: Color32::from_rgb(17, 17, 19),
-        surface: Color32::from_rgb(24, 24, 27),
-        pane_alt: Color32::from_rgb(31, 31, 35),
-        hover: Color32::from_rgb(41, 41, 46),
-        dock: Color32::from_rgba_unmultiplied_const(23, 23, 26, 246),
-        hairline: Color32::from_rgba_unmultiplied_const(255, 255, 255, 20),
-        hairline_strong: Color32::from_rgba_unmultiplied_const(255, 255, 255, 42),
-        text: Color32::from_rgb(244, 244, 245),
-        muted: Color32::from_rgb(168, 168, 176),
-        faint: Color32::from_rgb(118, 118, 128),
-        accent: Color32::from_rgb(245, 158, 11),
-        accent_soft: Color32::from_rgba_unmultiplied_const(245, 158, 11, 36),
-        accent_stroke: Color32::from_rgba_unmultiplied_const(245, 158, 11, 112),
-        mach: Color32::from_rgb(251, 113, 133),
-        mach_soft: Color32::from_rgba_unmultiplied_const(251, 113, 133, 36),
-        mach_stroke: Color32::from_rgba_unmultiplied_const(251, 113, 133, 112),
-        scrub_track: Color32::from_rgba_unmultiplied_const(255, 255, 255, 13),
-        scrub_fill: Color32::from_rgba_unmultiplied_const(245, 158, 11, 48),
-        danger: Color32::from_rgb(248, 113, 113),
-        danger_soft: Color32::from_rgba_unmultiplied_const(248, 113, 113, 28),
-        overlay_bg: Color32::from_rgba_unmultiplied_const(14, 14, 16, 214),
-        overlay_text: Color32::from_rgb(244, 244, 245),
-        overlay_stroke: Color32::from_rgba_unmultiplied_const(255, 255, 255, 38),
     };
 
     pub const fn for_scheme(scheme: ColorScheme) -> Self {
         match scheme {
-            ColorScheme::Graphite => Self::GRAPHITE,
+            ColorScheme::Charcoal => Self::CHARCOAL,
+            ColorScheme::PureBlack => Self::PURE_BLACK,
             ColorScheme::Slate => Self::SLATE,
-            ColorScheme::Obsidian => Self::OBSIDIAN,
         }
     }
 
     pub const fn floating_shadow() -> Shadow {
         Shadow {
-            offset: [0, 10],
-            blur: 28,
+            offset: [0, 4],
+            blur: 14,
             spread: 0,
-            color: Color32::from_rgba_unmultiplied_const(0, 0, 0, 145),
+            color: Color32::from_rgba_unmultiplied_const(0, 0, 0, 110),
         }
     }
 
-    pub fn clear_color_wgpu(self) -> wgpu::Color {
-        let to_lin = |c: u8| {
+    pub fn clear_color_wgpu(self, surface_is_srgb: bool) -> wgpu::Color {
+        let conv = |c: u8| {
             let s = c as f64 / 255.0;
+            if !surface_is_srgb {
+                return s;
+            }
             if s <= 0.04045 {
                 s / 12.92
             } else {
@@ -151,9 +156,9 @@ impl Palette {
             }
         };
         wgpu::Color {
-            r: to_lin(self.canvas_bg.r()),
-            g: to_lin(self.canvas_bg.g()),
-            b: to_lin(self.canvas_bg.b()),
+            r: conv(self.canvas_bg.r()),
+            g: conv(self.canvas_bg.g()),
+            b: conv(self.canvas_bg.b()),
             a: 1.0,
         }
     }
@@ -238,7 +243,7 @@ pub fn apply_theme(ctx: &egui::Context, scheme: ColorScheme) {
     visuals.panel_fill = Color32::TRANSPARENT;
     visuals.window_fill = pal.pane;
     visuals.window_stroke = Stroke::new(1.0, pal.hairline_strong);
-    visuals.window_corner_radius = CornerRadius::same(10);
+    visuals.window_corner_radius = CornerRadius::same(4);
     visuals.extreme_bg_color = pal.surface;
     visuals.selection.bg_fill = pal.accent_soft;
     visuals.selection.stroke = Stroke::new(1.0, pal.accent);
@@ -246,28 +251,34 @@ pub fn apply_theme(ctx: &egui::Context, scheme: ColorScheme) {
     visuals.widgets.noninteractive.bg_fill = pal.surface;
     visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, pal.hairline);
     visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, pal.muted);
-    visuals.widgets.noninteractive.corner_radius = CornerRadius::same(6);
+    visuals.widgets.noninteractive.corner_radius = CornerRadius::same(3);
 
     visuals.widgets.inactive.bg_fill = pal.pane_alt;
     visuals.widgets.inactive.weak_bg_fill = pal.pane_alt;
     visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, pal.hairline);
     visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, pal.muted);
-    visuals.widgets.inactive.corner_radius = CornerRadius::same(6);
+    visuals.widgets.inactive.corner_radius = CornerRadius::same(3);
 
     visuals.widgets.hovered.bg_fill = pal.hover;
     visuals.widgets.hovered.weak_bg_fill = pal.hover;
     visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, pal.hairline_strong);
     visuals.widgets.hovered.fg_stroke = Stroke::new(1.0, pal.text);
-    visuals.widgets.hovered.corner_radius = CornerRadius::same(6);
+    visuals.widgets.hovered.corner_radius = CornerRadius::same(3);
 
     visuals.widgets.active.bg_fill = pal.accent_soft;
     visuals.widgets.active.weak_bg_fill = pal.accent_soft;
     visuals.widgets.active.bg_stroke = Stroke::new(1.0, pal.accent_stroke);
     visuals.widgets.active.fg_stroke = Stroke::new(1.0, pal.text);
-    visuals.widgets.active.corner_radius = CornerRadius::same(6);
+    visuals.widgets.active.corner_radius = CornerRadius::same(3);
 
     style.visuals = visuals;
     style.spacing.item_spacing = egui::vec2(8.0, 8.0);
+    let mut scroll = egui::style::ScrollStyle::solid();
+    scroll.bar_width = 5.0;
+    scroll.bar_inner_margin = 8.0;
+    scroll.bar_outer_margin = 3.0;
+    scroll.handle_min_length = 28.0;
+    style.spacing.scroll = scroll;
     style.interaction.selectable_labels = false;
 
     ctx.set_theme(egui::Theme::Dark);

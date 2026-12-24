@@ -7,19 +7,19 @@ use crate::tool::{SmokeColorConfig, SolidShapeKind, ToolKind, TracerBrushMode};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ColorScheme {
     #[default]
-    Graphite,
+    Charcoal,
+    PureBlack,
     Slate,
-    Obsidian,
 }
 
 impl ColorScheme {
-    pub const ALL: [Self; 3] = [Self::Graphite, Self::Slate, Self::Obsidian];
+    pub const ALL: [Self; 3] = [Self::Charcoal, Self::PureBlack, Self::Slate];
 
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Graphite => "Graphite",
+            Self::Charcoal => "Charcoal",
+            Self::PureBlack => "Pure Black",
             Self::Slate => "Slate",
-            Self::Obsidian => "Obsidian",
         }
     }
 }
@@ -44,6 +44,7 @@ pub struct UiState {
     pub save_prompt_open: bool,
     pub save_name_buf: String,
     pub note_open: bool,
+    pub clean_view: bool,
     pub toast_msg: Option<String>,
     pub toast_ttl: f32,
     pub f16_available: bool,
@@ -80,7 +81,7 @@ impl UiState {
 impl Default for UiState {
     fn default() -> Self {
         Self {
-            color_scheme: ColorScheme::Graphite,
+            color_scheme: ColorScheme::Charcoal,
             left_open: true,
             right_open: true,
             right_tab: RightTab::Lenses,
@@ -90,6 +91,7 @@ impl Default for UiState {
             save_prompt_open: false,
             save_name_buf: String::new(),
             note_open: true,
+            clean_view: false,
             toast_msg: None,
             toast_ttl: 0.0,
             f16_available: false,
@@ -253,6 +255,7 @@ pub enum UiAction {
     ClosePopovers,
     ToggleClearMenu,
     ToggleNote,
+    ToggleCleanView,
     ToggleApproxSection,
     LoadPreset(PresetId),
     LoadSavedProject(usize),

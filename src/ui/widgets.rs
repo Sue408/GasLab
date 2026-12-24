@@ -8,7 +8,7 @@ use egui::{
 use crate::ui::icons::{self, Icon};
 use crate::ui::theme::{Palette, font_semibold};
 
-/// Material-style elevated surface card grouping related controls with clear visual hierarchy.
+/// Flat CFD workbench section separated by a crisp 1px rule (no nested card boxes).
 pub fn surface_card(
     ui: &mut Ui,
     pal: Palette,
@@ -17,26 +17,37 @@ pub fn surface_card(
     add_contents: impl FnOnce(&mut Ui),
 ) {
     Frame::NONE
-        .fill(pal.surface)
-        .stroke(Stroke::new(1.0, pal.hairline))
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(Margin::symmetric(12, 10))
+        .inner_margin(Margin {
+            left: 2,
+            right: 2,
+            top: 4,
+            bottom: 8,
+        })
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            ui.spacing_mut().item_spacing = vec2(6.0, 8.0);
+            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
             if !title.is_empty() {
                 ui.horizontal(|ui| {
                     ui.label(
-                        RichText::new(title)
-                            .font(font_semibold(12.0))
-                            .color(pal.muted),
+                        RichText::new(title.to_uppercase())
+                            .font(font_semibold(10.5))
+                            .color(pal.faint),
                     );
                     if let Some(b) = badge {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            ui.label(RichText::new(b).monospace().size(11.5).color(pal.faint));
+                            ui.label(RichText::new(b).monospace().size(11.0).color(pal.muted));
                         });
                     }
                 });
+                let (sep, _) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), 2.0), Sense::hover());
+                ui.painter().line_segment(
+                    [
+                        pos2(sep.min.x, sep.min.y + 0.5),
+                        pos2(sep.max.x, sep.min.y + 0.5),
+                    ],
+                    Stroke::new(1.0, pal.hairline),
+                );
             }
             add_contents(ui);
         });
@@ -68,7 +79,7 @@ pub fn slider_row(
     } else {
         Sense::hover()
     };
-    let (rect, resp) = ui.allocate_exact_size(vec2(width, 30.0), sense);
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, 26.0), sense);
 
     let min = *range.start();
     let max = *range.end();
@@ -93,19 +104,19 @@ pub fn slider_row(
         }
     };
 
-    painter.rect_filled(rect, CornerRadius::same(6), fade(pal.scrub_track));
+    painter.rect_filled(rect, CornerRadius::same(3), fade(pal.scrub_track));
 
     let fill_w = (rect.width() * t).max(0.0);
     if fill_w > 0.5 {
         let fill_rect = Rect::from_min_size(rect.min, vec2(fill_w, rect.height()));
-        painter.rect_filled(fill_rect, CornerRadius::same(6), fade(pal.scrub_fill));
+        painter.rect_filled(fill_rect, CornerRadius::same(3), fade(pal.scrub_fill));
     }
 
-    let cursor_x = (rect.min.x + fill_w).clamp(rect.min.x + 2.5, rect.max.x - 2.5);
+    let cursor_x = (rect.min.x + fill_w).clamp(rect.min.x + 2.0, rect.max.x - 2.0);
     painter.line_segment(
         [
-            pos2(cursor_x, rect.min.y + 5.0),
-            pos2(cursor_x, rect.max.y - 5.0),
+            pos2(cursor_x, rect.min.y + 4.0),
+            pos2(cursor_x, rect.max.y - 4.0),
         ],
         Stroke::new(2.0, fade(pal.accent)),
     );
@@ -121,7 +132,7 @@ pub fn slider_row(
     };
     painter.rect_stroke(
         rect,
-        CornerRadius::same(6),
+        CornerRadius::same(3),
         Stroke::new(1.0, border),
         StrokeKind::Inside,
     );
@@ -212,10 +223,10 @@ pub fn seg_btn(ui: &mut Ui, pal: Palette, label: &str, active: bool, size: Vec2)
     } else {
         pal.muted
     };
-    painter.rect_filled(rect, CornerRadius::same(6), fill);
+    painter.rect_filled(rect, CornerRadius::same(3), fill);
     painter.rect_stroke(
         rect,
-        CornerRadius::same(6),
+        CornerRadius::same(3),
         Stroke::new(1.0, stroke),
         StrokeKind::Inside,
     );
@@ -263,10 +274,10 @@ pub fn action_btn(
     };
     let fg = if danger { pal.danger } else { pal.text };
 
-    painter.rect_filled(rect, CornerRadius::same(6), fill);
+    painter.rect_filled(rect, CornerRadius::same(3), fill);
     painter.rect_stroke(
         rect,
-        CornerRadius::same(6),
+        CornerRadius::same(3),
         Stroke::new(1.0, stroke),
         StrokeKind::Inside,
     );
@@ -342,11 +353,11 @@ pub fn icon_btn_tinted(
     } else {
         pal.muted
     };
-    painter.rect_filled(rect, CornerRadius::same(6), fill);
+    painter.rect_filled(rect, CornerRadius::same(3), fill);
     if active {
         painter.rect_stroke(
             rect,
-            CornerRadius::same(6),
+            CornerRadius::same(3),
             Stroke::new(1.0, pal.accent_stroke),
             StrokeKind::Inside,
         );

@@ -317,6 +317,14 @@ pub fn apply_ui_action(action: UiAction, c: &mut ActionCtx<'_>) -> bool {
         }
         UiAction::ClosePopovers => c.ui.close_popovers(),
         UiAction::ToggleNote => c.ui.note_open = !c.ui.note_open,
+        UiAction::ToggleCleanView => {
+            c.ui.clean_view = !c.ui.clean_view;
+            c.ui.show_toast(if c.ui.clean_view {
+                "Clean viewport — overlays hidden (O)"
+            } else {
+                "Viewport overlays restored (O)"
+            });
+        }
         UiAction::ToggleApproxSection => c.ui.approx_open = !c.ui.approx_open,
         UiAction::LoadPreset(id) => {
             let recipe = c.projects.select_builtin(id);
@@ -459,6 +467,9 @@ pub fn handle_key_code(code: KeyCode, mods: ModifiersState, c: &mut ActionCtx<'_
         }
         KeyCode::KeyT => {
             let _ = apply_ui_action(UiAction::TogglePhysicsTab, c);
+        }
+        KeyCode::KeyO => {
+            let _ = apply_ui_action(UiAction::ToggleCleanView, c);
         }
         KeyCode::KeyP => {
             let _ = apply_ui_action(UiAction::TogglePresetsMenu, c);

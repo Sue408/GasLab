@@ -22,7 +22,7 @@ pub fn draw_colorbar(
     let (min_lbl, mid_lbl, max_lbl, mark_t) = colorbar_ticks(view, mode, stats, domain_m);
 
     Area::new(Id::unique("scientific_colorbar"))
-        .fixed_pos(pos2(sim.max.x - 12.0, sim.max.y - 12.0))
+        .fixed_pos(pos2(sim.max.x - 10.0, sim.max.y - 10.0))
         .pivot(Align2::RIGHT_BOTTOM)
         .order(Order::Middle)
         .interactable(false)
@@ -30,8 +30,8 @@ pub fn draw_colorbar(
             Frame::NONE
                 .fill(pal.overlay_bg)
                 .stroke(Stroke::new(1.0, pal.overlay_stroke))
-                .corner_radius(CornerRadius::same(6))
-                .inner_margin(Margin::symmetric(10, 7))
+                .corner_radius(CornerRadius::same(3))
+                .inner_margin(Margin::symmetric(8, 6))
                 .show(ui, |ui| {
                     let bar_w = 148.0;
                     let bar_h = 8.0;

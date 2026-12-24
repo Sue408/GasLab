@@ -360,7 +360,7 @@ pub fn run_case(
                 fluid.tracer_swap_index(),
                 &egui_ctx,
                 full_output,
-                ui::theme::Palette::for_scheme(bench_ui.color_scheme).clear_color_wgpu(),
+                ui::theme::Palette::for_scheme(bench_ui.color_scheme).clear_color_wgpu(false),
                 None,
                 None,
                 rts,

@@ -575,12 +575,15 @@ fn finish_panel(base_color: vec3<f32>, uv: vec2<f32>, is_main: bool, style_id: u
         }
     }
 
+    let clean_view = (panel.flags & 2048u) != 0u;
     if is_main {
         if !is_light {
             let v_dist = length((uv - vec2<f32>(0.5)) * vec2<f32>(1.2, 1.2));
             color *= 1.0 - smoothstep(0.52, 1.08, v_dist) * 0.22;
         }
-        color = overlay_boundary_edges(color, uv, bc_tool, is_light);
+        if !clean_view {
+            color = overlay_boundary_edges(color, uv, bc_tool, is_light);
+        }
     }
     return color;
 }
@@ -685,7 +688,7 @@ fn edge_strip_col(col: vec3<f32>, edge: u32, dist: f32, t: f32, strip: f32, bc_t
         let dash = select(step(0.42, fract(t * 22.0)), 1.0, is_in);
         let m = (1.0 - smoothstep(0.0, strip, dist)) * dash;
         let dim = select(1.0, select(0.45, 1.0, (bc.flags & 1u) != 0u), is_in);
-        out = mix(out, select(out_col, in_col, is_in), m * dim * select(0.72, 0.92, bc_tool));
+        out = mix(out, select(out_col, in_col, is_in), m * dim * select(0.58, 0.90, bc_tool));
     }
     if bc_tool {
         if (bc.selected_meta & 15u) == edge && t >= bc.overlay_ranges.z && t <= bc.overlay_ranges.w {
@@ -703,7 +706,7 @@ fn edge_strip_col(col: vec3<f32>, edge: u32, dist: f32, t: f32, strip: f32, bc_t
 }
 
 fn overlay_boundary_edges(base: vec3<f32>, uv: vec2<f32>, bc_tool: bool, is_light: bool) -> vec3<f32> {
-    let s = select(0.012, 0.018, bc_tool);
+    let s = select(0.0075, 0.016, bc_tool);
     var c = edge_strip_col(base, 0u, uv.x, uv.y, s, bc_tool, is_light);
     c = edge_strip_col(c, 1u, 1.0 - uv.x, uv.y, s, bc_tool, is_light);
     c = edge_strip_col(c, 2u, uv.y, uv.x, s, bc_tool, is_light);

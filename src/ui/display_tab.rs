@@ -256,7 +256,7 @@ pub fn draw_display_contents(
 
 fn draw_style_tile(ui: &mut Ui, pal: Palette, style: CanvasStyle, active: bool) -> bool {
     let w = ui.available_width();
-    let (rect, resp) = ui.allocate_exact_size(vec2(w, 34.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, 30.0), Sense::click());
     let p = ui.painter();
     let fill = if active {
         pal.accent_soft
@@ -272,10 +272,10 @@ fn draw_style_tile(ui: &mut Ui, pal: Palette, style: CanvasStyle, active: bool) 
     } else {
         pal.hairline
     };
-    p.rect_filled(rect, CornerRadius::same(7), fill);
+    p.rect_filled(rect, CornerRadius::same(3), fill);
     p.rect_stroke(
         rect,
-        CornerRadius::same(7),
+        CornerRadius::same(3),
         Stroke::new(1.0, stroke_col),
         StrokeKind::Inside,
     );
@@ -355,25 +355,35 @@ fn draw_collapsible_approx(
     };
 
     Frame::NONE
-        .fill(pal.surface)
-        .stroke(Stroke::new(1.0, pal.hairline))
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(Margin::symmetric(12, 10))
+        .inner_margin(Margin {
+            left: 2,
+            right: 2,
+            top: 4,
+            bottom: 8,
+        })
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            ui.spacing_mut().item_spacing = vec2(6.0, 8.0);
+            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+            let (sep, _) = ui.allocate_exact_size(vec2(ui.available_width(), 2.0), Sense::hover());
+            ui.painter().line_segment(
+                [
+                    pos2(sep.min.x, sep.min.y + 0.5),
+                    pos2(sep.max.x, sep.min.y + 0.5),
+                ],
+                Stroke::new(1.0, pal.hairline),
+            );
             let (hdr_r, hdr_resp) =
                 ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::click());
             let p = ui.painter();
             p.text(
                 pos2(hdr_r.min.x, hdr_r.center().y),
                 Align2::LEFT_CENTER,
-                "Approximation",
-                font_semibold(12.0),
+                "APPROXIMATION",
+                font_semibold(10.5),
                 if hdr_resp.hovered() {
                     pal.text
                 } else {
-                    pal.muted
+                    pal.faint
                 },
             );
             p.text(

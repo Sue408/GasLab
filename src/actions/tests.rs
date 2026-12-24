@@ -498,6 +498,11 @@ fn keyboard_clears_tools_drawers_and_save_prompt_follow_contract() {
     assert_eq!(session.ui.right_open, !right);
     key(&mut session, KeyCode::KeyT, ModifiersState::empty());
     assert_eq!(session.ui.right_tab, RightTab::Physics);
+    assert!(!session.ui.clean_view);
+    key(&mut session, KeyCode::KeyO, ModifiersState::empty());
+    assert!(session.ui.clean_view);
+    key(&mut session, KeyCode::KeyO, ModifiersState::empty());
+    assert!(!session.ui.clean_view);
 
     session.views = crate::config::ViewLayoutState::default();
     session.views.swap_with_main(0);

@@ -33,6 +33,8 @@ pub enum Icon {
     Plus,
     Check,
     Rainbow,
+    Eye,
+    EyeOff,
 }
 
 impl Icon {
@@ -72,6 +74,8 @@ impl Icon {
             Self::Plus => include_bytes!("../../assets/icons/plus.svg"),
             Self::Check => include_bytes!("../../assets/icons/check.svg"),
             Self::Rainbow => include_bytes!("../../assets/icons/rainbow.svg"),
+            Self::Eye => include_bytes!("../../assets/icons/eye.svg"),
+            Self::EyeOff => include_bytes!("../../assets/icons/eye-off.svg"),
         }
     }
 }
@@ -152,6 +156,8 @@ mod tests {
             Icon::Plus,
             Icon::Check,
             Icon::Rainbow,
+            Icon::Eye,
+            Icon::EyeOff,
         ];
         for icon in all {
             let img = rasterize_svg(icon.svg_bytes(), 32);
