@@ -52,7 +52,7 @@ fn parse_args() -> Options {
         match args[idx].as_str() {
             "--help" | "-h" => {
                 println!(
-                    "Usage: validate [--grids 256,512,1024] [--cases tg,tracer,thermal,wall,plume,sod,vortex,wedge]"
+                    "Usage: validate [--grids 256,512,1024] [--cases tg,tracer,thermal,wall,plume,sod,vortex,wedge,dmr]"
                 );
                 std::process::exit(0);
             }

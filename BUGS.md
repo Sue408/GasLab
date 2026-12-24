@@ -302,11 +302,11 @@
 - 工具：`src/bin/validate.rs` + `src/validation/`（headless，256/512/1024；原始日志与详细根因见本地 `bench-results/m4-1-convergence.raw.log` / `.md`，gitignored）。
 - **已修复/通过**：
   - 无 `SHADER_F16` 设备上 `tracer_f16=false` 仍 eager `then_some(expect(...))` 导致 tracer/solid 路径 panic：改惰性 `then(|| ...)`，新增 `create_headless_device_without_f16` 回归测试。
-  - 热扩散 Laplacian 改差值形式，1024 rel_L2 4.65e-5→1.96e-5；解析对比绝对误差 <2e-5、均值 0。
+  - 热扩散 Laplacian 改差值形式，1024 rel_L2 4.65e-5→1.96e-5（Linf 1.74e-4）、均值 0。
   - Wall-Neumann 压力投影：壁面法向=0，压力匹配 `φ/dt` 相对误差 1e-5~1e-4，shader 梯度公式与读回压力一致（gap 1.19e-7）。
   - Taylor-Green：CFL 缩放 dt 下 velocity 误差一阶（order 0.99），固定 dt=1/120 为时间分裂平台（order 0.03）——属时间步截断，非空间问题。
   - 均匀流示踪剂：质量漂移 1024 相对 1.2e-4，形状 order ~1.2；漂移来自 limiter 非守恒局部 clamp，量级可接受。
-  - Sod：质量/能量漂移 ~1e-7，无 clamp；激波位置/到达时间误差一阶收敛；密度 L2 阶受间断 smear 限制（0.81 over 256→1024）。
+  - Sod：质量/能量漂移 ~1e-7，无 clamp；激波位置/到达时间误差一阶收敛；密度 L2 阶受间断 smear 限制（256→1024 综合 order≈0.41，u L2≈0.44；相邻档 order 0.29/0.52）。
   - 等熵涡：256→512 约二阶；512→1024 接近 f32 守恒量长期积分舍入平台（rho ~9e-6、vel ~6e-5，T=0.5/6400 子步）；初值远离边界后误差显著降低。
   - 楔形斜激波：β 误差 +2.30°/+1.52°/+0.63° 随 N 收敛，无 clamp；尖点处部分固体格（`FULL_SOLID=0.98`）造成钝前缘/局部强压缩，是位置误差主因。
   - 浮力热羽流质心到达时间：0.546899/0.546720/0.546654 s，单调收敛。
