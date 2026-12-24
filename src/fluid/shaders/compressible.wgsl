@@ -9,7 +9,11 @@ struct EulerParams {
     vel_n: u32,
     dt_sub: f32,
     dx: f32,
-    stage: u32, // 0 = RK2 predictor, 1 = RK2 corrector + operator-split exothermic chemistry
+    stage: u32, // 0 = RK2 predictor, 1 = RK2 corrector + chemistry / far-field sponge
+    pad: u32,
+    total_n: u32,
+    _pad0: u32,
+    _pad1: u32,
 };
 
 struct BoundaryUniform {
@@ -155,11 +159,40 @@ fn hllc_flux_y(wl: vec4<f32>, wr: vec4<f32>) -> vec4<f32> {
 @group(0) @binding(8) var<storage, read> sp_src: array<vec2<f32>>;
 @group(0) @binding(9) var<storage, read_write> sp_dst: array<vec2<f32>>;
 
+fn gidx(i: i32, j: i32) -> u32 {
+    return u32(j + i32(ep.pad)) * ep.total_n + u32(i + i32(ep.pad));
+}
+
 fn is_solid_cell(i: i32, j: i32, n: i32) -> bool {
     if i < 0 || i >= n || j < 0 || j >= n {
         return false;
     }
     return solid_frac[u32(j) * u32(n) + u32(i)] >= FULL_SOLID;
+}
+
+// 1D normalized depth into the hidden far-field sponge (0 inside [0, n), (0..1] in the pad).
+fn pad_depth_1d(idx: i32, n: i32, pad: i32) -> f32 {
+    if idx < 0 {
+        return f32(-idx) / f32(pad);
+    }
+    if idx >= n {
+        return f32(idx - n + 1) / f32(pad);
+    }
+    return 0.0;
+}
+
+fn pad_depth(i: i32, j: i32, n: i32, pad: i32) -> f32 {
+    let sx = pad_depth_1d(i, n, pad);
+    let sy = pad_depth_1d(j, n, pad);
+    return clamp(length(vec2<f32>(sx, sy)), 0.0, 1.0);
+}
+
+// Smooth quadratic cell-width stretch factor: 1.0 inside visible domain, rising smoothly
+// (~1.4% first step -> 15x at outer rim) so 32 hidden cells span ~0.7 domain widths with
+// zero CFL penalty and negligible metric reflection.
+fn cell_scale_1d(idx: i32, n: i32, pad: i32) -> f32 {
+    let s = pad_depth_1d(idx, n, pad);
+    return 1.0 + 14.0 * s * s;
 }
 
 fn moving_solid_vel(p: vec2<f32>) -> vec2<f32> {
@@ -190,6 +223,43 @@ fn edge_bc_val(edge: u32, cell_idx: u32, n: u32) -> f32 {
         return 0.0;
     }
     return raw;
+}
+
+// True when (i, j) lies inside the visible canvas OR inside an active Outflow sponge pad
+// (corners are active only when both adjacent edge ends are Outflow).
+fn is_pad_active(i: i32, j: i32, n: i32, pad: i32) -> bool {
+    if i < -pad || i >= n + pad || j < -pad || j >= n + pad {
+        return false;
+    }
+    if i >= 0 && i < n && j >= 0 && j < n {
+        return true;
+    }
+    let nu = u32(n);
+    let ic = u32(clamp(i, 0, n - 1));
+    let jc = u32(clamp(j, 0, n - 1));
+    if i < 0 && edge_bc_val(0u, jc, nu) >= 0.0 {
+        return false;
+    }
+    if i >= n && edge_bc_val(1u, jc, nu) >= 0.0 {
+        return false;
+    }
+    if j < 0 && edge_bc_val(2u, ic, nu) >= 0.0 {
+        return false;
+    }
+    if j >= n && edge_bc_val(3u, ic, nu) >= 0.0 {
+        return false;
+    }
+    return true;
+}
+
+fn is_active_fluid(i: i32, j: i32, n: i32, pad: i32) -> bool {
+    if !is_pad_active(i, j, n, pad) {
+        return false;
+    }
+    if i >= 0 && i < n && j >= 0 && j < n {
+        return !is_solid_cell(i, j, n);
+    }
+    return true;
 }
 
 // Build ghost primitive state for outer domain edge (outward_dir = -1 for left/top, +1 for right/bottom).
@@ -263,25 +333,36 @@ fn solid_ghost(w_in: vec4<f32>, p_face: vec2<f32>, is_x: bool) -> vec4<f32> {
     return vec4<f32>(w_in.x, w_in.y, 2.0 * vs.y - w_in.z, w_in.w);
 }
 
-fn fetch_prim(i: i32, j: i32, n: i32, ref_w: vec4<f32>, is_x: bool) -> vec4<f32> {
-    let nu = u32(n);
-    if i < 0 {
-        return boundary_ghost(ref_w, edge_bc_val(0u, u32(clamp(j, 0, n - 1)), nu), true, -1.0);
+fn fetch_prim(i: i32, j: i32, n: i32, pad: i32, ref_w: vec4<f32>, is_x: bool, outward: f32) -> vec4<f32> {
+    if is_active_fluid(i, j, n, pad) {
+        return cons_to_prim(u_src[gidx(i, j)]);
     }
-    if i >= n {
-        return boundary_ghost(ref_w, edge_bc_val(1u, u32(clamp(j, 0, n - 1)), nu), true, 1.0);
-    }
-    if j < 0 {
-        return boundary_ghost(ref_w, edge_bc_val(2u, u32(clamp(i, 0, n - 1)), nu), false, -1.0);
-    }
-    if j >= n {
-        return boundary_ghost(ref_w, edge_bc_val(3u, u32(clamp(i, 0, n - 1)), nu), false, 1.0);
-    }
-    if is_solid_cell(i, j, n) {
+    if i >= 0 && i < n && j >= 0 && j < n {
         let p = vec2<f32>((f32(i) + 0.5) * ep.dx, (f32(j) + 0.5) * ep.dx);
         return solid_ghost(ref_w, p, is_x);
     }
-    return cons_to_prim(u_src[u32(j) * nu + u32(i)]);
+    // Far outer rim of an active sponge pad -> non-reflecting outflow ghost.
+    if i < -pad || i >= n + pad || j < -pad || j >= n + pad {
+        return boundary_ghost(ref_w, -1.0, is_x, outward);
+    }
+    // Inactive pad cell: exact Wall / Inflow boundary condition at the visible border
+    // (also smoothly extends Left/Right/Top/Bottom Wall or Inflow across adjacent active pads).
+    let nu = u32(n);
+    var bv = 0.0;
+    if is_x {
+        if i < 0 {
+            bv = edge_bc_val(0u, u32(clamp(j, 0, n - 1)), nu);
+        } else if i >= n {
+            bv = edge_bc_val(1u, u32(clamp(j, 0, n - 1)), nu);
+        }
+    } else {
+        if j < 0 {
+            bv = edge_bc_val(2u, u32(clamp(i, 0, n - 1)), nu);
+        } else if j >= n {
+            bv = edge_bc_val(3u, u32(clamp(i, 0, n - 1)), nu);
+        }
+    }
+    return boundary_ghost(ref_w, max(bv, 0.0), is_x, outward);
 }
 
 fn cell_yf(idx: u32) -> f32 {
@@ -289,66 +370,81 @@ fn cell_yf(idx: u32) -> f32 {
     return clamp(sp_src[idx].x / rho, 0.0, 1.0);
 }
 
-fn fetch_yf(i: i32, j: i32, n: i32, ref_y: f32) -> f32 {
-    let nu = u32(n);
-    if i < 0 {
-        let bv = edge_bc_val(0u, u32(clamp(j, 0, n - 1)), nu);
-        return select(ref_y, 0.0, bv > 0.0);
+fn fetch_yf(i: i32, j: i32, n: i32, pad: i32, ref_y: f32, is_x: bool) -> f32 {
+    if is_active_fluid(i, j, n, pad) {
+        return cell_yf(gidx(i, j));
     }
-    if i >= n {
-        let bv = edge_bc_val(1u, u32(clamp(j, 0, n - 1)), nu);
-        return select(ref_y, 0.0, bv > 0.0);
-    }
-    if j < 0 {
-        let bv = edge_bc_val(2u, u32(clamp(i, 0, n - 1)), nu);
-        return select(ref_y, 0.0, bv > 0.0);
-    }
-    if j >= n {
-        let bv = edge_bc_val(3u, u32(clamp(i, 0, n - 1)), nu);
-        return select(ref_y, 0.0, bv > 0.0);
-    }
-    if is_solid_cell(i, j, n) {
+    if (i >= 0 && i < n && j >= 0 && j < n) || i < -pad || i >= n + pad || j < -pad || j >= n + pad {
         return ref_y;
     }
-    return cell_yf(u32(j) * nu + u32(i));
+    let nu = u32(n);
+    var bv = 0.0;
+    if is_x {
+        if i < 0 {
+            bv = edge_bc_val(0u, u32(clamp(j, 0, n - 1)), nu);
+        } else if i >= n {
+            bv = edge_bc_val(1u, u32(clamp(j, 0, n - 1)), nu);
+        }
+    } else {
+        if j < 0 {
+            bv = edge_bc_val(2u, u32(clamp(i, 0, n - 1)), nu);
+        } else if j >= n {
+            bv = edge_bc_val(3u, u32(clamp(i, 0, n - 1)), nu);
+        }
+    }
+    return select(ref_y, 0.0, bv > 0.0);
 }
 
-fn slope_x(i: i32, j: i32, n: i32, w: vec4<f32>) -> vec4<f32> {
-    if i <= 0 || i >= n - 1 || is_solid_cell(i - 1, j, n) || is_solid_cell(i + 1, j, n) {
+fn slope_x(i: i32, j: i32, n: i32, pad: i32, w: vec4<f32>) -> vec4<f32> {
+    if !is_active_fluid(i - 1, j, n, pad) || !is_active_fluid(i + 1, j, n, pad) {
         return vec4<f32>(0.0);
     }
-    let wl = cons_to_prim(u_src[u32(j) * u32(n) + u32(i - 1)]);
-    let wr = cons_to_prim(u_src[u32(j) * u32(n) + u32(i + 1)]);
-    return van_leer(w - wl, wr - w);
-}
-
-fn slope_y(i: i32, j: i32, n: i32, w: vec4<f32>) -> vec4<f32> {
-    if j <= 0 || j >= n - 1 || is_solid_cell(i, j - 1, n) || is_solid_cell(i, j + 1, n) {
+    let w_ord = 1.0 - smoothstep(0.0, 0.45, pad_depth(i, j, n, pad));
+    if w_ord <= 1e-4 {
         return vec4<f32>(0.0);
     }
-    let wu = cons_to_prim(u_src[u32(j - 1) * u32(n) + u32(i)]);
-    let wd = cons_to_prim(u_src[u32(j + 1) * u32(n) + u32(i)]);
-    return van_leer(w - wu, wd - w);
+    let wl = cons_to_prim(u_src[gidx(i - 1, j)]);
+    let wr = cons_to_prim(u_src[gidx(i + 1, j)]);
+    return van_leer(w - wl, wr - w) * w_ord;
 }
 
-fn slope_yf_x(i: i32, j: i32, n: i32, yc: f32) -> f32 {
-    if i <= 0 || i >= n - 1 || is_solid_cell(i - 1, j, n) || is_solid_cell(i + 1, j, n) {
-        return 0.0;
+fn slope_y(i: i32, j: i32, n: i32, pad: i32, w: vec4<f32>) -> vec4<f32> {
+    if !is_active_fluid(i, j - 1, n, pad) || !is_active_fluid(i, j + 1, n, pad) {
+        return vec4<f32>(0.0);
     }
-    let nu = u32(n);
-    let yl = cell_yf(u32(j) * nu + u32(i - 1));
-    let yr = cell_yf(u32(j) * nu + u32(i + 1));
-    return van_leer_f(yc - yl, yr - yc);
+    let w_ord = 1.0 - smoothstep(0.0, 0.45, pad_depth(i, j, n, pad));
+    if w_ord <= 1e-4 {
+        return vec4<f32>(0.0);
+    }
+    let wu = cons_to_prim(u_src[gidx(i, j - 1)]);
+    let wd = cons_to_prim(u_src[gidx(i, j + 1)]);
+    return van_leer(w - wu, wd - w) * w_ord;
 }
 
-fn slope_yf_y(i: i32, j: i32, n: i32, yc: f32) -> f32 {
-    if j <= 0 || j >= n - 1 || is_solid_cell(i, j - 1, n) || is_solid_cell(i, j + 1, n) {
+fn slope_yf_x(i: i32, j: i32, n: i32, pad: i32, yc: f32) -> f32 {
+    if !is_active_fluid(i - 1, j, n, pad) || !is_active_fluid(i + 1, j, n, pad) {
         return 0.0;
     }
-    let nu = u32(n);
-    let yu = cell_yf(u32(j - 1) * nu + u32(i));
-    let yd = cell_yf(u32(j + 1) * nu + u32(i));
-    return van_leer_f(yc - yu, yd - yc);
+    let w_ord = 1.0 - smoothstep(0.0, 0.45, pad_depth(i, j, n, pad));
+    if w_ord <= 1e-4 {
+        return 0.0;
+    }
+    let yl = cell_yf(gidx(i - 1, j));
+    let yr = cell_yf(gidx(i + 1, j));
+    return van_leer_f(yc - yl, yr - yc) * w_ord;
+}
+
+fn slope_yf_y(i: i32, j: i32, n: i32, pad: i32, yc: f32) -> f32 {
+    if !is_active_fluid(i, j - 1, n, pad) || !is_active_fluid(i, j + 1, n, pad) {
+        return 0.0;
+    }
+    let w_ord = 1.0 - smoothstep(0.0, 0.45, pad_depth(i, j, n, pad));
+    if w_ord <= 1e-4 {
+        return 0.0;
+    }
+    let yu = cell_yf(gidx(i, j - 1));
+    let yd = cell_yf(gidx(i, j + 1));
+    return van_leer_f(yc - yu, yd - yc) * w_ord;
 }
 
 fn safe_prim(w: vec4<f32>) -> vec4<f32> {
@@ -357,14 +453,16 @@ fn safe_prim(w: vec4<f32>) -> vec4<f32> {
 
 @compute @workgroup_size(16, 16)
 fn euler_rk2_stage(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let n = i32(ep.vel_n);
-    let i = i32(gid.x);
-    let j = i32(gid.y);
-    if i >= n || j >= n {
+    let tn = ep.total_n;
+    if gid.x >= tn || gid.y >= tn {
         return;
     }
-    let idx = gid.y * ep.vel_n + gid.x;
-    if is_solid_cell(i, j, n) {
+    let n = i32(ep.vel_n);
+    let pad = i32(ep.pad);
+    let i = i32(gid.x) - pad;
+    let j = i32(gid.y) - pad;
+    let idx = gid.y * tn + gid.x;
+    if !is_active_fluid(i, j, n, pad) {
         u_dst[idx] = vec4<f32>(RHO_AMB, 0.0, 0.0, E_AMB);
         sp_dst[idx] = vec2<f32>(0.0);
         return;
@@ -375,22 +473,22 @@ fn euler_rk2_stage(@builtin(global_invocation_id) gid: vec3<u32>) {
     let sp_c = sp_src[idx];
     let y_c = clamp(sp_c.x / w_c.x, 0.0, 1.0);
 
-    let sx_c = slope_x(i, j, n, w_c);
-    let sy_c = slope_y(i, j, n, w_c);
-    let syfx_c = slope_yf_x(i, j, n, y_c);
-    let syfy_c = slope_yf_y(i, j, n, y_c);
+    let sx_c = slope_x(i, j, n, pad, w_c);
+    let sy_c = slope_y(i, j, n, pad, w_c);
+    let syfx_c = slope_yf_x(i, j, n, pad, y_c);
+    let syfy_c = slope_yf_y(i, j, n, pad, y_c);
 
     // X fluxes: left face (i - 1/2) and right face (i + 1/2)
-    let w_l = fetch_prim(i - 1, j, n, w_c, true);
-    let w_r = fetch_prim(i + 1, j, n, w_c, true);
-    let y_l = fetch_yf(i - 1, j, n, y_c);
-    let y_r = fetch_yf(i + 1, j, n, y_c);
-    let valid_l = i > 0 && !is_solid_cell(i - 1, j, n);
-    let valid_r = i + 1 < n && !is_solid_cell(i + 1, j, n);
-    let sx_l = select(vec4<f32>(0.0), slope_x(i - 1, j, n, w_l), valid_l);
-    let sx_r = select(vec4<f32>(0.0), slope_x(i + 1, j, n, w_r), valid_r);
-    let syfx_l = select(0.0, slope_yf_x(i - 1, j, n, y_l), valid_l);
-    let syfx_r = select(0.0, slope_yf_x(i + 1, j, n, y_r), valid_r);
+    let w_l = fetch_prim(i - 1, j, n, pad, w_c, true, -1.0);
+    let w_r = fetch_prim(i + 1, j, n, pad, w_c, true, 1.0);
+    let y_l = fetch_yf(i - 1, j, n, pad, y_c, true);
+    let y_r = fetch_yf(i + 1, j, n, pad, y_c, true);
+    let valid_l = is_active_fluid(i - 1, j, n, pad);
+    let valid_r = is_active_fluid(i + 1, j, n, pad);
+    let sx_l = select(vec4<f32>(0.0), slope_x(i - 1, j, n, pad, w_l), valid_l);
+    let sx_r = select(vec4<f32>(0.0), slope_x(i + 1, j, n, pad, w_r), valid_r);
+    let syfx_l = select(0.0, slope_yf_x(i - 1, j, n, pad, y_l), valid_l);
+    let syfx_r = select(0.0, slope_yf_x(i + 1, j, n, pad, y_r), valid_r);
 
     let f_left = hllc_flux_x(safe_prim(w_l + 0.5 * sx_l), safe_prim(w_c - 0.5 * sx_c));
     let f_right = hllc_flux_x(safe_prim(w_c + 0.5 * sx_c), safe_prim(w_r - 0.5 * sx_r));
@@ -398,59 +496,90 @@ fn euler_rk2_stage(@builtin(global_invocation_id) gid: vec3<u32>) {
     let fy_right = f_right.x * select(clamp(y_r - 0.5 * syfx_r, 0.0, 1.0), clamp(y_c + 0.5 * syfx_c, 0.0, 1.0), f_right.x >= 0.0);
 
     // Y fluxes: top face (j - 1/2) and bottom face (j + 1/2)
-    let w_u = fetch_prim(i, j - 1, n, w_c, false);
-    let w_d = fetch_prim(i, j + 1, n, w_c, false);
-    let y_u = fetch_yf(i, j - 1, n, y_c);
-    let y_d = fetch_yf(i, j + 1, n, y_c);
-    let valid_u = j > 0 && !is_solid_cell(i, j - 1, n);
-    let valid_d = j + 1 < n && !is_solid_cell(i, j + 1, n);
-    let sy_u = select(vec4<f32>(0.0), slope_y(i, j - 1, n, w_u), valid_u);
-    let sy_d = select(vec4<f32>(0.0), slope_y(i, j + 1, n, w_d), valid_d);
-    let syfy_u = select(0.0, slope_yf_y(i, j - 1, n, y_u), valid_u);
-    let syfy_d = select(0.0, slope_yf_y(i, j + 1, n, y_d), valid_d);
+    let w_u = fetch_prim(i, j - 1, n, pad, w_c, false, -1.0);
+    let w_d = fetch_prim(i, j + 1, n, pad, w_c, false, 1.0);
+    let y_u = fetch_yf(i, j - 1, n, pad, y_c, false);
+    let y_d = fetch_yf(i, j + 1, n, pad, y_c, false);
+    let valid_u = is_active_fluid(i, j - 1, n, pad);
+    let valid_d = is_active_fluid(i, j + 1, n, pad);
+    let sy_u = select(vec4<f32>(0.0), slope_y(i, j - 1, n, pad, w_u), valid_u);
+    let sy_d = select(vec4<f32>(0.0), slope_y(i, j + 1, n, pad, w_d), valid_d);
+    let syfy_u = select(0.0, slope_yf_y(i, j - 1, n, pad, y_u), valid_u);
+    let syfy_d = select(0.0, slope_yf_y(i, j + 1, n, pad, y_d), valid_d);
 
     let g_up = hllc_flux_y(safe_prim(w_u + 0.5 * sy_u), safe_prim(w_c - 0.5 * sy_c));
     let g_down = hllc_flux_y(safe_prim(w_c + 0.5 * sy_c), safe_prim(w_d - 0.5 * sy_d));
     let gy_up = g_up.x * select(clamp(y_c - 0.5 * syfy_c, 0.0, 1.0), clamp(y_u + 0.5 * syfy_u, 0.0, 1.0), g_up.x >= 0.0);
     let gy_down = g_down.x * select(clamp(y_d - 0.5 * syfy_d, 0.0, 1.0), clamp(y_c + 0.5 * syfy_c, 0.0, 1.0), g_down.x >= 0.0);
 
-    let inv_dx = 1.0 / ep.dx;
-    let rhs = -((f_right - f_left) + (g_down - g_up)) * inv_dx;
+    // Strictly conservative finite-volume divergence on stretched Cartesian cells.
+    let inv_dx = 1.0 / (ep.dx * cell_scale_1d(i, n, pad));
+    let inv_dy = 1.0 / (ep.dx * cell_scale_1d(j, n, pad));
+    let rhs = -((f_right - f_left) * inv_dx + (g_down - g_up) * inv_dy);
     let u_euler = u_c + ep.dt_sub * rhs;
     var u_next = select(u_euler, 0.5 * (u_orig[idx] + u_euler), ep.stage != 0u);
 
-    let rhs_y = -((fy_right - fy_left) + (gy_down - gy_up)) * inv_dx;
+    let rhs_y = -((fy_right - fy_left) * inv_dx + (gy_down - gy_up) * inv_dy);
     let ry_euler = sp_c.x + ep.dt_sub * rhs_y;
     var ry_next = select(ry_euler, 0.5 * (sp_orig[idx].x + ry_euler), ep.stage != 0u);
     ry_next = clamp(ry_next, 0.0, max(u_next.x, RHO_MIN));
 
-    // Operator-split exothermic reaction on RK2 corrector (strictly energy-conserving & positivity-preserving)
+    // Operator-split exothermic reaction (visible domain) or far-field sponge absorption (pad)
     var burn_out = sp_c.y;
     if ep.stage != 0u {
-        let w_n = cons_to_prim(u_next);
-        let theta = w_n.w / max(w_n.x * P_AMB, 1e-6);
-        let yf_n = clamp(ry_next / w_n.x, 0.0, 1.0);
-        if yf_n > 1e-4 && theta > T_IGN_REL {
-            let arrh = smoothstep(T_IGN_REL, T_IGN_REL + 0.55, theta);
-            let frac = 1.0 - exp(-K_RXN * arrh * ep.dt_sub);
-            let dy = yf_n * frac;
-            let d_ry = w_n.x * dy;
-            ry_next = max(0.0, ry_next - d_ry);
-            u_next.w += d_ry * Q_CHEM;
-            let inst_burn = clamp((dy / max(ep.dt_sub, 1e-6)) * 0.025, 0.0, 6.0);
-            burn_out = max(inst_burn, sp_c.y * 0.78);
+        let s_pad = pad_depth(i, j, n, pad);
+        if s_pad > 0.0 {
+            let sp_decay = exp(-14.0 * s_pad * s_pad * ep.dt_sub);
+            ry_next *= sp_decay;
+            burn_out = select(0.0, sp_c.y * sp_decay, sp_c.y > 0.02);
+
+            // Cubic acoustic sponge on p & rho (zero value & slope at s = 0 -> zero border jump).
+            // Outward jet/co-flow velocities pass unbraked; only inward backflow is damped.
+            var w_s = cons_to_prim(u_next);
+            let s2 = s_pad * s_pad;
+            let s3 = s2 * s_pad;
+            let a_pr = 1.0 - exp(-26.0 * s3 * ep.dt_sub);
+            w_s.w = mix(w_s.w, P_AMB, a_pr);
+            w_s.x = mix(w_s.x, RHO_AMB, a_pr);
+
+            let damp_back = exp(-32.0 * s2 * ep.dt_sub);
+            if i < 0 && w_s.y > 0.0 {
+                w_s.y *= damp_back;
+            } else if i >= n && w_s.y < 0.0 {
+                w_s.y *= damp_back;
+            }
+            if j < 0 && w_s.z > 0.0 {
+                w_s.z *= damp_back;
+            } else if j >= n && w_s.z < 0.0 {
+                w_s.z *= damp_back;
+            }
+            u_next = prim_to_cons(w_s);
         } else {
-            burn_out = select(0.0, sp_c.y * 0.65, sp_c.y > 0.02);
-            // Gentle thermal radiation cooling for very hot exhaust (theta > 1.85 / >540 K):
-            // keeps fast supersonic Mach-diamond cores bright while preventing stagnant waste
-            // heat from cooking the surrounding chamber up to the temperature clamp.
-            if theta > 1.85 {
-                let ke = 0.5 * w_n.x * (w_n.y * w_n.y + w_n.z * w_n.z);
-                let e_int = max(u_next.w - ke, P_MIN / GM1);
-                let e_amb_local = (w_n.x * P_AMB) / GM1;
-                let rad_k = 1.1 * smoothstep(1.85, 4.2, theta);
-                let e_cool = mix(e_amb_local, e_int, exp(-rad_k * ep.dt_sub));
-                u_next.w = ke + e_cool;
+            let w_n = cons_to_prim(u_next);
+            let theta = w_n.w / max(w_n.x * P_AMB, 1e-6);
+            let yf_n = clamp(ry_next / w_n.x, 0.0, 1.0);
+            if yf_n > 1e-4 && theta > T_IGN_REL {
+                let arrh = smoothstep(T_IGN_REL, T_IGN_REL + 0.55, theta);
+                let frac = 1.0 - exp(-K_RXN * arrh * ep.dt_sub);
+                let dy = yf_n * frac;
+                let d_ry = w_n.x * dy;
+                ry_next = max(0.0, ry_next - d_ry);
+                u_next.w += d_ry * Q_CHEM;
+                let inst_burn = clamp((dy / max(ep.dt_sub, 1e-6)) * 0.025, 0.0, 6.0);
+                burn_out = max(inst_burn, sp_c.y * 0.78);
+            } else {
+                burn_out = select(0.0, sp_c.y * 0.65, sp_c.y > 0.02);
+                // Gentle thermal radiation cooling for very hot exhaust (theta > 1.85 / >540 K):
+                // keeps fast supersonic Mach-diamond cores bright while preventing stagnant waste
+                // heat from cooking the surrounding chamber up to the temperature clamp.
+                if theta > 1.85 {
+                    let ke = 0.5 * w_n.x * (w_n.y * w_n.y + w_n.z * w_n.z);
+                    let e_int = max(u_next.w - ke, P_MIN / GM1);
+                    let e_amb_local = (w_n.x * P_AMB) / GM1;
+                    let rad_k = 1.1 * smoothstep(1.85, 4.2, theta);
+                    let e_cool = mix(e_amb_local, e_int, exp(-rad_k * ep.dt_sub));
+                    u_next.w = ke + e_cool;
+                }
             }
         }
     }
@@ -465,22 +594,22 @@ fn euler_rk2_stage(@builtin(global_invocation_id) gid: vec3<u32>) {
 
 @compute @workgroup_size(16, 16)
 fn euler_reset_ambient(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let n = ep.vel_n;
-    if gid.x >= n || gid.y >= n {
+    let tn = ep.total_n;
+    if gid.x >= tn || gid.y >= tn {
         return;
     }
-    let idx = gid.y * n + gid.x;
+    let idx = gid.y * tn + gid.x;
     u_rw[idx] = vec4<f32>(RHO_AMB, 0.0, 0.0, E_AMB);
     sp_rw[idx] = vec2<f32>(0.0);
 }
 
 @compute @workgroup_size(16, 16)
 fn euler_clear_species(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let n = ep.vel_n;
-    if gid.x >= n || gid.y >= n {
+    let tn = ep.total_n;
+    if gid.x >= tn || gid.y >= tn {
         return;
     }
-    sp_rw[gid.y * n + gid.x] = vec2<f32>(0.0);
+    sp_rw[gid.y * tn + gid.x] = vec2<f32>(0.0);
 }
 
 // --- Interactive mouse sources & persistent emitters in compressible mode ---
@@ -493,8 +622,8 @@ fn euler_apply_sources(@builtin(global_invocation_id) gid: vec3<u32>) {
     if gid.x >= n || gid.y >= n || src_u.mode < 3u || src_u.mode > 8u {
         return;
     }
-    let idx = gid.y * n + gid.x;
-    if solid_src_f[idx] >= FULL_SOLID {
+    let vis_idx = gid.y * n + gid.x;
+    if solid_src_f[vis_idx] >= FULL_SOLID {
         return;
     }
     let p = vec2<f32>((f32(gid.x) + 0.5) * ep.dx, (f32(gid.y) + 0.5) * ep.dx);
@@ -506,6 +635,7 @@ fn euler_apply_sources(@builtin(global_invocation_id) gid: vec3<u32>) {
     if d >= r * 2.5 {
         return;
     }
+    let idx = (gid.y + ep.pad) * ep.total_n + (gid.x + ep.pad);
     let w_g = exp(-d * d / (r * r * 0.45));
     var w = cons_to_prim(u_rw[idx]);
     var sp = sp_rw[idx];
@@ -549,10 +679,11 @@ fn euler_apply_emitters(@builtin(global_invocation_id) gid: vec3<u32>) {
     if count == 0u || gid.x >= n || gid.y >= n {
         return;
     }
-    let idx = gid.y * n + gid.x;
-    if solid_src_f[idx] >= FULL_SOLID {
+    let vis_idx = gid.y * n + gid.x;
+    if solid_src_f[vis_idx] >= FULL_SOLID {
         return;
     }
+    let idx = (gid.y + ep.pad) * ep.total_n + (gid.x + ep.pad);
     let p = vec2<f32>((f32(gid.x) + 0.5) * ep.dx, (f32(gid.y) + 0.5) * ep.dx);
     var w = cons_to_prim(u_rw[idx]);
     var sp = sp_rw[idx];
@@ -618,12 +749,15 @@ fn euler_apply_emitters(@builtin(global_invocation_id) gid: vec3<u32>) {
 @group(0) @binding(6) var<storage, read_write> temp_out: array<vec4<f32>>;
 @group(0) @binding(7) var<storage, read> sp_sync: array<vec2<f32>>;
 
-fn face_avg_vel(idx_a: u32, idx_b: u32, is_x: bool) -> f32 {
-    if solid_sync[idx_a] >= FULL_SOLID || solid_sync[idx_b] >= FULL_SOLID {
+fn face_avg_vel(ia: u32, ja: u32, ib: u32, jb: u32, is_x: bool) -> f32 {
+    let n = ep.vel_n;
+    if solid_sync[ja * n + ia] >= FULL_SOLID || solid_sync[jb * n + ib] >= FULL_SOLID {
         return 0.0;
     }
-    let wa = cons_to_prim(u_sync[idx_a]);
-    let wb = cons_to_prim(u_sync[idx_b]);
+    let ga = (ja + ep.pad) * ep.total_n + (ia + ep.pad);
+    let gb = (jb + ep.pad) * ep.total_n + (ib + ep.pad);
+    let wa = cons_to_prim(u_sync[ga]);
+    let wb = cons_to_prim(u_sync[gb]);
     return 0.5 * select(wa.z + wb.z, wa.y + wb.y, is_x);
 }
 
@@ -639,10 +773,11 @@ fn euler_sync_fields(@builtin(global_invocation_id) gid: vec3<u32>) {
             p_out[idx] = 0.0;
             temp_out[idx] = vec4<f32>(0.0);
         } else {
-            let w = cons_to_prim(u_sync[idx]);
+            let g = (j + ep.pad) * ep.total_n + (i + ep.pad);
+            let w = cons_to_prim(u_sync[g]);
             let mach = length(w.yz) / max(sound_speed(w), 1e-4);
             let t_rel = clamp(w.w / (w.x * P_AMB) - 1.0, -0.99, 12.0);
-            let sp = sp_sync[idx];
+            let sp = sp_sync[g];
             let y_f = clamp(sp.x / max(w.x, RHO_MIN), 0.0, 1.0);
             let burn = max(sp.y, 0.0);
             // Signed w channel: >0 active combustion/detonation front, <0 unburned premixed fuel.
@@ -652,13 +787,13 @@ fn euler_sync_fields(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
     }
     if i <= n && j < n {
-        let a = j * n + select(i - 1u, 0u, i == 0u);
-        let b = j * n + min(i, n - 1u);
-        u_mac[j * (n + 1u) + i] = face_avg_vel(a, b, true);
+        let ia = select(i - 1u, 0u, i == 0u);
+        let ib = min(i, n - 1u);
+        u_mac[j * (n + 1u) + i] = face_avg_vel(ia, j, ib, j, true);
     }
     if i < n && j <= n {
-        let a = select(j - 1u, 0u, j == 0u) * n + i;
-        let b = min(j, n - 1u) * n + i;
-        v_mac[j * n + i] = face_avg_vel(a, b, false);
+        let ja = select(j - 1u, 0u, j == 0u);
+        let jb = min(j, n - 1u);
+        v_mac[j * n + i] = face_avg_vel(i, ja, i, jb, false);
     }
 }

@@ -90,10 +90,11 @@ pub(super) fn setup_compressible(
         "validation aborts on odd substep schedules: initial conserved buffer parity would change"
     );
     assert_eq!(initial.len(), dims.vel_cells());
+    let packed = fluid.pack_compressible_conserved(initial);
     upload(
         queue,
         fluid.compressible_conserved().expect("conserved buffer"),
-        initial,
+        &packed,
     );
     fluid.write_step_uniforms(queue, FIXED_DT, 0.0, 0.0, 0.0, SourceUniform::default());
     fluid

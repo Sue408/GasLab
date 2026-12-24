@@ -423,12 +423,12 @@ fn reactive_euler_detonation_wave_ignites_to_supersonic_and_consumes_fuel() {
     }
     queue.submit(std::iter::once(enc.finish()));
 
-    let sp_before: Vec<[f32; 2]> = readback_vec(
+    let sp_before: Vec<[f32; 2]> = fluid.unpack_compressible_visible(&readback_vec::<[f32; 2]>(
         &device,
         &queue,
         fluid.compressible.species.read(),
-        dims.vel_cells(),
-    );
+        fluid.compressible_total_cells(),
+    ));
     let fuel_before: f64 = sp_before.iter().map(|s| f64::from(s[0])).sum();
     assert!(
         fuel_before > 50.0,
@@ -488,12 +488,12 @@ fn reactive_euler_detonation_wave_ignites_to_supersonic_and_consumes_fuel() {
     }
     queue.submit(std::iter::once(enc.finish()));
 
-    let sp_after: Vec<[f32; 2]> = readback_vec(
+    let sp_after: Vec<[f32; 2]> = fluid.unpack_compressible_visible(&readback_vec::<[f32; 2]>(
         &device,
         &queue,
         fluid.compressible.species.read(),
-        dims.vel_cells(),
-    );
+        fluid.compressible_total_cells(),
+    ));
     let fuel_after: f64 = sp_after.iter().map(|s| f64::from(s[0])).sum();
     assert!(
         fuel_after.is_finite() && fuel_after < fuel_before * 0.45,
@@ -618,8 +618,80 @@ fn compressible_outflow_absorbs_incident_shockwave_without_strong_reflection() {
         "closed wall baseline must produce a strong reflected compression shock: wall_pos={wall_pos:.4}"
     );
     assert!(
-        open_abs < wall_abs * 0.25 && open_pos < wall_pos * 0.15,
-        "characteristic non-reflecting outflow must absorb incident planar shocks cleanly: open=({open_pos:.4}, {open_abs:.4}), wall=({wall_pos:.4}, {wall_abs:.4})"
+        open_abs < wall_abs * 0.06 && open_pos < wall_pos * 0.04,
+        "far-field stretched sponge outflow must absorb incident planar shocks nearly completely: open=({open_pos:.4}, {open_abs:.4}), wall=({wall_pos:.4}, {wall_abs:.4})"
+    );
+}
+
+#[test]
+fn compressible_farfield_sponge_absorbs_oblique_2d_blast_across_all_open_edges() {
+    let (device, queue) = create_headless_device();
+    let dims = GridDims::new(64, 64);
+
+    let run_2d_blast = |all_open: bool| -> f32 {
+        let mut fluid = GpuFluid::new(&device, dims);
+        fluid.solver_mode = SolverMode::Compressible;
+        fluid.boundary = if all_open {
+            let mut b = BoundaryConfig::closed();
+            for edge in crate::fluid::boundary::BoundaryEdge::ALL {
+                b.paint_span(
+                    edge,
+                    0,
+                    64,
+                    crate::fluid::boundary::BoundaryKind::Outflow,
+                    0.0,
+                    None,
+                );
+            }
+            b
+        } else {
+            BoundaryConfig::closed()
+        };
+        fluid.write_boundary_uniform(&queue, None, None);
+        fluid.write_solid_uniform(&queue, FIXED_DT, 0.02, &[], None);
+
+        // Off-center 2D circular blast so waves strike Top, Bottom, Left, Right, and corners
+        // at a full spectrum of oblique incidence angles.
+        let blast = SourceUniform {
+            pos_uv: [0.58, 0.42],
+            prev_uv: [0.58, 0.42],
+            delta_uv: [0.0, 0.0],
+            radius_uv: 0.065,
+            strength: 6.5,
+            mode: 4,
+            dt: FIXED_DT * 3.0,
+            ..Default::default()
+        };
+        fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.0, 0.0, blast);
+        let mut enc = device.create_command_encoder(&Default::default());
+        for _ in 0..3 {
+            fluid.encode_step(&mut enc, 0.0, 0.0, true);
+        }
+        queue.submit(std::iter::once(enc.finish()));
+
+        // Wait 260 steps (t ≈ 1.10 > 0.82 max corner distance): blast crosses all 4 borders
+        // and corners, while in a closed box it bounces strongly back across the chamber.
+        fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.0, 0.0, SourceUniform::default());
+        let mut enc = device.create_command_encoder(&Default::default());
+        for _ in 0..260 {
+            fluid.encode_step(&mut enc, 0.0, 0.0, false);
+        }
+        queue.submit(std::iter::once(enc.finish()));
+
+        let p: Vec<f32> = readback_vec(&device, &queue, &fluid.buffers.p, dims.vel_cells());
+        p.iter().fold(0.0_f32, |m, &v| m.max(v.abs()))
+    };
+
+    let wall_peak = run_2d_blast(false);
+    let open_peak = run_2d_blast(true);
+    assert!(
+        wall_peak > 0.06,
+        "closed box baseline should retain strong reflected waves: wall_peak={wall_peak:.4}"
+    );
+    assert!(
+        open_peak < wall_peak * 0.08,
+        "all-open far-field stretched sponge must absorb oblique 2D shocks & corner waves cleanly: open_peak={open_peak:.4}, wall_peak={wall_peak:.4} (ratio={:.3})",
+        open_peak / wall_peak
     );
 }
 

@@ -582,12 +582,13 @@ fn compressible_clear_temperature_resets_flow_but_preserves_smoke_tracer() {
         dims.tracer_cells(),
     );
     let smoke_before: f64 = tracer_before.iter().map(|c| f64::from(c[3])).sum();
-    let conserved_before: Vec<[f32; 4]> = readback_vec(
-        &device,
-        &queue,
-        fluid.compressible_conserved().expect("conserved buffer"),
-        dims.vel_cells(),
-    );
+    let conserved_before: Vec<[f32; 4]> =
+        fluid.unpack_compressible_visible(&readback_vec::<[f32; 4]>(
+            &device,
+            &queue,
+            fluid.compressible_conserved().expect("conserved buffer"),
+            fluid.compressible_total_cells(),
+        ));
     let hot_rho = conserved_before
         .iter()
         .map(|c| c[0])
@@ -612,12 +613,13 @@ fn compressible_clear_temperature_resets_flow_but_preserves_smoke_tracer() {
         fluid.buffers.temperature.read(),
         dims.vel_cells(),
     );
-    let conserved_after: Vec<[f32; 4]> = readback_vec(
-        &device,
-        &queue,
-        fluid.compressible_conserved().expect("conserved buffer"),
-        dims.vel_cells(),
-    );
+    let conserved_after: Vec<[f32; 4]> =
+        fluid.unpack_compressible_visible(&readback_vec::<[f32; 4]>(
+            &device,
+            &queue,
+            fluid.compressible_conserved().expect("conserved buffer"),
+            fluid.compressible_total_cells(),
+        ));
     assert!(
         (smoke_after - smoke_before).abs() < smoke_before * 0.05,
         "clear_temperature in Supersonic must preserve smoke tracer: before={smoke_before} after={smoke_after}"
@@ -692,12 +694,13 @@ fn compressible_clear_tracer_zeros_smoke_but_keeps_conserved_flow_and_temperatur
         dims.vel_cells(),
     );
     let temp_sum_before: f64 = temp_before.iter().map(|c| f64::from(c[0].abs())).sum();
-    let conserved_before: Vec<[f32; 4]> = readback_vec(
-        &device,
-        &queue,
-        fluid.compressible_conserved().expect("conserved buffer"),
-        dims.vel_cells(),
-    );
+    let conserved_before: Vec<[f32; 4]> =
+        fluid.unpack_compressible_visible(&readback_vec::<[f32; 4]>(
+            &device,
+            &queue,
+            fluid.compressible_conserved().expect("conserved buffer"),
+            fluid.compressible_total_cells(),
+        ));
     let rho_max_before = conserved_before
         .iter()
         .map(|c| c[0])
@@ -723,12 +726,13 @@ fn compressible_clear_tracer_zeros_smoke_but_keeps_conserved_flow_and_temperatur
         dims.vel_cells(),
     );
     let temp_sum_after: f64 = temp_after.iter().map(|c| f64::from(c[0].abs())).sum();
-    let conserved_after: Vec<[f32; 4]> = readback_vec(
-        &device,
-        &queue,
-        fluid.compressible_conserved().expect("conserved buffer"),
-        dims.vel_cells(),
-    );
+    let conserved_after: Vec<[f32; 4]> =
+        fluid.unpack_compressible_visible(&readback_vec::<[f32; 4]>(
+            &device,
+            &queue,
+            fluid.compressible_conserved().expect("conserved buffer"),
+            fluid.compressible_total_cells(),
+        ));
     let rho_max_after = conserved_after.iter().map(|c| c[0]).fold(0.0_f32, f32::max);
     assert!(
         smoke_after <= 1e-6,

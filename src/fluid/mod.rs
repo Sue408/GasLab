@@ -230,6 +230,18 @@ impl GpuFluid {
         (self.solver_mode == SolverMode::Compressible).then(|| self.compressible.conserved.read())
     }
 
+    pub fn compressible_total_cells(&self) -> usize {
+        self.compressible.total_cells()
+    }
+
+    pub fn pack_compressible_conserved(&self, visible: &[[f32; 4]]) -> Vec<[f32; 4]> {
+        self.compressible.pack_visible_conserved(visible)
+    }
+
+    pub fn unpack_compressible_visible<T: Copy>(&self, padded: &[T]) -> Vec<T> {
+        self.compressible.unpack_visible(padded)
+    }
+
     pub fn compressible_schedule(&self) -> Option<(u32, f32)> {
         (self.solver_mode == SolverMode::Compressible).then(|| self.compressible.schedule())
     }

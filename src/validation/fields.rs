@@ -125,11 +125,11 @@ pub fn read_conserved(
     queue: &wgpu::Queue,
     fluid: &GpuFluid,
 ) -> Vec<[f32; 4]> {
-    let dims = fluid.dims();
     let buffer = fluid
         .compressible_conserved()
         .expect("compressible solver must expose its conserved buffer");
-    read_vec(device, queue, buffer, dims.vel_cells())
+    let padded: Vec<[f32; 4]> = read_vec(device, queue, buffer, fluid.compressible_total_cells());
+    fluid.unpack_compressible_visible(&padded)
 }
 
 pub fn solid_fraction_cpu(shapes: &[ShapeGpu], dims: GridDims) -> Vec<f32> {

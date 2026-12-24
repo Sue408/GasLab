@@ -17,6 +17,10 @@ struct EulerParamsUniform {
     dt_sub: f32,
     dx: f32,
     stage: u32,
+    pad: u32,
+    total_n: u32,
+    _pad0: u32,
+    _pad1: u32,
 }
 
 fn make_const_uniform(
@@ -37,6 +41,13 @@ fn make_const_uniform(
         .copy_from_slice(bytes);
     buf.unmap();
     buf
+}
+
+/// Hidden far-field stretched sponge padding (in cells per edge) outside the visible domain.
+/// Active only across Outflow boundary spans so acoustic/shock waves exit seamlessly into a
+/// stretched absorbing zone while Wall/Inflow boundaries remain exact at the visible canvas border.
+pub fn euler_pad(vel_n: u32) -> u32 {
+    (vel_n / 8).clamp(16, 32)
 }
 
 /// Resolution-scaled explicit CFL substeps & dt_sub so shockwaves stay strictly stable (CFL < 0.40)
@@ -65,6 +76,8 @@ pub struct CompressibleSolver {
     initialized: bool,
     substeps: u32,
     vel_n: u32,
+    pad: u32,
+    total_n: u32,
     dt_sub: f32,
     rk2_pipe: wgpu::ComputePipeline,
     reset_pipe: wgpu::ComputePipeline,
@@ -90,10 +103,13 @@ impl CompressibleSolver {
         emitter_buf: &wgpu::Buffer,
     ) -> Self {
         let vel_n = buffers.dims.vel_n;
+        let pad = euler_pad(vel_n);
+        let total_n = vel_n + 2 * pad;
+        let total_cells = (total_n as usize) * (total_n as usize);
         let dx = buffers.dims.dx();
         let (substeps, dt_sub) = euler_cfl_schedule(vel_n);
-        let cell_bytes = buffers.dims.vel_cells() as u64 * std::mem::size_of::<[f32; 4]>() as u64;
-        let sp_bytes = buffers.dims.vel_cells() as u64 * std::mem::size_of::<[f32; 2]>() as u64;
+        let cell_bytes = total_cells as u64 * std::mem::size_of::<[f32; 4]>() as u64;
+        let sp_bytes = total_cells as u64 * std::mem::size_of::<[f32; 2]>() as u64;
         let empty = wgpu::BufferUsages::empty();
 
         let conserved = PingPongBuffer::new(device, "euler-conserved", cell_bytes, empty);
@@ -110,6 +126,10 @@ impl CompressibleSolver {
                 dt_sub,
                 dx,
                 stage: 0,
+                pad,
+                total_n,
+                _pad0: 0,
+                _pad1: 0,
             },
         );
         let params_s1 = make_const_uniform(
@@ -120,6 +140,10 @@ impl CompressibleSolver {
                 dt_sub,
                 dx,
                 stage: 1,
+                pad,
+                total_n,
+                _pad0: 0,
+                _pad1: 0,
             },
         );
 
@@ -332,6 +356,8 @@ impl CompressibleSolver {
             initialized: false,
             substeps,
             vel_n,
+            pad,
+            total_n,
             dt_sub,
             rk2_pipe,
             reset_pipe,
@@ -352,12 +378,48 @@ impl CompressibleSolver {
         (self.substeps, self.dt_sub)
     }
 
+    pub fn total_cells(&self) -> usize {
+        (self.total_n as usize) * (self.total_n as usize)
+    }
+
+    /// Pack a `vel_n * vel_n` visible conserved grid into the padded `(vel_n + 2*pad)^2` layout,
+    /// clamping edge states into the hidden sponge border for seamless initialization.
+    pub fn pack_visible_conserved(&self, visible: &[[f32; 4]]) -> Vec<[f32; 4]> {
+        let n = self.vel_n as usize;
+        let pad = self.pad as usize;
+        let tn = self.total_n as usize;
+        assert_eq!(visible.len(), n * n);
+        let mut out = vec![[0.0; 4]; tn * tn];
+        for gy in 0..tn {
+            let j = gy.saturating_sub(pad).min(n - 1);
+            for gx in 0..tn {
+                let i = gx.saturating_sub(pad).min(n - 1);
+                out[gy * tn + gx] = visible[j * n + i];
+            }
+        }
+        out
+    }
+
+    /// Extract the central `vel_n * vel_n` visible slice from a padded buffer readback.
+    pub fn unpack_visible<T: Copy>(&self, padded: &[T]) -> Vec<T> {
+        let n = self.vel_n as usize;
+        let pad = self.pad as usize;
+        let tn = self.total_n as usize;
+        assert_eq!(padded.len(), tn * tn);
+        let mut out = Vec::with_capacity(n * n);
+        for j in 0..n {
+            let row = (j + pad) * tn + pad;
+            out.extend_from_slice(&padded[row..row + n]);
+        }
+        out
+    }
+
     pub fn outer_dt(&self) -> f32 {
         self.substeps as f32 * self.dt_sub
     }
 
     pub fn encode_reset_ambient(&mut self, encoder: &mut wgpu::CommandEncoder) {
-        let wg = self.vel_n.div_ceil(16);
+        let wg = self.total_n.div_ceil(16);
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("euler-reset-ambient"),
             timestamp_writes: None,
@@ -371,7 +433,7 @@ impl CompressibleSolver {
     }
 
     pub fn encode_clear_species(&self, encoder: &mut wgpu::CommandEncoder) {
-        let wg = self.vel_n.div_ceil(16);
+        let wg = self.total_n.div_ceil(16);
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("euler-clear-species"),
             timestamp_writes: None,
@@ -402,6 +464,7 @@ impl CompressibleSolver {
             self.encode_reset_ambient(encoder);
         }
         let wg_vel = self.vel_n.div_ceil(16);
+        let wg_total = self.total_n.div_ceil(16);
         let wg_tracer = buffers.dims.tracer_n.div_ceil(16);
         let vs = usize::from(buffers.u.is_swapped());
         let ts_idx = usize::from(buffers.tracer.is_swapped());
@@ -461,9 +524,9 @@ impl CompressibleSolver {
             for _ in 0..self.substeps {
                 let es = usize::from(self.conserved.is_swapped());
                 pass.set_bind_group(0, &self.rk2_stage0_bgs[es], &[]);
-                pass.dispatch_workgroups(wg_vel, wg_vel, 1);
+                pass.dispatch_workgroups(wg_total, wg_total, 1);
                 pass.set_bind_group(0, &self.rk2_stage1_bgs[es], &[]);
-                pass.dispatch_workgroups(wg_vel, wg_vel, 1);
+                pass.dispatch_workgroups(wg_total, wg_total, 1);
                 self.conserved.swap();
                 self.species.swap();
             }
