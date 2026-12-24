@@ -384,7 +384,7 @@ fn main() {
             p2 / 25.0
         );
         println!(
-            "Also: solver domain is square [0,1]^2 vs classic [0,4]x[0,1]; follow-up requires lifting/validating state clamps (BUG-18) before a standard DMR run."
+            "Also: solver domain is square [0,1]^2 vs classic [0,4]x[0,1]; follow-up requires lifting/validating state clamps before a standard DMR run (see TODO.md)."
         );
     }
 }
