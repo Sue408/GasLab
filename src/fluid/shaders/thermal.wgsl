@@ -203,8 +203,8 @@ fn temp_diffuse(@builtin(global_invocation_id) gid: vec3<u32>) {
     let cr = select(cur, diff_src[j * n + ip], solid_fraction[j * n + ip] < params.full_solid);
     let cu = select(cur, diff_src[jm * n + i], solid_fraction[jm * n + i] < params.full_solid);
     let cd = select(cur, diff_src[jp * n + i], solid_fraction[jp * n + i] < params.full_solid);
-    let nbs = (cl + cr) + (cu + cd);
-    let lap = nbs - 4.0 * cur;
+    // Pairwise differences avoid catastrophic cancellation in the explicit Laplacian (f32).
+    let lap = ((cl - cur) + (cr - cur)) + ((cu - cur) + (cd - cur));
     let sub = f32(max(params.diff_substeps, 1u));
     let inv_dx2 = 1.0 / (params.dx * params.dx * sub);
     let alpha_t = params.thermal_diff * params.dt * inv_dx2;

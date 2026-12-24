@@ -1,6 +1,15 @@
 //! Shared headless GPU helper for tests and benchmark-support diagnostics.
 
 pub(crate) fn create_headless_device() -> (wgpu::Device, wgpu::Queue) {
+    create_headless_device_with_f16(true)
+}
+
+/// Device with adapter features left disabled, for non-f16 fallback-path tests.
+pub(crate) fn create_headless_device_without_f16() -> (wgpu::Device, wgpu::Queue) {
+    create_headless_device_with_f16(false)
+}
+
+fn create_headless_device_with_f16(enable_f16: bool) -> (wgpu::Device, wgpu::Queue) {
     let use_fallback = std::env::var("GASLAB_TEST_ADAPTER")
         .map(|v| {
             matches!(
@@ -24,7 +33,7 @@ pub(crate) fn create_headless_device() -> (wgpu::Device, wgpu::Queue) {
     .expect("headless GPU adapter required for tests (set GASLAB_TEST_ADAPTER=fallback for software fallback)");
 
     let mut required_features = wgpu::Features::empty();
-    if adapter.features().contains(wgpu::Features::SHADER_F16) {
+    if enable_f16 && adapter.features().contains(wgpu::Features::SHADER_F16) {
         required_features |= wgpu::Features::SHADER_F16;
     }
     pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {

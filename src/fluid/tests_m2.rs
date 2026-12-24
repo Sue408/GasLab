@@ -169,3 +169,37 @@ fn sources_pass_activity_includes_emitter_only_work() {
     fluid.emitter_tracer = true;
     assert!(fluid.sources_pass_active(false));
 }
+
+#[test]
+fn tracer_and_solid_steps_do_not_require_shader_f16() {
+    let (device, queue) = crate::test_support::create_headless_device_without_f16();
+    let dims = GridDims::new(64, 64);
+    let mut fluid = GpuFluid::new(&device, dims);
+    assert!(!fluid.f16_supported());
+    let shapes = [crate::fluid::solid::ShapeGpu::circle(0.30, 0.50, 0.06)];
+    let emitter =
+        crate::fluid::emitter::EmitterGpu::smoke([0.50, 0.50], 0.06, 0.9, [0.8, 0.0, 0.0]);
+    fluid.write_solid_uniform(&queue, FIXED_DT, 0.02, &shapes, None);
+    fluid.write_emitter_uniform(&queue, FIXED_DT, &[emitter]);
+    fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.0, 0.0, SourceUniform::default());
+    let mut enc = device.create_command_encoder(&Default::default());
+    for _ in 0..3 {
+        fluid.encode_step(&mut enc, 0.0, 0.0, false);
+    }
+    queue.submit(std::iter::once(enc.finish()));
+    let tracer: Vec<[f32; 4]> = readback_vec(
+        &device,
+        &queue,
+        fluid.buffers.tracer.read(),
+        dims.tracer_cells(),
+    );
+    let smoke: f64 = tracer.iter().map(|c| f64::from(c[3])).sum();
+    assert!(smoke > 1e-3 && smoke.is_finite(), "smoke={smoke}");
+    let solid: Vec<f32> = readback_vec(
+        &device,
+        &queue,
+        &fluid.buffers.solid_fraction,
+        dims.vel_cells(),
+    );
+    assert!(solid.iter().any(|&s| s >= 0.98));
+}

@@ -76,7 +76,7 @@ impl GpuFluid {
         if self.solid_active {
             let vs = self.vel_swap_index();
             let ts_idx = self.tracer_swap_index();
-            let f16 = use_f16.then_some(self.solid.f16.as_ref().expect("f16 solid pipelines"));
+            let f16 = use_f16.then(|| self.solid.f16.as_ref().expect("f16 solid pipelines"));
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("advance-solid-pass"),
                 timestamp_writes: ts_w(0),
@@ -147,7 +147,7 @@ impl GpuFluid {
                 timestamp_writes: ts_w(9),
             });
             if let Some(f16) =
-                use_f16.then_some(self.pipelines.dye_f16.as_ref().expect("f16 dye pipelines"))
+                use_f16.then(|| self.pipelines.dye_f16.as_ref().expect("f16 dye pipelines"))
             {
                 pass.set_bind_group(0, &f16.bgs[vs][ts_idx], &[]);
                 if self.tracer_single_pass {
@@ -190,7 +190,7 @@ impl GpuFluid {
                 timestamp_writes: ts_w(10),
             });
             if let Some(f16) =
-                use_f16.then_some(self.solid.f16.as_ref().expect("f16 solid pipelines"))
+                use_f16.then(|| self.solid.f16.as_ref().expect("f16 solid pipelines"))
             {
                 pass.set_bind_group(0, &f16.bgs[vs][ts_idx], &[]);
                 pass.set_pipeline(&f16.cleanup_vel_fields);
@@ -219,6 +219,26 @@ impl GpuFluid {
             self.buffers.u.is_swapped(),
             self.buffers.temperature.is_swapped()
         );
+    }
+
+    /// Projects the current MAC velocity without advection or scalar updates.
+    /// Used by analytical wall-projection validation and tests.
+    pub fn encode_projection_only(&mut self, encoder: &mut wgpu::CommandEncoder) {
+        assert_eq!(
+            self.solver_mode,
+            SolverMode::Incompressible,
+            "projection-only requires the incompressible solver"
+        );
+        self.incompressible.encode_projection_only(
+            encoder,
+            &self.buffers,
+            &self.pipelines,
+            self.pressure_solver,
+            self.rbgs_iters,
+        );
+        self.encode_reduce_with_ts(encoder, None);
+        self.incompressible
+            .encode_subtract_mean_p(encoder, &self.buffers, &self.pipelines, None);
     }
 
     pub fn encode_reduce(&self, encoder: &mut wgpu::CommandEncoder) {
