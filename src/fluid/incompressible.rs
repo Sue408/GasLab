@@ -335,67 +335,16 @@ impl IncompressibleSolver {
             });
         }
 
-        // 4. Optional vorticity confinement force + boundaries + divergence
-        {
-            let vs = usize::from(buffers.u.is_swapped());
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("pre-project-pass"),
-                timestamp_writes: ts_w(5),
-            });
-            pass.set_bind_group(0, &pipelines.project_bgs[vs], &[]);
-            if args.vorticity_eps > 0.0 {
-                pass.set_pipeline(&pipelines.compute_vorticity);
-                pass.dispatch_workgroups(wg_vel, wg_vel, 1);
-                pass.set_pipeline(&pipelines.apply_vorticity_faces);
-                pass.dispatch_workgroups(wg_vel_faces, wg_vel_faces, 1);
-            }
-            pass.set_pipeline(&pipelines.enforce_boundaries);
-            pass.dispatch_workgroups(wg_vel_faces, wg_vel_faces, 1);
-            pass.set_pipeline(&pipelines.compute_divergence);
-            pass.dispatch_workgroups(wg_vel, wg_vel, 1);
-        }
-
-        // 5. Pressure solve (symmetric Multigrid V-cycles or alternating Red-Black SOR)
-        {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("pressure-solve-pass"),
-                timestamp_writes: ts_w(6),
-            });
-            match args.pressure_solver {
-                PressureSolverKind::Multigrid => {
-                    self.multigrid.encode_solve(&mut pass);
-                }
-                PressureSolverKind::Rbgs => {
-                    let (p0, p1) = if self.rbgs_flip {
-                        (&pipelines.rbgs_black, &pipelines.rbgs_red)
-                    } else {
-                        (&pipelines.rbgs_red, &pipelines.rbgs_black)
-                    };
-                    self.rbgs_flip = !self.rbgs_flip;
-                    pass.set_bind_group(0, &pipelines.rbgs_bg, &[]);
-                    for _ in 0..args.rbgs_iters {
-                        pass.set_pipeline(p0);
-                        pass.dispatch_workgroups(wg_vel, wg_vel, 1);
-                        pass.set_pipeline(p1);
-                        pass.dispatch_workgroups(wg_vel, wg_vel, 1);
-                    }
-                }
-            }
-        }
-
-        // 6. Subtract pressure gradient + post-projection vorticity
-        {
-            let vs = usize::from(buffers.u.is_swapped());
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("post-project-pass"),
-                timestamp_writes: ts_w(7),
-            });
-            pass.set_bind_group(0, &pipelines.project_bgs[vs], &[]);
-            pass.set_pipeline(&pipelines.subtract_gradient);
-            pass.dispatch_workgroups(wg_vel_faces, wg_vel_faces, 1);
-            pass.set_pipeline(&pipelines.compute_vorticity);
-            pass.dispatch_workgroups(wg_vel, wg_vel, 1);
-        }
+        // 4-6. Optional vorticity confinement + boundaries + projection + post-projection vorticity
+        self.encode_projection(
+            encoder,
+            buffers,
+            pipelines,
+            args.pressure_solver,
+            args.rbgs_iters,
+            args.vorticity_eps,
+            ts,
+        );
 
         // 7. Temperature & fuel MacCormack advection + Low-Mach combustion -> swap temperature
         {
@@ -423,6 +372,102 @@ impl IncompressibleSolver {
             }
         }
         buffers.temperature.swap();
+    }
+
+    pub fn encode_projection_only(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        buffers: &FluidBuffers,
+        pipelines: &FluidPipelines,
+        pressure_solver: PressureSolverKind,
+        rbgs_iters: u32,
+    ) {
+        self.encode_projection(
+            encoder,
+            buffers,
+            pipelines,
+            pressure_solver,
+            rbgs_iters,
+            0.0,
+            None,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn encode_projection(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        buffers: &FluidBuffers,
+        pipelines: &FluidPipelines,
+        pressure_solver: PressureSolverKind,
+        rbgs_iters: u32,
+        vorticity_eps: f32,
+        ts: Option<StepTsWriter<'_>>,
+    ) {
+        let dims = buffers.dims;
+        let wg_vel = dims.vel_n.div_ceil(16);
+        let wg_vel_faces = (dims.vel_n + 1).div_ceil(16);
+        let ts_w = |slot: u32| ts.map(|t| t.compute_writes(slot));
+
+        // Boundaries + divergence (and optional vorticity confinement force).
+        {
+            let vs = usize::from(buffers.u.is_swapped());
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("pre-project-pass"),
+                timestamp_writes: ts_w(5),
+            });
+            pass.set_bind_group(0, &pipelines.project_bgs[vs], &[]);
+            if vorticity_eps > 0.0 {
+                pass.set_pipeline(&pipelines.compute_vorticity);
+                pass.dispatch_workgroups(wg_vel, wg_vel, 1);
+                pass.set_pipeline(&pipelines.apply_vorticity_faces);
+                pass.dispatch_workgroups(wg_vel_faces, wg_vel_faces, 1);
+            }
+            pass.set_pipeline(&pipelines.enforce_boundaries);
+            pass.dispatch_workgroups(wg_vel_faces, wg_vel_faces, 1);
+            pass.set_pipeline(&pipelines.compute_divergence);
+            pass.dispatch_workgroups(wg_vel, wg_vel, 1);
+        }
+
+        // Pressure solve (symmetric Multigrid V-cycles or alternating Red-Black SOR).
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("pressure-solve-pass"),
+                timestamp_writes: ts_w(6),
+            });
+            match pressure_solver {
+                PressureSolverKind::Multigrid => self.multigrid.encode_solve(&mut pass),
+                PressureSolverKind::Rbgs => {
+                    let (p0, p1) = if self.rbgs_flip {
+                        (&pipelines.rbgs_black, &pipelines.rbgs_red)
+                    } else {
+                        (&pipelines.rbgs_red, &pipelines.rbgs_black)
+                    };
+                    self.rbgs_flip = !self.rbgs_flip;
+                    pass.set_bind_group(0, &pipelines.rbgs_bg, &[]);
+                    for _ in 0..rbgs_iters {
+                        pass.set_pipeline(p0);
+                        pass.dispatch_workgroups(wg_vel, wg_vel, 1);
+                        pass.set_pipeline(p1);
+                        pass.dispatch_workgroups(wg_vel, wg_vel, 1);
+                    }
+                }
+            }
+        }
+
+        // Subtract pressure gradient + post-projection vorticity.
+        {
+            let vs = usize::from(buffers.u.is_swapped());
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("post-project-pass"),
+                timestamp_writes: ts_w(7),
+            });
+            pass.set_bind_group(0, &pipelines.project_bgs[vs], &[]);
+            pass.set_pipeline(&pipelines.subtract_gradient);
+            pass.dispatch_workgroups(wg_vel_faces, wg_vel_faces, 1);
+            pass.set_pipeline(&pipelines.compute_vorticity);
+            pass.dispatch_workgroups(wg_vel, wg_vel, 1);
+        }
     }
 
     pub fn encode_subtract_mean_p(

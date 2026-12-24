@@ -16,3 +16,4 @@ pub mod session;
 mod test_support;
 pub mod tool;
 pub mod ui;
+pub mod validation;
