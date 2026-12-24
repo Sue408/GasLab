@@ -292,7 +292,8 @@ pub fn draw_floating_dock(
                         ui.set_min_width(214.0);
                         ui.set_max_width(214.0);
                         ui.spacing_mut().item_spacing.y = 2.0;
-                        let items: [(&str, &str, UiAction); 6] = [
+                        let items: [(&str, &str, UiAction); 7] = [
+                            ("Reset all fields", "F", UiAction::ClearAllFields),
                             ("Clear smoke & fuel", "C", UiAction::ClearTracer),
                             ("Reset flow & pressure", "V", UiAction::ClearFlow),
                             (
@@ -308,7 +309,20 @@ pub fn draw_floating_dock(
                             ("Reset boundaries", "B", UiAction::ResetBoundaries),
                             ("Clear emitters", "E", UiAction::ClearEmitters),
                         ];
-                        for (label, key, act) in items {
+                        for (idx, (label, key, act)) in items.into_iter().enumerate() {
+                            if idx == 1 || idx == 4 {
+                                let (sep_r, _) = ui.allocate_exact_size(
+                                    vec2(ui.available_width(), 5.0),
+                                    Sense::hover(),
+                                );
+                                ui.painter().line_segment(
+                                    [
+                                        pos2(sep_r.min.x + 8.0, sep_r.center().y),
+                                        pos2(sep_r.max.x - 8.0, sep_r.center().y),
+                                    ],
+                                    Stroke::new(1.0, pal.hairline),
+                                );
+                            }
                             let (r, resp) = ui.allocate_exact_size(
                                 vec2(ui.available_width(), 32.0),
                                 Sense::click(),

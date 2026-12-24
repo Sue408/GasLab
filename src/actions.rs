@@ -223,8 +223,27 @@ pub fn apply_ui_action(action: UiAction, c: &mut ActionCtx<'_>) -> bool {
     match action {
         UiAction::SwapDiagSlot(slot) => c.views.swap_with_main(slot),
         UiAction::RestoreTracer => c.views.restore_tracer(),
+        UiAction::ClearAllFields => {
+            c.pending.tracer = true;
+            c.pending.flow = true;
+            c.pending.temperature = true;
+            c.ui.show_toast("Reset all fields · obstacles & vents kept");
+        }
         UiAction::ClearTracer => c.pending.tracer = true,
-        UiAction::ClearFlow => c.pending.flow = true,
+        UiAction::ClearFlow => {
+            c.pending.flow = true;
+            let active_drivers = c.sim.solver_mode == SolverMode::Incompressible
+                && (c.sim.buoyancy > 0.05
+                    || c.scene.boundary.has_inflow()
+                    || !c.scene.emitters.is_empty());
+            if active_drivers {
+                c.ui.show_toast(
+                    "Flow zeroed · active heat/jets keep driving (F resets all fields)",
+                );
+            } else {
+                c.ui.show_toast("Reset flow & pressure");
+            }
+        }
         UiAction::ClearTemperature => c.pending.temperature = true,
         UiAction::ClearSolids => c.pending.solids = true,
         UiAction::ResetBoundaries => c.pending.boundaries = true,
@@ -420,8 +439,13 @@ pub fn handle_key_code(code: KeyCode, mods: ModifiersState, c: &mut ActionCtx<'_
         KeyCode::Digit5 => select_tool(c, ToolKind::Boundary),
         KeyCode::Digit6 => select_tool(c, ToolKind::Emitter),
         KeyCode::Digit0 => c.views.restore_tracer(),
+        KeyCode::KeyF => {
+            let _ = apply_ui_action(UiAction::ClearAllFields, c);
+        }
         KeyCode::KeyC => c.pending.tracer = true,
-        KeyCode::KeyV => c.pending.flow = true,
+        KeyCode::KeyV => {
+            let _ = apply_ui_action(UiAction::ClearFlow, c);
+        }
         KeyCode::KeyH => {
             c.pending.temperature = true;
             let msg = if c.sim.solver_mode == SolverMode::Compressible {

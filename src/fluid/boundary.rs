@@ -185,6 +185,39 @@ impl BoundaryConfig {
         }
     }
 
+    /// Open-air lab bench: Top, Left, and Right are open ambient outflow/entrainment edges;
+    /// only the Bottom edge acts as a solid bench surface.
+    pub fn open_lab_bench() -> Self {
+        Self {
+            ports: vec![
+                BoundaryPort {
+                    edge: BoundaryEdge::Top,
+                    b0: 0,
+                    b1: EDGE_BINS_U8,
+                    kind: BoundaryKind::Outflow,
+                    speed: 0.0,
+                    inflow_mode: InflowMode::default(),
+                },
+                BoundaryPort {
+                    edge: BoundaryEdge::Left,
+                    b0: 0,
+                    b1: EDGE_BINS_U8,
+                    kind: BoundaryKind::Outflow,
+                    speed: 0.0,
+                    inflow_mode: InflowMode::default(),
+                },
+                BoundaryPort {
+                    edge: BoundaryEdge::Right,
+                    b0: 0,
+                    b1: EDGE_BINS_U8,
+                    kind: BoundaryKind::Outflow,
+                    speed: 0.0,
+                    inflow_mode: InflowMode::default(),
+                },
+            ],
+        }
+    }
+
     pub fn has_outflow(&self) -> bool {
         self.ports.iter().any(|p| p.kind == BoundaryKind::Outflow)
     }

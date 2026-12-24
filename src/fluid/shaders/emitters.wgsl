@@ -189,13 +189,17 @@ fn apply_emitter_temp(@builtin(global_invocation_id) gid: vec3<u32>) {
         if has_heat {
             // Target-bounded thermal relaxation:
             //   heat < 0: cooling emitter down to -100 °C (-24 T_sim)
-            //   heat > 0: heater / pilot igniter (heat >= 1.15 exceeds 300 °C ignition threshold)
+            //   0 < heat <= 1.0: gentle heater / warm plume (below auto-ignition unless pushed higher)
+            //   heat > 1.0: high-coupling pilot igniter / glow plug (550..1120 °C) so fast fuel streams
+            //               ignite reliably in the flameholder wake while preserving high-speed blowout.
+            let pilot = smoothstep(0.95, 1.45, heat);
             let target_t = select(
-                clamp(heat * 52.0, 0.0, min(params.temp_max, 200.0)),
+                clamp(heat * 55.0 + pilot * 65.0, 0.0, min(params.temp_max, 220.0)),
                 clamp(heat * 5.0, -24.0, 0.0),
                 heat < 0.0,
             );
-            let alpha = 1.0 - exp(-18.0 * w * em.dt);
+            let rate = select(mix(22.0, 68.0, pilot), 20.0, heat < 0.0);
+            let alpha = 1.0 - exp(-rate * w * em.dt);
             if (heat > 0.0 && cell.x < target_t) || (heat < 0.0 && cell.x > target_t) {
                 cell.x = mix(cell.x, target_t, alpha);
             }

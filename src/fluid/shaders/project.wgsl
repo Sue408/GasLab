@@ -238,18 +238,60 @@ fn compute_vorticity(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
 
-    let im = select(0u, i - 1u, i > 0u);
-    let ip = min(i + 1u, n - 1u);
-    let jm = select(0u, j - 1u, j > 0u);
-    let jp = min(j + 1u, n - 1u);
+    // Use fluid-side one-sided differences adjacent to solid obstacles so zeroed interior
+    // velocities do not manufacture artificial 1-cell shear spikes along walls.
+    let raw_im = select(0u, i - 1u, i > 0u);
+    let raw_ip = min(i + 1u, n - 1u);
+    let raw_jm = select(0u, j - 1u, j > 0u);
+    let raw_jp = min(j + 1u, n - 1u);
 
-    let dv_dx = (cell_v(ip, j) - cell_v(im, j)) / (f32(ip - im) * params.dx);
-    let du_dy = (cell_u(i, jp) - cell_u(i, jm)) / (f32(jp - jm) * params.dx);
+    let im = select(raw_im, i, is_solid(raw_im, j));
+    let ip = select(raw_ip, i, is_solid(raw_ip, j));
+    let jm = select(raw_jm, j, is_solid(i, raw_jm));
+    let jp = select(raw_jp, j, is_solid(i, raw_jp));
+
+    let dv_dx = select(
+        0.0,
+        (cell_v(ip, j) - cell_v(im, j)) / (f32(ip - im) * params.dx),
+        ip > im,
+    );
+    let du_dy = select(
+        0.0,
+        (cell_u(i, jp) - cell_u(i, jm)) / (f32(jp - jm) * params.dx),
+        jp > jm,
+    );
     omega_field[idx] = dv_dx - du_dy;
 }
 
+// Symmetric wall-proximity attenuation for vorticity confinement:
+// suppresses artificial curl injection within 1-2 cells of solid obstacles while keeping
+// bit-exact mirror symmetry in both X and Y.
+fn solid_vort_atten(cx: u32, cy: u32, n: u32) -> f32 {
+    let xi = i32(cx);
+    let yi = i32(cy);
+    let ni = i32(n);
+    var near1 = 0.0;
+    var near2 = 0.0;
+    for (var dy = -2; dy <= 2; dy += 1) {
+        let ny = clamp(yi + dy, 0, ni - 1);
+        for (var dx = -2; dx <= 2; dx += 1) {
+            let nx = clamp(xi + dx, 0, ni - 1);
+            let s = solid_fraction[u32(ny) * n + u32(nx)];
+            if abs(dx) <= 1 && abs(dy) <= 1 {
+                near1 = max(near1, s);
+            } else {
+                near2 = max(near2, s);
+            }
+        }
+    }
+    let f1 = 1.0 - smoothstep(0.05, 0.35, near1);
+    let f2 = 1.0 - 0.65 * smoothstep(0.15, 0.70, near2);
+    return f1 * f2;
+}
+
+// Split into u and v dispatches so neither reads faces being concurrently written by neighbor threads.
 @compute @workgroup_size(16, 16)
-fn apply_vorticity_faces(@builtin(global_invocation_id) gid: vec3<u32>) {
+fn apply_vorticity_u(@builtin(global_invocation_id) gid: vec3<u32>) {
     if params.vorticity_eps <= 0.0 {
         return;
     }
@@ -257,12 +299,13 @@ fn apply_vorticity_faces(@builtin(global_invocation_id) gid: vec3<u32>) {
     let i = gid.x;
     let j = gid.y;
 
-    // Skip the 1-cell border margin so artificial vorticity confinement never amplifies open-boundary shear.
-    // Smoothly attenuate by local speed and gradient regularization to prevent 2-cell speckles in creeping flow.
+    // Skip the 1-cell border margin and damp near solid obstacles so artificial vorticity
+    // confinement never amplifies wall or open-boundary shear into numerical jitter.
     if i > 1u && i + 1u < n && j > 1u && j + 2u < n && !is_solid(i - 1u, j) && !is_solid(i, j) {
         let u_idx = j * (n + 1u) + i;
         let spd = length(vec2<f32>(u_field[u_idx], 0.5 * (cell_v(i - 1u, j) + cell_v(i, j))));
-        let gate = smoothstep(0.015, 0.12, spd);
+        let wall_w = min(solid_vort_atten(i - 1u, j, n), solid_vort_atten(i, j, n));
+        let gate = smoothstep(0.015, 0.12, spd) * wall_w;
         if gate > 0.0 {
             var fx_terms = vec2<f32>(0.0, 0.0);
             for (var k = 0u; k < 2u; k += 1u) {
@@ -281,11 +324,22 @@ fn apply_vorticity_faces(@builtin(global_invocation_id) gid: vec3<u32>) {
             u_field[u_idx] += params.vorticity_eps * gate * params.dx * fx * params.dt;
         }
     }
+}
+
+@compute @workgroup_size(16, 16)
+fn apply_vorticity_v(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if params.vorticity_eps <= 0.0 {
+        return;
+    }
+    let n = params.vel_n;
+    let i = gid.x;
+    let j = gid.y;
 
     if i > 1u && i + 2u < n && j > 1u && j + 1u < n && !is_solid(i, j - 1u) && !is_solid(i, j) {
         let v_idx = j * n + i;
         let spd = length(vec2<f32>(0.5 * (cell_u(i, j - 1u) + cell_u(i, j)), v_field[v_idx]));
-        let gate = smoothstep(0.015, 0.12, spd);
+        let wall_w = min(solid_vort_atten(i, j - 1u, n), solid_vort_atten(i, j, n));
+        let gate = smoothstep(0.015, 0.12, spd) * wall_w;
         if gate > 0.0 {
             var fy = 0.0;
             for (var k = 0u; k < 2u; k += 1u) {

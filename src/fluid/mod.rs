@@ -257,13 +257,21 @@ impl GpuFluid {
                 encoder,
                 self.buffers.dims.vel_n,
                 self.vel_swap_index(),
-                true,
+                thermal::ThermalClearKind::Fuel,
             );
         }
     }
 
     pub fn clear_flow(&mut self, encoder: &mut wgpu::CommandEncoder) {
         self.buffers.clear_flow(encoder);
+        if self.solver_mode == SolverMode::Incompressible {
+            self.incompressible.clear_channel(
+                encoder,
+                self.buffers.dims.vel_n,
+                self.vel_swap_index(),
+                thermal::ThermalClearKind::BurnRate,
+            );
+        }
         self.compressible.encode_reset_ambient(encoder);
     }
 
@@ -273,7 +281,7 @@ impl GpuFluid {
                 encoder,
                 self.buffers.dims.vel_n,
                 self.vel_swap_index(),
-                false,
+                thermal::ThermalClearKind::Temp,
             );
         } else {
             self.buffers.clear_flow(encoder);

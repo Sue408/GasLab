@@ -233,6 +233,7 @@ pub enum SceneAction {
 pub enum UiAction {
     SwapDiagSlot(usize),
     RestoreTracer,
+    ClearAllFields,
     ClearTracer,
     ClearFlow,
     ClearTemperature,

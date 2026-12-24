@@ -7,7 +7,7 @@ use crate::fluid::pipelines::{
     uniform_entry,
 };
 use crate::fluid::solid::SolidPipelines;
-use crate::fluid::thermal::ThermalPipelines;
+use crate::fluid::thermal::{ThermalClearKind, ThermalPipelines};
 use crate::gpu::buffers::create_zeroed_storage_buffer;
 use crate::gpu::profiler::StepTsWriter;
 
@@ -138,10 +138,10 @@ impl IncompressibleSolver {
         encoder: &mut wgpu::CommandEncoder,
         vel_n: u32,
         vel_swap_idx: usize,
-        clear_fuel: bool,
+        kind: ThermalClearKind,
     ) {
         self.thermal
-            .encode_clear_channel(encoder, vel_n, vel_swap_idx, clear_fuel);
+            .encode_clear_channel(encoder, vel_n, vel_swap_idx, kind);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -258,10 +258,12 @@ impl IncompressibleSolver {
             pass.dispatch_workgroups(wg_vel_faces, wg_vel, 1);
             pass.set_pipeline(&pipelines.advect_v_forward);
             pass.dispatch_workgroups(wg_vel, wg_vel_faces, 1);
+            pass.set_bind_group(0, &pipelines.advect_vel_bwd_bgs[vs], &[]);
             pass.set_pipeline(&pipelines.advect_u_backward);
             pass.dispatch_workgroups(wg_vel_faces, wg_vel, 1);
             pass.set_pipeline(&pipelines.advect_v_backward);
             pass.dispatch_workgroups(wg_vel, wg_vel_faces, 1);
+            pass.set_bind_group(0, &pipelines.advect_vel_bgs[vs], &[]);
             pass.set_pipeline(&pipelines.advect_u_combine);
             pass.dispatch_workgroups(wg_vel_faces, wg_vel, 1);
             pass.set_pipeline(&pipelines.advect_v_combine);
@@ -428,8 +430,10 @@ impl IncompressibleSolver {
             if vorticity_eps > 0.0 {
                 pass.set_pipeline(&pipelines.compute_vorticity);
                 pass.dispatch_workgroups(wg_vel, wg_vel, 1);
-                pass.set_pipeline(&pipelines.apply_vorticity_faces);
-                pass.dispatch_workgroups(wg_vel_faces, wg_vel_faces, 1);
+                pass.set_pipeline(&pipelines.apply_vorticity_u);
+                pass.dispatch_workgroups(wg_vel_faces, wg_vel, 1);
+                pass.set_pipeline(&pipelines.apply_vorticity_v);
+                pass.dispatch_workgroups(wg_vel, wg_vel_faces, 1);
             }
             pass.set_pipeline(&pipelines.enforce_boundaries);
             pass.dispatch_workgroups(wg_vel_faces, wg_vel_faces, 1);

@@ -14,7 +14,8 @@ pub struct FluidPipelines {
     pub compute_divergence: wgpu::ComputePipeline,
     pub subtract_gradient: wgpu::ComputePipeline,
     pub compute_vorticity: wgpu::ComputePipeline,
-    pub apply_vorticity_faces: wgpu::ComputePipeline,
+    pub apply_vorticity_u: wgpu::ComputePipeline,
+    pub apply_vorticity_v: wgpu::ComputePipeline,
     pub subtract_mean_p: wgpu::ComputePipeline,
     pub rbgs_red: wgpu::ComputePipeline,
     pub rbgs_black: wgpu::ComputePipeline,
@@ -25,6 +26,7 @@ pub struct FluidPipelines {
 
     pub sources_bgs: [[wgpu::BindGroup; 2]; 2],
     pub advect_vel_bgs: [wgpu::BindGroup; 2],
+    pub advect_vel_bwd_bgs: [wgpu::BindGroup; 2],
     pub project_bgs: [wgpu::BindGroup; 2],
     pub rbgs_bg: wgpu::BindGroup,
     pub dye_bgs: [[wgpu::BindGroup; 2]; 2],
@@ -212,7 +214,7 @@ impl FluidPipelines {
             })
         });
 
-        // 2. Advect velocity (symmetric 2nd-order MacCormack; u_out/v_out hold forward hat in-place)
+        // 2. Advect velocity (symmetric 2nd-order MacCormack with explicit read/read_write barrier transitions)
         let advect_bgl = make_bgl(
             device,
             "advect-vel-bgl",
@@ -222,6 +224,21 @@ impl FluidPipelines {
                 storage_entry(2, true),
                 storage_entry(3, false),
                 storage_entry(4, false),
+                storage_entry(5, true),
+                storage_entry(6, true),
+                storage_entry(7, true),
+                uniform_entry(8),
+            ],
+        );
+        let advect_bwd_bgl = make_bgl(
+            device,
+            "advect-vel-bwd-bgl",
+            &[
+                uniform_entry(0),
+                storage_entry(1, true),
+                storage_entry(2, true),
+                storage_entry(3, true),
+                storage_entry(4, true),
                 storage_entry(5, false),
                 storage_entry(6, false),
                 storage_entry(7, true),
@@ -232,6 +249,11 @@ impl FluidPipelines {
             crate::fluid::with_sym_sample(include_str!("shaders/advect_velocity.wgsl"));
         let advect_mod = make_wgsl(device, "advect-vel-shader", &advect_src);
         let advect_pl = make_pl(device, "advect-vel-pl", &[Some(&advect_bgl)]);
+        let advect_bwd_src =
+            crate::fluid::with_sym_sample(include_str!("shaders/advect_velocity_bwd.wgsl"));
+        let advect_bwd_mod = make_wgsl(device, "advect-vel-bwd-shader", &advect_bwd_src);
+        let advect_bwd_pl = make_pl(device, "advect-vel-bwd-pl", &[Some(&advect_bwd_bgl)]);
+
         let advect_u_forward = make_compute(
             device,
             "advect-u-fwd",
@@ -249,15 +271,15 @@ impl FluidPipelines {
         let advect_u_backward = make_compute(
             device,
             "advect-u-bwd",
-            &advect_pl,
-            &advect_mod,
+            &advect_bwd_pl,
+            &advect_bwd_mod,
             "advect_u_backward",
         );
         let advect_v_backward = make_compute(
             device,
             "advect-v-bwd",
-            &advect_pl,
-            &advect_mod,
+            &advect_bwd_pl,
+            &advect_bwd_mod,
             "advect_v_backward",
         );
         let advect_u_combine = make_compute(
@@ -280,6 +302,25 @@ impl FluidPipelines {
                 device,
                 "advect-vel-bg",
                 &advect_bgl,
+                &[
+                    buf_entry(0, params_buf),
+                    buf_entry(1, u_pair[vs]),
+                    buf_entry(2, v_pair[vs]),
+                    buf_entry(3, u_pair[dst]),
+                    buf_entry(4, v_pair[dst]),
+                    buf_entry(5, &buffers.u_back),
+                    buf_entry(6, &buffers.v_back),
+                    buf_entry(7, solid),
+                    buf_entry(8, bc_buf),
+                ],
+            )
+        });
+        let advect_vel_bwd_bgs = std::array::from_fn(|vs| {
+            let dst = 1 - vs;
+            make_bg(
+                device,
+                "advect-vel-bwd-bg",
+                &advect_bwd_bgl,
                 &[
                     buf_entry(0, params_buf),
                     buf_entry(1, u_pair[vs]),
@@ -345,12 +386,19 @@ impl FluidPipelines {
             &project_mod,
             "compute_vorticity",
         );
-        let apply_vorticity_faces = make_compute(
+        let apply_vorticity_u = make_compute(
             device,
-            "apply-vorticity-faces",
+            "apply-vorticity-u",
             &project_pl,
             &project_mod,
-            "apply_vorticity_faces",
+            "apply_vorticity_u",
+        );
+        let apply_vorticity_v = make_compute(
+            device,
+            "apply-vorticity-v",
+            &project_pl,
+            &project_mod,
+            "apply_vorticity_v",
         );
         let subtract_mean_p = make_compute(
             device,
@@ -594,7 +642,8 @@ impl FluidPipelines {
             compute_divergence,
             subtract_gradient,
             compute_vorticity,
-            apply_vorticity_faces,
+            apply_vorticity_u,
+            apply_vorticity_v,
             subtract_mean_p,
             rbgs_red,
             rbgs_black,
@@ -604,6 +653,7 @@ impl FluidPipelines {
             dye_single,
             sources_bgs,
             advect_vel_bgs,
+            advect_vel_bwd_bgs,
             project_bgs,
             rbgs_bg,
             dye_bgs,

@@ -193,10 +193,10 @@ fn temp_maccormack_combine(@builtin(global_invocation_id) gid: vec3<u32>) {
     let o2_avail = max(1.0 - d_o2, 0.0);
     var burn_rate = 0.0;
     if f_val > 1e-4 && o2_avail > 0.02 && t_val > T_IGNITION {
-        let ign = smoothstep(T_IGNITION, T_IGNITION + 24.0, t_val);
+        let ign = smoothstep(T_IGNITION, T_IGNITION + 18.0, t_val);
         let o2_lim = smoothstep(0.02, 0.20, o2_avail);
         let max_df_by_o2 = o2_avail / O2_STOICH;
-        let df = min(min(f_val, max_df_by_o2), (6.8 * ign * o2_lim * f_val) * params.dt);
+        let df = min(min(f_val, max_df_by_o2), (9.5 * ign * o2_lim * f_val) * params.dt);
         f_val = max(0.0, f_val - df);
         d_o2 = clamp(d_o2 + df * O2_STOICH, 0.0, 1.0);
         burn_rate = df / max(params.dt, 1e-5);
@@ -267,4 +267,15 @@ fn clear_fuel_channel(@builtin(global_invocation_id) gid: vec3<u32>) {
     let idx = gid.y * n + gid.x;
     let cur = temp_out[idx];
     temp_out[idx] = vec4<f32>(cur.x, 0.0, 0.0, 0.0);
+}
+
+@compute @workgroup_size(16, 16)
+fn clear_burn_rate_channel(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let n = params.vel_n;
+    if gid.x >= n || gid.y >= n {
+        return;
+    }
+    let idx = gid.y * n + gid.x;
+    let cur = temp_out[idx];
+    temp_out[idx] = vec4<f32>(cur.x, cur.y, 0.0, cur.w);
 }

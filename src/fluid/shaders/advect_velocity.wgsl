@@ -35,31 +35,12 @@ struct BoundaryUniform {
 @group(0) @binding(2) var<storage, read> v_field: array<f32>;
 @group(0) @binding(3) var<storage, read_write> u_out: array<f32>;
 @group(0) @binding(4) var<storage, read_write> v_out: array<f32>;
-@group(0) @binding(5) var<storage, read_write> u_back: array<f32>;
-@group(0) @binding(6) var<storage, read_write> v_back: array<f32>;
+@group(0) @binding(5) var<storage, read> u_back: array<f32>;
+@group(0) @binding(6) var<storage, read> v_back: array<f32>;
 @group(0) @binding(7) var<storage, read> solid_fraction: array<f32>;
 @group(0) @binding(8) var<uniform> bc: BoundaryUniform;
 
 // __SYM_SAMPLE__
-
-fn sample_u_hat_rel(rel: vec2<f32>) -> f32 {
-    let n = params.vel_n;
-    let sx = sym_face_span(rel.x * f32(n), n);
-    let sy = sym_cell_span(rel.y * f32(n), n);
-    let stride = n + 1u;
-    let r0 = u_out[sy.i0 * stride + sx.i0] * sx.w0 + u_out[sy.i0 * stride + sx.i1] * sx.w1;
-    let r1 = u_out[sy.i1 * stride + sx.i0] * sx.w0 + u_out[sy.i1 * stride + sx.i1] * sx.w1;
-    return r0 * sy.w0 + r1 * sy.w1;
-}
-
-fn sample_v_hat_rel(rel: vec2<f32>) -> f32 {
-    let n = params.vel_n;
-    let sx = sym_cell_span(rel.x * f32(n), n);
-    let sy = sym_face_span(rel.y * f32(n), n);
-    let r0 = v_out[sy.i0 * n + sx.i0] * sx.w0 + v_out[sy.i0 * n + sx.i1] * sx.w1;
-    let r1 = v_out[sy.i1 * n + sx.i0] * sx.w0 + v_out[sy.i1 * n + sx.i1] * sx.w1;
-    return r0 * sy.w0 + r1 * sy.w1;
-}
 
 fn u_face_touches_solid(fi: u32, cj: u32, n: u32) -> bool {
     if fi == 0u {
@@ -197,53 +178,6 @@ fn advect_v_forward(@builtin(global_invocation_id) gid: vec3<u32>) {
             || (raw.y < -0.5 && bt < 0.0)
             || (raw.y > 0.5 && bb < 0.0);
         v_out[idx] = select(sampled, sampled * 0.85, backflow);
-    }
-}
-
-// Pass 2: Reverse semi-Lagrangian error estimate -> u_back / v_back.
-@compute @workgroup_size(16, 16)
-fn advect_u_backward(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let n = params.vel_n;
-    let i = gid.x;
-    let j = gid.y;
-    if i > n || j >= n {
-        return;
-    }
-    let idx = j * (n + 1u) + i;
-    if i == 0u || i == n || is_solid_cell(i - 1u, j) || is_solid_cell(i, j) {
-        u_back[idx] = u_field[idx];
-        return;
-    }
-    let half_n = 0.5 * f32(n);
-    let rel = vec2<f32>((f32(i) - half_n) * params.dx, (f32(j) - half_n + 0.5) * params.dx);
-    let raw_fwd = trace_rk2_rel(rel, -params.dt);
-    if abs(raw_fwd.x) > 0.5 || abs(raw_fwd.y) > 0.5 || is_solid_rel(raw_fwd) {
-        u_back[idx] = u_field[idx];
-    } else {
-        u_back[idx] = sample_u_hat_rel(raw_fwd);
-    }
-}
-
-@compute @workgroup_size(16, 16)
-fn advect_v_backward(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let n = params.vel_n;
-    let i = gid.x;
-    let j = gid.y;
-    if i >= n || j > n {
-        return;
-    }
-    let idx = j * n + i;
-    if j == 0u || j == n || is_solid_cell(i, j - 1u) || is_solid_cell(i, j) {
-        v_back[idx] = v_field[idx];
-        return;
-    }
-    let half_n = 0.5 * f32(n);
-    let rel = vec2<f32>((f32(i) - half_n + 0.5) * params.dx, (f32(j) - half_n) * params.dx);
-    let raw_fwd = trace_rk2_rel(rel, -params.dt);
-    if abs(raw_fwd.x) > 0.5 || abs(raw_fwd.y) > 0.5 || is_solid_rel(raw_fwd) {
-        v_back[idx] = v_field[idx];
-    } else {
-        v_back[idx] = sample_v_hat_rel(raw_fwd);
     }
 }
 

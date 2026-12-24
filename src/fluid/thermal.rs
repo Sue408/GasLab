@@ -1,6 +1,13 @@
 use crate::fluid::fields::FluidBuffers;
 use crate::fluid::pipelines::{buf_entry, make_compute, storage_entry, uniform_entry};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThermalClearKind {
+    Temp,
+    Fuel,
+    BurnRate,
+}
+
 pub struct ThermalPipelines {
     pub apply_buoyancy: wgpu::ComputePipeline,
     pub temp_forward: wgpu::ComputePipeline,
@@ -9,6 +16,7 @@ pub struct ThermalPipelines {
     pub temp_diffuse: wgpu::ComputePipeline,
     pub clear_temp_channel: wgpu::ComputePipeline,
     pub clear_fuel_channel: wgpu::ComputePipeline,
+    pub clear_burn_rate_channel: wgpu::ComputePipeline,
     /// Indexed by current `vel_swap` AFTER velocity advection swap:
     /// reads `u[vs], v[vs], temp[1-vs]` and writes `temp[vs]`.
     pub bgs: [wgpu::BindGroup; 2],
@@ -97,6 +105,13 @@ impl ThermalPipelines {
             &module,
             "clear_fuel_channel",
         );
+        let clear_burn_rate_channel = make_compute(
+            device,
+            "clear-burn-rate-channel",
+            &pl,
+            &module,
+            "clear_burn_rate_channel",
+        );
 
         let u_pair = [&buffers.u.a, &buffers.u.b];
         let v_pair = [&buffers.v.a, &buffers.v.b];
@@ -153,6 +168,7 @@ impl ThermalPipelines {
             temp_diffuse,
             clear_temp_channel,
             clear_fuel_channel,
+            clear_burn_rate_channel,
             bgs,
             diff_bgs,
         }
@@ -163,23 +179,20 @@ impl ThermalPipelines {
         encoder: &mut wgpu::CommandEncoder,
         vel_n: u32,
         vel_swap: usize,
-        fuel: bool,
+        kind: ThermalClearKind,
     ) {
         let wg = vel_n.div_ceil(16);
+        let (label, pipe) = match kind {
+            ThermalClearKind::Temp => ("clear-temp-pass", &self.clear_temp_channel),
+            ThermalClearKind::Fuel => ("clear-fuel-pass", &self.clear_fuel_channel),
+            ThermalClearKind::BurnRate => ("clear-burn-rate-pass", &self.clear_burn_rate_channel),
+        };
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-            label: Some(if fuel {
-                "clear-fuel-pass"
-            } else {
-                "clear-temp-pass"
-            }),
+            label: Some(label),
             timestamp_writes: None,
         });
         pass.set_bind_group(0, &self.bgs[vel_swap], &[]);
-        pass.set_pipeline(if fuel {
-            &self.clear_fuel_channel
-        } else {
-            &self.clear_temp_channel
-        });
+        pass.set_pipeline(pipe);
         pass.dispatch_workgroups(wg, wg, 1);
     }
 }

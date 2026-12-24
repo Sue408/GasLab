@@ -83,7 +83,9 @@ fn apply_solid_drag(@builtin(global_invocation_id) gid: vec3<u32>) {
                 let eff = max(s_face, mv.z * 0.45) * drag_rate;
                 u_field[idx] = clamp((u_field[idx] + eff * mv.x) / (1.0 + eff), -12.0, 12.0);
             } else if s_face > 1e-5 {
-                u_field[idx] = u_field[idx] / (1.0 + s_face * drag_rate);
+                // Quadratic porosity keeps interior landing deceleration strong while avoiding
+                // excessive 1-cell tangential braking on the fluid side of anti-aliased walls.
+                u_field[idx] = u_field[idx] / (1.0 + (s_face * s_face) * drag_rate);
             }
         }
     }
@@ -103,7 +105,7 @@ fn apply_solid_drag(@builtin(global_invocation_id) gid: vec3<u32>) {
                 let eff = max(s_face, mv.z * 0.45) * drag_rate;
                 v_field[idx] = clamp((v_field[idx] + eff * mv.y) / (1.0 + eff), -12.0, 12.0);
             } else if s_face > 1e-5 {
-                v_field[idx] = v_field[idx] / (1.0 + s_face * drag_rate);
+                v_field[idx] = v_field[idx] / (1.0 + (s_face * s_face) * drag_rate);
             }
         }
     }

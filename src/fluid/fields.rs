@@ -37,7 +37,7 @@ impl GridDims {
 /// Maximum dimensionless temperature perturbation (+280 -> 20 + 280*5 = 1420 °C adiabatic flame cap).
 pub const TEMP_MAX: f32 = 280.0;
 pub const FUEL_MAX: f32 = 1.5;
-pub const BURN_EXPANSION: f32 = 2.6;
+pub const BURN_EXPANSION: f32 = 2.0;
 pub const FULL_SOLID: f32 = 0.98;
 
 #[repr(C)]

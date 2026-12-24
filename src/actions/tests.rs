@@ -418,6 +418,28 @@ fn keyboard_clears_tools_drawers_and_save_prompt_follow_contract() {
 
     key(&mut session, KeyCode::Space, ModifiersState::empty());
     assert!(session.sim.paused);
+    session.pending = Default::default();
+    key(&mut session, KeyCode::KeyF, ModifiersState::empty());
+    assert_eq!(
+        (
+            session.pending.tracer,
+            session.pending.flow,
+            session.pending.temperature,
+            session.pending.solids,
+            session.pending.boundaries,
+            session.pending.emitters
+        ),
+        (true, true, true, false, false, false)
+    );
+    assert!(
+        session
+            .ui
+            .toast_msg
+            .as_deref()
+            .is_some_and(|m| m.contains("Reset all fields"))
+    );
+    session.pending = Default::default();
+
     key(&mut session, KeyCode::KeyC, ModifiersState::empty());
     key(&mut session, KeyCode::KeyV, ModifiersState::empty());
     key(&mut session, KeyCode::KeyH, ModifiersState::empty());

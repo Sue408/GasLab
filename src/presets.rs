@@ -145,7 +145,7 @@ impl PresetId {
             Self::FreeChamber => "Closed walls · clean canvas",
             Self::KarmanVortex => "Wind tunnel · cylinder wake & 3-color smoke rake",
             Self::ThermalPlume => "Open top · buoyant hot column & side entrainment",
-            Self::BunsenBurner => "Open top · ignited fuel jet with HDR flame & soot",
+            Self::BunsenBurner => "Open bench · ignited fuel jet with HDR flame & soot",
             Self::Afterburner => "Converging throat · flameholder & roaring exhaust",
             Self::VenturiJet => "Converging throat · Bernoulli speed-up & low-p core",
             Self::TwinJets => "Closed cavity · opposing fans & shear roll-up",
@@ -198,44 +198,44 @@ impl PresetId {
                         MatterKind::Smoke,
                         0.85,
                         swatch(1),
-                        1.45,
+                        0.90,
                     ),
                     smoke(0.36, 0.82, 0.015, 0.60, 0),
                     smoke(0.64, 0.82, 0.015, 0.60, 2),
                 ],
                 2.50,
-                0.45,
+                0.38,
                 0.04,
             ),
             Self::BunsenBurner => PresetScene::incomp(
-                BoundaryConfig::open_top(),
+                BoundaryConfig::open_lab_bench(),
                 vec![
-                    ShapeGpu::rect_from_corners([0.4296875, 0.84], [0.4609375, 0.99]),
-                    ShapeGpu::rect_from_corners([0.5390625, 0.84], [0.5703125, 0.99]),
+                    ShapeGpu::capsule([0.432, 0.82], [0.432, 0.945], 0.014),
+                    ShapeGpu::capsule([0.568, 0.82], [0.568, 0.945], 0.014),
                 ],
                 vec![
-                    EmitterGpu::fuel_jet([0.50, 0.86], [0.0, -1.0], 0.70, 0.028, 1.15),
-                    EmitterGpu::thermal([0.50, 0.79], 0.022, 1.35),
+                    EmitterGpu::fuel_jet([0.50, 0.86], [0.0, -1.0], 0.60, 0.028, 1.25),
+                    EmitterGpu::thermal([0.50, 0.785], 0.025, 1.38),
                 ],
-                0.96,
-                0.50,
-                0.14,
+                0.90,
+                0.26,
+                0.08,
             ),
             Self::Afterburner => PresetScene::incomp(
-                BoundaryConfig::wind_tunnel(0.85),
+                BoundaryConfig::wind_tunnel(0.80),
                 vec![
-                    ShapeGpu::rect_from_corners([0.28, 0.0], [0.46, 0.34]),
-                    ShapeGpu::rect_from_corners([0.28, 0.66], [0.46, 1.0]),
-                    ShapeGpu::circle(0.24, 0.50, 0.032),
+                    ShapeGpu::rect_from_corners([0.32, 0.0], [0.48, 0.32]),
+                    ShapeGpu::rect_from_corners([0.32, 0.68], [0.48, 1.0]),
+                    ShapeGpu::circle(0.24, 0.50, 0.044),
                 ],
                 vec![
-                    EmitterGpu::fuel_jet([0.16, 0.46], [1.0, 0.0], 0.60, 0.024, 1.10),
-                    EmitterGpu::fuel_jet([0.16, 0.54], [1.0, 0.0], 0.60, 0.024, 1.10),
-                    EmitterGpu::thermal([0.30, 0.50], 0.024, 1.45),
+                    EmitterGpu::fuel_jet([0.16, 0.455], [1.0, 0.0], 0.55, 0.026, 1.25),
+                    EmitterGpu::fuel_jet([0.16, 0.545], [1.0, 0.0], 0.55, 0.026, 1.25),
+                    EmitterGpu::thermal([0.305, 0.50], 0.028, 1.50),
                 ],
-                0.70,
-                0.45,
-                0.18,
+                0.25,
+                0.25,
+                0.09,
             ),
             Self::VenturiJet => PresetScene::incomp(
                 BoundaryConfig::wind_tunnel(0.75),
@@ -478,6 +478,70 @@ mod tests {
                     st
                 );
             }
+        }
+    }
+
+    #[test]
+    fn combustion_presets_ignite_and_sustain_real_flames_on_gpu() {
+        let (device, queue) = crate::test_support::create_headless_device();
+        let dims = crate::fluid::fields::GridDims::new(64, 64);
+        let mut fluid = GpuFluid::new(&device, dims);
+        let mut sim = SimConfig::default();
+        let mut scene = SceneObjects::default();
+
+        for id in [PresetId::BunsenBurner, PresetId::Afterburner] {
+            let mut enc = device.create_command_encoder(&Default::default());
+            id.build().apply(&mut sim, &mut fluid, &mut scene, &mut enc);
+            queue.submit(std::iter::once(enc.finish()));
+            fluid.write_boundary_uniform(&queue, None, None);
+            fluid.write_solid_uniform(&queue, crate::config::FIXED_DT, 0.02, &scene.shapes, None);
+            fluid.write_emitter_uniform(&queue, crate::config::FIXED_DT, &scene.emitters);
+            fluid.write_step_uniforms(
+                &queue,
+                crate::config::FIXED_DT,
+                sim.vorticity,
+                sim.buoyancy,
+                sim.temp_relax,
+                crate::fluid::fields::SourceUniform::default(),
+            );
+
+            let mut enc = device.create_command_encoder(&Default::default());
+            for _ in 0..90 {
+                fluid.encode_step(&mut enc, sim.vorticity, sim.buoyancy, false);
+            }
+            fluid.schedule_stats_copy(&mut enc);
+            queue.submit(std::iter::once(enc.finish()));
+            fluid.begin_stats_map();
+            let _ = device.poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: None,
+            });
+            fluid.poll_stats(&device);
+
+            let th: Vec<[f32; 4]> = crate::test_support::readback_vec(
+                &device,
+                &queue,
+                fluid.buffers.temperature.read(),
+                dims.vel_cells(),
+            );
+            let max_t = th.iter().fold(0.0_f32, |m, c| m.max(c[0]));
+            let max_burn = th.iter().fold(0.0_f32, |m, c| m.max(c[2]));
+            let max_o2_dep = th.iter().fold(0.0_f32, |m, c| m.max(c[3]));
+            let st = fluid.cached_stats();
+
+            // Must genuinely ignite well past 300 °C (T_sim = 56) into an active >700 °C flame.
+            assert!(
+                max_t > 140.0 && max_burn > 0.5 && max_o2_dep > 0.15,
+                "{:?} failed to ignite cleanly: max_t={max_t:.1} ({:.0} °C), max_burn={max_burn:.2}, max_o2_dep={max_o2_dep:.2}",
+                id,
+                20.0 + max_t * 5.0
+            );
+            assert!(
+                st.max_speed.is_finite() && st.max_speed < 8.0,
+                "{:?} became overly violent: max_speed={:.2}",
+                id,
+                st.max_speed
+            );
         }
     }
 }
