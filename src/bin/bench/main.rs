@@ -122,7 +122,7 @@ fn print_case(res: &CaseResult) {
     );
     if let Some(cm) = &m.comp {
         println!(
-            "Compressible: euler_substeps={} dt_sub={:.6} max_wave_speed={:.4} max_CFL={:.4} mass={:.6} energy={:.6} rho_raw=[{:.4},{:.4}] p_raw=[{:.4},{:.4}] sat(rho={},p={},vel={})",
+            "Compressible: euler_substeps={} dt_sub={:.6} max_wave_speed={:.4} max_CFL={:.4} mass={:.6} energy={:.6} rho_raw=[{:.4},{:.4}] p_raw=[{:.4},{:.4}] sat(rho={},p={},vel={}) clamps(rho={:.0},p={:.0},vel={:.0})",
             cm.euler_substeps,
             cm.dt_sub,
             cm.max_wave_speed,
@@ -135,7 +135,10 @@ fn print_case(res: &CaseResult) {
             cm.p_raw_max,
             cm.rho_saturated_cells,
             cm.p_saturated_cells,
-            cm.vel_saturated_cells
+            cm.vel_saturated_cells,
+            m.stats.euler_rho_clamps,
+            m.stats.euler_pressure_clamps,
+            m.stats.euler_velocity_clamps
         );
     } else {
         println!(

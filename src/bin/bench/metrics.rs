@@ -1,14 +1,9 @@
 use gaslab::config::SolverMode;
 use gaslab::fluid::GpuFluid;
+use gaslab::fluid::bounds::{self, GAMMA, GM1, P_MIN, RHO_MAX, RHO_MIN, VEL_MAX};
 use gaslab::fluid::fields::{SimStats, TEMP_MAX};
 
 const FULL_SOLID: f32 = 0.98;
-const RHO_MIN: f32 = 0.03;
-const RHO_MAX: f32 = 12.0;
-const P_MIN: f32 = 0.015;
-const P_MAX: f32 = 25.0;
-const GAMMA: f32 = 1.4;
-const GM1: f32 = 0.4;
 
 #[derive(Debug, Clone, Default)]
 pub struct CompMetrics {
@@ -177,9 +172,10 @@ pub fn read_uv(
 fn comp_prim(u: [f32; 4]) -> [f32; 4] {
     let rho = u[0].clamp(RHO_MIN, RHO_MAX);
     let inv_r = 1.0 / rho;
-    let vx = (u[1] * inv_r).clamp(-8.0, 8.0);
-    let vy = (u[2] * inv_r).clamp(-8.0, 8.0);
-    let p = (GM1 * (u[3] - 0.5 * rho * (vx * vx + vy * vy))).clamp(P_MIN, P_MAX);
+    let vx = (u[1] * inv_r).clamp(-VEL_MAX, VEL_MAX);
+    let vy = (u[2] * inv_r).clamp(-VEL_MAX, VEL_MAX);
+    let p_hi = bounds::max_pressure_at(rho);
+    let p = (GM1 * (u[3] - 0.5 * rho * (vx * vx + vy * vy))).clamp(P_MIN, p_hi);
     [rho, vx, vy, p]
 }
 
@@ -309,14 +305,15 @@ pub fn snapshot(device: &wgpu::Device, queue: &wgpu::Queue, fluid: &GpuFluid) ->
             out.tracer_mass = tracer_mass;
         }
         SolverMode::Compressible => {
-            let conserved = readback_vec::<[f32; 4]>(
+            let conserved_padded = readback_vec::<[f32; 4]>(
                 device,
                 queue,
                 fluid
                     .compressible_conserved()
                     .expect("compressible solver must expose conserved buffer"),
-                dims.vel_cells(),
+                fluid.compressible_total_cells(),
             );
+            let conserved = fluid.unpack_compressible_visible(&conserved_padded);
             let (substeps, dt_sub) = fluid
                 .compressible_schedule()
                 .expect("compressible schedule must be available");
@@ -353,13 +350,18 @@ pub fn snapshot(device: &wgpu::Device, queue: &wgpu::Queue, fluid: &GpuFluid) ->
                     cm.p_raw_min = cm.p_raw_min.min(raw_p);
                     cm.p_raw_max = cm.p_raw_max.max(raw_p);
                 }
-                if raw_rho <= RHO_MIN + 1e-4 || raw_rho >= RHO_MAX - 1e-4 {
+                if !raw_rho.is_finite() || raw_rho <= RHO_MIN + 1e-4 || raw_rho >= RHO_MAX - 1e-4 {
                     cm.rho_saturated_cells += 1;
                 }
-                if raw_p <= P_MIN + 1e-4 || raw_p >= P_MAX - 1e-4 {
+                let raw_p_hi = bounds::max_pressure_at(raw_rho);
+                if !raw_p.is_finite() || raw_p <= P_MIN + 1e-4 || raw_p >= raw_p_hi - 1e-4 {
                     cm.p_saturated_cells += 1;
                 }
-                if raw_vx.abs() >= 8.0 - 1e-3 || raw_vy.abs() >= 8.0 - 1e-3 {
+                if !raw_vx.is_finite()
+                    || !raw_vy.is_finite()
+                    || raw_vx.abs() >= VEL_MAX - 1e-3
+                    || raw_vy.abs() >= VEL_MAX - 1e-3
+                {
                     cm.vel_saturated_cells += 1;
                 }
                 if raw_rho.is_finite() {
@@ -397,4 +399,84 @@ pub fn snapshot(device: &wgpu::Device, queue: &wgpu::Queue, fluid: &GpuFluid) ->
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gaslab::fluid::bounds;
+    use gaslab::fluid::fields::GridDims;
+
+    fn headless_device() -> (wgpu::Device, wgpu::Queue) {
+        let instance =
+            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            compatible_surface: None,
+            force_fallback_adapter: false,
+            ..Default::default()
+        }))
+        .expect("bench metrics test requires a GPU adapter");
+        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("bench-metrics-test-device"),
+            required_features: wgpu::Features::empty(),
+            required_limits: wgpu::Limits::default(),
+            experimental_features: wgpu::ExperimentalFeatures::disabled(),
+            memory_hints: wgpu::MemoryHints::Performance,
+            trace: wgpu::Trace::Off,
+        }))
+        .expect("bench metrics test device creation failed")
+    }
+
+    #[test]
+    fn compressible_snapshot_reads_visible_slice_from_padded_conserved_buffer() {
+        let (device, queue) = headless_device();
+        let dims = GridDims::new(64, 64);
+        let mut fluid = GpuFluid::new(&device, dims);
+        fluid.solver_mode = SolverMode::Compressible;
+
+        let n = dims.vel_n as usize;
+        let dx = dims.dx();
+        let cell_area = f64::from(dx) * f64::from(dx);
+        let mut visible = vec![[bounds::RHO_AMB, 0.0, 0.0, bounds::E_AMB]; n * n];
+        let rho = 2.0_f32;
+        let vx = 1.0_f32;
+        let p = bounds::P_AMB;
+        let e = p / bounds::GM1 + 0.5 * rho * vx * vx;
+        visible[0] = [rho, rho * vx, 0.0, e];
+        let padded = fluid.pack_compressible_conserved(&visible);
+        let buf = fluid
+            .compressible_conserved()
+            .expect("compressible conserved buffer");
+        queue.write_buffer(buf, 0, bytemuck::cast_slice(&padded));
+
+        let m = snapshot(&device, &queue, &fluid);
+        let cm = m.comp.expect("compressible metrics");
+
+        let expected_mass =
+            ((n * n - 1) as f64 * f64::from(bounds::RHO_AMB) + f64::from(rho)) * cell_area;
+        let expected_energy =
+            ((n * n - 1) as f64 * f64::from(bounds::E_AMB) + f64::from(e)) * cell_area;
+        assert!(
+            (cm.mass - expected_mass).abs() <= expected_mass * 1e-5,
+            "mass={} expected={expected_mass}",
+            cm.mass
+        );
+        assert!(
+            (cm.total_energy - expected_energy).abs() <= expected_energy * 1e-5,
+            "energy={} expected={expected_energy}",
+            cm.total_energy
+        );
+        let c = (bounds::GAMMA * p / rho).sqrt();
+        let expected_wave = (vx + c).max(1.0);
+        assert!(
+            (cm.max_wave_speed - expected_wave).abs() < 1e-3,
+            "max_wave_speed={} expected={expected_wave}",
+            cm.max_wave_speed
+        );
+        assert!(cm.max_cfl <= bounds::CFL_MAX + 1e-4);
+        assert_eq!(cm.rho_saturated_cells, 0);
+        assert_eq!(cm.p_saturated_cells, 0);
+        assert_eq!(cm.vel_saturated_cells, 0);
+    }
 }
