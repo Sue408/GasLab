@@ -1,6 +1,7 @@
 pub mod bloom;
 pub mod panels;
 pub mod particles;
+pub mod radiance;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -10,12 +11,14 @@ use bloom::BloomPipeline;
 use egui_wgpu::{Renderer as EguiRenderer, RendererOptions, ScreenDescriptor};
 use panels::{PanelRenderer, PanelUniform};
 use particles::{ParticleRenderer, PivFrameConfig};
+use radiance::{GiFrameConfig, RadianceRenderer};
 
 use crate::fluid::fields::FluidBuffers;
 use crate::gpu::profiler::RenderTsWriter;
 
 pub struct Renderer {
     bloom: BloomPipeline,
+    radiance: RadianceRenderer,
     panels: PanelRenderer,
     particles: ParticleRenderer,
     egui: EguiRenderer,
@@ -31,10 +34,12 @@ impl Renderer {
         boundary_uniform_buf: &wgpu::Buffer,
     ) -> Self {
         let bloom = BloomPipeline::new(device);
+        let radiance = RadianceRenderer::new(device, buffers);
         let panels = PanelRenderer::new(
             device,
             target_format,
             &bloom.display_bgl,
+            &radiance.display_bgl,
             buffers,
             solid_uniform_buf,
             boundary_uniform_buf,
@@ -43,6 +48,7 @@ impl Renderer {
         let egui = EguiRenderer::new(device, target_format, RendererOptions::default());
         Self {
             bloom,
+            radiance,
             panels,
             particles,
             egui,
@@ -82,6 +88,7 @@ impl Renderer {
         self.panels
             .rebind_fields(device, buffers, solid_uniform_buf, boundary_uniform_buf);
         self.particles.rebind_fields(device, buffers);
+        self.radiance.rebind_fields(device, buffers);
     }
 
     pub fn reset_particles(&mut self) {
@@ -105,6 +112,7 @@ impl Renderer {
         full_output: egui::FullOutput,
         clear_color: wgpu::Color,
         piv: Option<PivFrameConfig>,
+        gi: Option<GiFrameConfig>,
     ) -> (Vec<wgpu::CommandBuffer>, Vec<egui::TextureId>) {
         self.encode_frame_profiled(
             device,
@@ -121,6 +129,7 @@ impl Renderer {
             full_output,
             clear_color,
             piv,
+            gi,
             None,
         )
     }
@@ -142,6 +151,7 @@ impl Renderer {
         full_output: egui::FullOutput,
         clear_color: wgpu::Color,
         piv: Option<PivFrameConfig>,
+        gi: Option<GiFrameConfig>,
         ts: Option<RenderTsWriter<'_>>,
     ) -> (Vec<wgpu::CommandBuffer>, Vec<egui::TextureId>) {
         self.panels.write_panels(queue, panel_uniforms);
@@ -149,6 +159,9 @@ impl Renderer {
         if let Some(cfg) = piv {
             self.particles.encode_update(queue, encoder, cfg, vel_swap);
         }
+        self.radiance
+            .encode_update(queue, encoder, gi, vel_swap, tracer_swap);
+        let gi_bg = self.radiance.display_bind_group();
 
         let use_f16 = panel_uniforms
             .first()
@@ -163,6 +176,7 @@ impl Renderer {
             let hdr_w = (main_p.rect_px[2].round() * scale).max(32.0) as u32;
             let hdr_h = (main_p.rect_px[3].round() * scale).max(32.0) as u32;
             self.bloom.ensure_targets(device, hdr_w, hdr_h);
+            let bloom_dummy = self.bloom.display_bind_group(false);
             if let Some((hdr_view, _, _)) = self.bloom.hdr_target() {
                 let mut hdr_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("tracer-hdr-pass"),
@@ -180,8 +194,14 @@ impl Renderer {
                     occlusion_query_set: None,
                     multiview_mask: None,
                 });
-                self.panels
-                    .render_tracer_hdr(&mut hdr_pass, vel_swap, tracer_swap, use_f16);
+                self.panels.render_tracer_hdr(
+                    &mut hdr_pass,
+                    bloom_dummy,
+                    gi_bg,
+                    vel_swap,
+                    tracer_swap,
+                    use_f16,
+                );
             }
             self.bloom.encode_mip_passes(encoder, ts);
         }
@@ -226,6 +246,7 @@ impl Renderer {
                     &mut pass,
                     panel_uniforms,
                     bloom_bg,
+                    gi_bg,
                     bloom_active,
                     use_f16,
                     vel_swap,
@@ -261,6 +282,7 @@ impl Renderer {
                     1,
                     panel_uniforms.len(),
                     bloom_bg,
+                    gi_bg,
                     use_f16,
                     vel_swap,
                     tracer_swap,
@@ -289,6 +311,7 @@ impl Renderer {
                 &mut pass,
                 panel_uniforms,
                 bloom_bg,
+                gi_bg,
                 bloom_active,
                 use_f16,
                 vel_swap,
@@ -306,6 +329,7 @@ impl Renderer {
                 1,
                 panel_uniforms.len(),
                 bloom_bg,
+                gi_bg,
                 use_f16,
                 vel_swap,
                 tracer_swap,

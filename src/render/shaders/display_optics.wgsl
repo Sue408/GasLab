@@ -183,9 +183,17 @@ fn eval_soap_film_hdr(
     dg: vec2<f32>,
     fuel: f32,
     burn: f32,
+    gi: vec4<f32>,
+    gi_on: bool,
+    shadow_depth: f32,
+    fire_gi: f32,
 ) -> vec3<f32> {
     // Pure, neutral optical darkroom backdrop (no muddy grey background band)
     var hdr = eval_style_chamber_bg_linear(bg_uv, 3u);
+    if gi_on {
+        let shadow_mul = mix(1.0, mix(0.32, 1.16, gi.a), shadow_depth * 0.85);
+        hdr = hdr * shadow_mul + gi.rgb * (0.12 * fire_gi);
+    }
 
     if smoke > 1e-4 {
         let thickness_nm = 150.0 + smoke * 780.0 + vort_norm * 185.0;
@@ -198,8 +206,12 @@ fn eval_soap_film_hdr(
         let spec = pow(max(dot(normal, half_v), 0.0), 42.0) * (0.42 + 0.35 * refract_amt);
         let fresnel = pow(1.0 - clamp(normal.z, 0.0, 1.0), 2.2) * (0.38 + 0.35 * refract_amt);
 
-        let film_lit = irid_lin * mix(0.88, 0.65 + 0.60 * ndl, refract_amt)
+        var film_lit = irid_lin * mix(0.88, 0.65 + 0.60 * ndl, refract_amt)
             + (irid_lin * 0.45 + vec3<f32>(0.55)) * (spec + fresnel * 0.36);
+        if gi_on {
+            let direct_mul = mix(1.0, mix(0.28, 1.20, gi.a), shadow_depth);
+            film_lit = film_lit * direct_mul + (irid_lin * 0.55 + vec3<f32>(0.35)) * gi.rgb * (0.65 * fire_gi);
+        }
         hdr = mix(hdr, film_lit, 1.0 - exp(-2.9 * smoke));
     }
 

@@ -26,10 +26,12 @@ fn headless_panel_pipeline_builds_on_gpu() {
         mapped_at_creation: false,
     });
     let bloom = crate::render::bloom::BloomPipeline::new(&device);
+    let radiance = crate::render::radiance::RadianceRenderer::new(&device, &buffers);
     let renderer = PanelRenderer::new(
         &device,
         wgpu::TextureFormat::Bgra8Unorm,
         &bloom.display_bgl,
+        &radiance.display_bgl,
         &buffers,
         &solid_buf,
         &bc_buf,

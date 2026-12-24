@@ -4,6 +4,7 @@ use crate::fluid::fields::{GridDims, SourceUniform, srgb_to_oklab};
 use crate::render::Renderer;
 use crate::render::panels::PanelUniform;
 use crate::render::particles::PivFrameConfig;
+use crate::render::radiance::GiFrameConfig;
 use crate::test_support::create_headless_device;
 
 fn render_custom_frame(
@@ -13,6 +14,7 @@ fn render_custom_frame(
     fluid: &GpuFluid,
     panel: PanelUniform,
     piv: Option<PivFrameConfig>,
+    gi: Option<GiFrameConfig>,
 ) -> Vec<u8> {
     let target = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("visual-test-target"),
@@ -48,6 +50,7 @@ fn render_custom_frame(
         full_output,
         wgpu::Color::BLACK,
         piv,
+        gi,
     );
     queue.submit(extra.into_iter().chain(std::iter::once(enc.finish())));
 
@@ -191,6 +194,7 @@ fn v1_v2_v3_optics_lic_and_piv_particles_render_distinct_outputs_on_gpu() {
                 ..base_panel
             },
             None,
+            None,
         ));
         vel_frames.push(render_custom_frame(
             &device,
@@ -202,6 +206,7 @@ fn v1_v2_v3_optics_lic_and_piv_particles_render_distinct_outputs_on_gpu() {
                 optics_mode: style_id,
                 ..base_panel
             },
+            None,
             None,
         ));
     }
@@ -228,6 +233,7 @@ fn v1_v2_v3_optics_lic_and_piv_particles_render_distinct_outputs_on_gpu() {
             ..base_panel
         },
         None,
+        None,
     );
     let vel_lic = render_custom_frame(
         &device,
@@ -239,6 +245,7 @@ fn v1_v2_v3_optics_lic_and_piv_particles_render_distinct_outputs_on_gpu() {
             lic_strength: 0.85,
             ..base_panel
         },
+        None,
         None,
     );
     assert!(
@@ -270,6 +277,7 @@ fn v1_v2_v3_optics_lic_and_piv_particles_render_distinct_outputs_on_gpu() {
         &fluid,
         base_panel,
         Some(piv_cfg),
+        None,
     );
     let piv_px = render_custom_frame(
         &device,
@@ -281,9 +289,36 @@ fn v1_v2_v3_optics_lic_and_piv_particles_render_distinct_outputs_on_gpu() {
             time_sec: 1.02,
             ..piv_cfg
         }),
+        None,
     );
     assert!(
         pixel_diff(&tracer_frames[0], &piv_px) > 15_000,
         "PIV laser particle overlay should visibly composite onto main viewport"
+    );
+
+    // V4: 2D Radiance Cascades GI + volumetric self-shadowing visibly lights & shadows Tracer view
+    let gi_cfg = GiFrameConfig {
+        enabled: true,
+        chamber_light: 0.85,
+        shadow_depth: 0.85,
+        fire_gi: 1.25,
+        vel_n: 64,
+        tracer_n: 64,
+        is_compressible: false,
+        is_light: false,
+        use_f16: false,
+    };
+    let gi_px = render_custom_frame(
+        &device,
+        &queue,
+        &mut renderer,
+        &fluid,
+        base_panel,
+        None,
+        Some(gi_cfg),
+    );
+    assert!(
+        pixel_diff(&tracer_frames[0], &gi_px) > 12_000,
+        "2D Radiance Cascades GI should visibly illuminate & shadow the Tracer chamber"
     );
 }

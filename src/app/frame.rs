@@ -393,6 +393,17 @@ impl App {
             rect_px: main_rect,
             corner_radius_px: panel_uniforms[0].corner_radius_px,
         };
+        let gi_cfg = crate::render::radiance::GiFrameConfig {
+            enabled: self.s.sim.gi_enabled,
+            chamber_light: self.s.sim.gi_chamber_light,
+            shadow_depth: self.s.sim.gi_shadow_depth,
+            fire_gi: self.s.sim.gi_fire_gain,
+            vel_n: dims.vel_n,
+            tracer_n: dims.tracer_n,
+            is_compressible: self.s.sim.solver_mode == crate::config::SolverMode::Compressible,
+            is_light: self.s.sim.canvas_style.is_light(),
+            use_f16: rt.fluid.tracer_f16,
+        };
         let clear_color = Palette::for_scheme(self.s.ui.color_scheme).clear_color_wgpu();
         let (extra_cmds, freed_textures) = rt.renderer.encode_frame(
             &rt.gpu.device,
@@ -409,6 +420,7 @@ impl App {
             full_output,
             clear_color,
             Some(piv_cfg),
+            Some(gi_cfg),
         );
 
         rt.gpu.queue.submit(

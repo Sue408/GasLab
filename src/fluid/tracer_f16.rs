@@ -94,6 +94,15 @@ fn tr_reduce_smoke(i: u32) -> f32 { return f32(tracer[i].w); }"#;
     transform(src, "// __TRACER_REDUCE_DECL__", f16, d32, d16)
 }
 
+pub(crate) fn radiance_bake_shader(f16: bool) -> String {
+    let src = include_str!("../render/shaders/radiance_bake.wgsl");
+    let d32 = r#"@group(1) @binding(2) var<storage, read> tracer_field: array<vec4<f32>>;
+fn tr_gi_smoke(i: u32) -> f32 { return tracer_field[i].w; }"#;
+    let d16 = r#"@group(1) @binding(2) var<storage, read> tracer_field: array<vec4<f16>>;
+fn tr_gi_smoke(i: u32) -> f32 { return f32(tracer_field[i].w); }"#;
+    transform(src, "// __TRACER_GI_DECL__", f16, d32, d16)
+}
+
 pub(crate) fn display_shader(f16: bool) -> String {
     let src = include_str!("../render/shaders/display.wgsl");
     let d32 = r#"@group(1) @binding(5) var<storage, read> tracer_field: array<vec4<f32>>;

@@ -362,6 +362,7 @@ pub fn run_case(
                 full_output,
                 ui::theme::Palette::for_scheme(bench_ui.color_scheme).clear_color_wgpu(),
                 None,
+                None,
                 rts,
             );
             if sampling {

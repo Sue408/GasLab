@@ -60,9 +60,20 @@ struct SimStats {
 @group(1) @binding(8) var<uniform> solid_cfg: SolidUniform;
 @group(1) @binding(9) var<uniform> bc: BoundaryUniform;
 
+struct GiDisplayUniform {
+    enabled: f32,
+    chamber_light: f32,
+    shadow_depth: f32,
+    fire_gi: f32,
+};
+
 @group(2) @binding(0) var bloom_tex: texture_2d<f32>;
 @group(2) @binding(1) var bloom_sampler: sampler;
 @group(2) @binding(2) var hdr_tex: texture_2d<f32>;
+
+@group(3) @binding(0) var gi_tex: texture_2d<f32>;
+@group(3) @binding(1) var gi_sampler: sampler;
+@group(3) @binding(2) var<uniform> gi_cfg: GiDisplayUniform;
 
 struct VsOut {
     @builtin(position) pos: vec4<f32>,
@@ -185,52 +196,110 @@ fn eval_animated_lic(uv: vec2<f32>) -> vec2<f32> {
     return vec2<f32>(sum_v / max(sum_w, 1e-4), speed_mask);
 }
 
+fn eval_shape_sdf_grad(uv: vec2<f32>, s: ShapeGpu) -> vec2<f32> {
+    let e = 0.0022;
+    let dx = shape_sdf(uv + vec2<f32>(e, 0.0), s) - shape_sdf(uv - vec2<f32>(e, 0.0), s);
+    let dy = shape_sdf(uv + vec2<f32>(0.0, e), s) - shape_sdf(uv - vec2<f32>(0.0, e), s);
+    let g = vec2<f32>(dx, dy);
+    let len = length(g);
+    return select(vec2<f32>(0.0, -1.0), g / len, len > 1e-5);
+}
+
 fn overlay_solids(base_col: vec3<f32>, uv: vec2<f32>, px_uv: f32, is_main: bool, style_id: u32) -> vec3<f32> {
     let is_light = style_id == 1u;
+    let gi_on = gi_cfg.enabled > 0.5 && panel.view_mode == 0u;
     var col = base_col;
     let has_shapes = solid_cfg.shape_count > 0u;
     if has_shapes {
+        var min_d = 1e6;
+        var sel_d = 1e6;
+        var best_idx = 0u;
+        let count = min(solid_cfg.shape_count, 64u);
+        for (var k = 0u; k < count; k += 1u) {
+            let s = solid_cfg.shapes[k];
+            let d = shape_sdf(uv, s);
+            if d < min_d {
+                min_d = d;
+                best_idx = k;
+            }
+            if (s.kind_flags.y & 1u) != 0u {
+                sel_d = min(sel_d, d);
+            }
+        }
+
+        // Grounding contact ambient occlusion right outside each obstacle on Tracer view
+        if gi_on && min_d > 0.0 && min_d < 0.055 {
+            let ao = 1.0 - exp(-min_d * 52.0) * (select(0.42, 0.16, is_light) * gi_cfg.shadow_depth);
+            col *= ao;
+        }
+
         let s_val = clamp(sample_solid(uv), 0.0, 1.0);
         if s_val > 0.01 {
-            var min_d = 1e6;
-            var sel_d = 1e6;
-            let count = min(solid_cfg.shape_count, 64u);
-            for (var k = 0u; k < count; k += 1u) {
-                let s = solid_cfg.shapes[k];
-                let d = shape_sdf(uv, s);
-                min_d = min(min_d, d);
-                if (s.kind_flags.y & 1u) != 0u {
-                    sel_d = min(sel_d, d);
-                }
-            }
-            let bevel = clamp(0.5 + (-uv.x - uv.y + 1.0) * 0.25, 0.35, 0.85);
-            var fill = vec3<f32>(0.10, 0.135, 0.185) * (0.85 + 0.35 * bevel);
+            let n2 = eval_shape_sdf_grad(uv, solid_cfg.shapes[best_idx]);
+            let depth = max(-min_d, 0.0);
+            let bevel_w = 0.020;
+            let edge_slope = 1.0 - smoothstep(0.0, bevel_w, depth);
+            let n3 = normalize(vec3<f32>(n2 * (edge_slope * 0.88), 1.0 - 0.36 * edge_slope));
+            let key3 = normalize(vec3<f32>(-0.42, -0.78, 0.46));
+            let ndl = clamp(dot(n3, key3), 0.0, 1.0);
+            let half3 = normalize(key3 + vec3<f32>(0.0, 0.0, 1.0));
+            let spec = pow(max(dot(n3, half3), 0.0), 26.0) * (0.14 + 0.52 * edge_slope);
+            // Subtle dome curvature across the flat face so cylinders & blocks feel machined
+            let face_shade = mix(0.76, 1.18, clamp(0.5 + dot(n2, key3.xy) * 0.35 + (1.0 - edge_slope) * 0.12, 0.0, 1.0));
+            let light_mul = select(
+                face_shade * mix(0.68, 1.24, 0.25 + 0.75 * ndl),
+                face_shade * mix(0.50, 1.38, 0.20 + 0.80 * ndl),
+                gi_on,
+            );
+
+            var base_albedo = vec3<f32>(0.095, 0.130, 0.180);
             var rim_col = vec3<f32>(0.48, 0.62, 0.74);
             switch style_id {
                 case 1u: {
-                    fill = vec3<f32>(0.155, 0.165, 0.185) * (0.90 + 0.18 * bevel);
+                    base_albedo = vec3<f32>(0.165, 0.175, 0.195);
                     rim_col = vec3<f32>(0.04, 0.05, 0.07);
                 }
                 case 2u: {
-                    fill = vec3<f32>(0.155, 0.175, 0.205) * (0.88 + 0.24 * bevel);
+                    base_albedo = vec3<f32>(0.145, 0.168, 0.200);
                     rim_col = vec3<f32>(0.62, 0.70, 0.80);
                 }
                 case 3u: {
-                    fill = vec3<f32>(0.055, 0.065, 0.085) * (0.84 + 0.36 * bevel);
+                    base_albedo = vec3<f32>(0.052, 0.064, 0.085);
                     rim_col = vec3<f32>(0.46, 0.72, 0.80);
                 }
                 case 4u: {
-                    fill = vec3<f32>(0.095, 0.082, 0.090) * (0.86 + 0.28 * bevel);
+                    base_albedo = vec3<f32>(0.092, 0.078, 0.088);
                     rim_col = vec3<f32>(0.68, 0.44, 0.28);
                 }
                 default: {}
             }
-            let fill_alpha = smoothstep(0.02, 0.92, s_val) * select(0.92, 0.96, is_light);
+
+            var fill = base_albedo * light_mul;
+            if !is_light {
+                let spec_gain = select(0.18, 0.28 + 0.35 * gi_cfg.chamber_light, gi_on);
+                fill += vec3<f32>(0.68, 0.82, 0.96) * (spec * spec_gain);
+                // Warm fire / indirect GI bounce reflecting off the chamfered metal rim
+                if gi_on {
+                    let edge_uv = clamp(uv + n2 * 0.015, vec2<f32>(0.0), vec2<f32>(1.0));
+                    let gi_edge = textureSampleLevel(gi_tex, gi_sampler, edge_uv, 0.0).rgb;
+                    fill += gi_edge * ((0.14 + 0.72 * edge_slope) * gi_cfg.fire_gi);
+                }
+            } else if gi_on {
+                fill += vec3<f32>(0.32, 0.34, 0.38) * (spec * 0.22);
+            }
+            fill = clamp(fill, vec3<f32>(0.0), vec3<f32>(1.0));
+
+            let fill_alpha = smoothstep(0.02, 0.92, s_val) * select(0.94, 0.96, is_light);
             col = mix(col, fill, fill_alpha);
 
             let rim = 1.0 - smoothstep(px_uv * 0.7, px_uv * 2.0, abs(min_d));
             let rim_vis = smoothstep(0.05, 0.65, s_val);
-            col = mix(col, rim_col, rim * rim_vis * select(0.75, 0.88, is_light));
+            let directional_rim = select(
+                rim_col,
+                rim_col * mix(0.55, 1.45, clamp(dot(n2, key3.xy) * 0.5 + 0.5, 0.0, 1.0)),
+                gi_on && !is_light,
+            );
+            col = mix(col, clamp(directional_rim, vec3<f32>(0.0), vec3<f32>(1.0)), rim * rim_vis * select(0.78, 0.88, is_light));
             if is_main && sel_d < 1e5 {
                 let sel_rim = 1.0 - smoothstep(px_uv * 0.9, px_uv * 2.6, abs(sel_d));
                 let sel_col = select(vec3<f32>(0.97, 0.98, 1.0), vec3<f32>(0.06, 0.56, 0.52), is_light);
@@ -285,6 +354,16 @@ fn compute_refraction(uv: vec2<f32>, refract_amt: f32) -> RefractSample {
     return RefractSample(normal, bg_uv, smoke_uv);
 }
 
+// Full-resolution 4-tap local smoke self-shadow march along the key light vector.
+fn sample_local_smoke_vis(uv: vec2<f32>, key_2d: vec2<f32>, shadow_depth: f32) -> f32 {
+    let s1 = max(sample_tracer(clamp(uv + key_2d * 0.0045, vec2<f32>(0.0), vec2<f32>(1.0))).w, 0.0);
+    let s2 = max(sample_tracer(clamp(uv + key_2d * 0.0110, vec2<f32>(0.0), vec2<f32>(1.0))).w, 0.0);
+    let s3 = max(sample_tracer(clamp(uv + key_2d * 0.0220, vec2<f32>(0.0), vec2<f32>(1.0))).w, 0.0);
+    let s4 = max(sample_tracer(clamp(uv + key_2d * 0.0380, vec2<f32>(0.0), vec2<f32>(1.0))).w, 0.0);
+    let tau = (s1 * 0.28 + s2 * 0.36 + s3 * 0.44 + s4 * 0.52) * (0.95 + 3.10 * shadow_depth);
+    return exp(-tau);
+}
+
 fn eval_tracer_hdr(uv: vec2<f32>, is_main: bool) -> vec3<f32> {
     let refract_amt = select(0.0, clamp(panel.refraction, 0.0, 1.0), is_main);
     let rf = compute_refraction(uv, refract_amt);
@@ -292,17 +371,40 @@ fn eval_tracer_hdr(uv: vec2<f32>, is_main: bool) -> vec3<f32> {
     let smoke = max(tr.w, 0.0);
     let style_id = panel.optics_mode & 7u;
     let is_comp = (panel.flags & 128u) != 0u;
+    let gi_on = gi_cfg.enabled > 0.5;
+    let gi = select(vec4<f32>(0.0, 0.0, 0.0, 1.0), textureSampleLevel(gi_tex, gi_sampler, uv, 0.0), gi_on);
+    let key_2d = normalize(vec2<f32>(-0.47, -0.88));
 
     if style_id == 3u {
         let vort_norm = clamp(abs(sample_cell_omega(uv)) / max(stats.max_vort, 2.0), 0.0, 1.5);
         let dg = select(vec2<f32>(0.0), sample_density_grad(uv), is_comp);
         let th = select(sample_cell_thermal(uv), vec4<f32>(0.0), is_comp);
         return eval_soap_film_hdr(
-            rf.bg_uv, smoke, vort_norm, rf.normal, refract_amt, is_comp, dg, th.y, th.z,
+            rf.bg_uv,
+            smoke,
+            vort_norm,
+            rf.normal,
+            refract_amt,
+            is_comp,
+            dg,
+            th.y,
+            th.z,
+            gi,
+            gi_on,
+            gi_cfg.shadow_depth,
+            gi_cfg.fire_gi,
         );
     }
 
-    let bg_lin = eval_style_chamber_bg_linear(rf.bg_uv, style_id);
+    var bg_lin = eval_style_chamber_bg_linear(rf.bg_uv, style_id);
+    if gi_on {
+        // Subtle 3D floor drop-shadow cast by elevated smoke plumes onto the chamber grid
+        let s_drop = max(sample_tracer(clamp(uv + key_2d * 0.017, vec2<f32>(0.0), vec2<f32>(1.0))).w, 0.0);
+        let drop_mul = 1.0 - (1.0 - exp(-1.8 * s_drop)) * (0.42 * gi_cfg.shadow_depth);
+        let bg_shadow = mix(1.0, mix(0.22, 1.20, gi.a), gi_cfg.shadow_depth * 0.92) * drop_mul;
+        let shaft = vec3<f32>(0.012, 0.020, 0.030) * (gi.a * drop_mul * gi_cfg.chamber_light * (1.0 - 0.55 * uv.y));
+        bg_lin = bg_lin * bg_shadow + shaft + gi.rgb * (0.16 * gi_cfg.fire_gi);
+    }
     var hdr = bg_lin;
 
     if smoke > 1e-4 {
@@ -313,16 +415,33 @@ fn eval_tracer_hdr(uv: vec2<f32>, is_main: bool) -> vec3<f32> {
             clamp(tr.z * inv_s, -0.40, 0.40),
         );
         let base_lin = max(oklab_to_linear_srgb(lab), vec3<f32>(0.0));
-        let key_dir = normalize(vec3<f32>(-0.42, -0.62, 0.66));
+        let key_dir = normalize(vec3<f32>(-0.42, -0.68, 0.60));
         let ndl = clamp(dot(rf.normal, key_dir) * 0.5 + 0.5, 0.0, 1.0);
-        let wrap_shade = mix(1.0, 0.68 + 0.54 * ndl, refract_amt);
-        let core_ao = 1.0 - 0.16 * smoothstep(0.65, 1.5, smoke);
-        let fresnel = pow(1.0 - clamp(rf.normal.z, 0.0, 1.0), 2.4) * refract_amt;
+        let wrap_shade = mix(1.0, 0.58 + 0.68 * ndl, max(refract_amt, select(0.0, 0.55, gi_on)));
+        let core_ao = 1.0 - 0.18 * smoothstep(0.65, 1.5, smoke);
+        let fresnel = pow(1.0 - clamp(rf.normal.z, 0.0, 1.0), 2.2) * max(refract_amt, select(0.0, 0.45, gi_on));
         let half_v = normalize(key_dir + vec3<f32>(0.0, 0.0, 1.0));
-        let spec = pow(max(dot(rf.normal, half_v), 0.0), 24.0) * 0.22 * refract_amt;
+        let spec = pow(max(dot(rf.normal, half_v), 0.0), 22.0) * 0.24 * refract_amt;
         let style_gain = select(1.12, 1.02, style_id == 2u);
-        let smoke_lit = base_lin * (wrap_shade * core_ao * style_gain)
+        var smoke_lit = base_lin * (wrap_shade * core_ao * style_gain)
             + (base_lin * 0.5 + vec3<f32>(0.5)) * (fresnel * 0.28 + spec);
+        if gi_on {
+            // High-res 4-tap micro self-shadowing + macro Radiance Cascades shadow
+            let local_vis = sample_local_smoke_vis(rf.smoke_uv, key_2d, gi_cfg.shadow_depth);
+            let total_vis = gi.a * mix(1.0, local_vis, 0.88);
+            // Warm spotlight crest vs cool-indigo volumetric shadow belly
+            let lit_tint = vec3<f32>(1.18, 1.15, 1.09) * (0.72 + 0.48 * gi_cfg.chamber_light);
+            let shadow_tint = vec3<f32>(0.18, 0.24, 0.36);
+            let vol_shade = mix(vec3<f32>(1.0), mix(shadow_tint, lit_tint, total_vis), gi_cfg.shadow_depth);
+            // Beer-Powder silver-lining rim on sunward wisps
+            let sun_edge = pow(clamp(dot(rf.normal.xy, key_2d), 0.0, 1.0), 1.4);
+            let powder = (1.0 - exp(-2.8 * smoke)) * total_vis * sun_edge * (0.48 * gi_cfg.chamber_light);
+            let scatter_albedo = base_lin * 0.72 + vec3<f32>(0.28);
+            let scatter_w = 0.38 + 0.62 * (1.0 - exp(-2.4 * smoke));
+            smoke_lit = smoke_lit * vol_shade
+                + (base_lin * 0.65 + vec3<f32>(0.35)) * powder
+                + scatter_albedo * gi.rgb * (1.15 * gi_cfg.fire_gi * scatter_w);
+        }
         let density_k = select(2.4, 2.75, style_id == 2u);
         hdr = mix(bg_lin, smoke_lit, 1.0 - exp(-density_k * smoke));
     }
@@ -364,9 +483,17 @@ fn eval_tracer(uv: vec2<f32>, is_main: bool, tone_mode: u32, style_id: u32) -> v
         let dg = select(vec2<f32>(0.0), sample_density_grad(uv), is_comp);
         let th = select(sample_cell_thermal(uv), vec4<f32>(0.0), is_comp);
         let bg_srgb = eval_chamber_bg_paper_srgb(rf.bg_uv);
-        return eval_tracer_paper_srgb(
+        var col = eval_tracer_paper_srgb(
             bg_srgb, base_lin, smoke, rf.normal, refract_amt, is_comp, dg.x, dg.y, th.y, th.z,
         );
+        if gi_cfg.enabled > 0.5 {
+            let gi = textureSampleLevel(gi_tex, gi_sampler, uv, 0.0);
+            let paper_shadow = mix(1.0, mix(0.84, 1.0, gi.a), gi_cfg.shadow_depth);
+            col *= vec3<f32>(paper_shadow * 0.99 + 0.01, paper_shadow * 0.995 + 0.005, paper_shadow);
+            let warm_glow = clamp(gi.rgb * (0.22 * gi_cfg.fire_gi), vec3<f32>(0.0), vec3<f32>(0.55));
+            col = clamp(col + warm_glow * vec3<f32>(0.38, 0.24, 0.08), vec3<f32>(0.0), vec3<f32>(1.0));
+        }
+        return col;
     }
 
     var hdr = eval_tracer_hdr(uv, is_main);

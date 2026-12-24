@@ -105,6 +105,7 @@ impl PanelRenderer {
         device: &wgpu::Device,
         target_format: wgpu::TextureFormat,
         bloom_display_bgl: &wgpu::BindGroupLayout,
+        gi_display_bgl: &wgpu::BindGroupLayout,
         buffers: &FluidBuffers,
         solid_uniform_buf: &wgpu::Buffer,
         boundary_uniform_buf: &wgpu::Buffer,
@@ -199,13 +200,23 @@ impl PanelRenderer {
 
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("panel-pipeline-layout"),
-            bind_group_layouts: &[Some(&panel_bgl), Some(&fields_bgl), Some(bloom_display_bgl)],
+            bind_group_layouts: &[
+                Some(&panel_bgl),
+                Some(&fields_bgl),
+                Some(bloom_display_bgl),
+                Some(gi_display_bgl),
+            ],
             immediate_size: 0,
         });
 
         let hdr_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("panel-hdr-pipeline-layout"),
-            bind_group_layouts: &[Some(&panel_bgl), Some(&fields_bgl)],
+            bind_group_layouts: &[
+                Some(&panel_bgl),
+                Some(&fields_bgl),
+                Some(bloom_display_bgl),
+                Some(gi_display_bgl),
+            ],
             immediate_size: 0,
         });
 
@@ -443,9 +454,12 @@ impl PanelRenderer {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn render_tracer_hdr<'a>(
         &'a self,
         pass: &mut wgpu::RenderPass<'a>,
+        bloom_dummy_bg: &'a wgpu::BindGroup,
+        gi_bg: &'a wgpu::BindGroup,
         vel_swap: usize,
         tracer_swap: usize,
         use_f16: bool,
@@ -460,6 +474,8 @@ impl PanelRenderer {
             pass.set_bind_group(0, &self.panel_bind_group, &[0]);
             pass.set_bind_group(1, &self.field_bgs[vel_swap][tracer_swap], &[]);
         }
+        pass.set_bind_group(2, bloom_dummy_bg, &[]);
+        pass.set_bind_group(3, gi_bg, &[]);
         pass.draw(0..3, 0..1);
     }
 
@@ -469,6 +485,7 @@ impl PanelRenderer {
         pass: &mut wgpu::RenderPass<'a>,
         panels: &[PanelUniform],
         bloom_bg: &'a wgpu::BindGroup,
+        gi_bg: &'a wgpu::BindGroup,
         composite: bool,
         use_f16: bool,
         vel_swap: usize,
@@ -496,6 +513,7 @@ impl PanelRenderer {
             pass.set_bind_group(1, &self.field_bgs[vel_swap][tracer_swap], &[]);
         }
         pass.set_bind_group(2, bloom_bg, &[]);
+        pass.set_bind_group(3, gi_bg, &[]);
         self.draw_panel(pass, 0, panel, surface_w, surface_h);
         pass.set_scissor_rect(0, 0, surface_w, surface_h);
     }
@@ -506,6 +524,7 @@ impl PanelRenderer {
         pass: &mut wgpu::RenderPass<'a>,
         panels: &[PanelUniform],
         bloom_bg: &'a wgpu::BindGroup,
+        gi_bg: &'a wgpu::BindGroup,
         composite_main: bool,
         use_f16: bool,
         vel_swap: usize,
@@ -517,6 +536,7 @@ impl PanelRenderer {
             pass,
             panels,
             bloom_bg,
+            gi_bg,
             composite_main,
             use_f16,
             vel_swap,
@@ -530,6 +550,7 @@ impl PanelRenderer {
             1,
             panels.len(),
             bloom_bg,
+            gi_bg,
             use_f16,
             vel_swap,
             tracer_swap,
@@ -546,6 +567,7 @@ impl PanelRenderer {
         start: usize,
         end: usize,
         bloom_bg: &'a wgpu::BindGroup,
+        gi_bg: &'a wgpu::BindGroup,
         use_f16: bool,
         vel_swap: usize,
         tracer_swap: usize,
@@ -561,6 +583,7 @@ impl PanelRenderer {
             pass.set_bind_group(1, &self.field_bgs[vel_swap][tracer_swap], &[]);
         }
         pass.set_bind_group(2, bloom_bg, &[]);
+        pass.set_bind_group(3, gi_bg, &[]);
         let end = end.min(panels.len());
         for (i, panel) in panels.iter().enumerate().take(end).skip(start) {
             self.draw_panel(pass, i, panel, surface_w, surface_h);

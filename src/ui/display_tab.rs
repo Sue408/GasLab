@@ -69,7 +69,56 @@ pub fn draw_display_contents(
         },
     );
 
-    // --- Layer 3: Measurement Overlays (LIC & PIV Particles) ---
+    // --- Layer 3: Volumetric Lighting (2D GI) & Measurement Overlays ---
+    let gi_badge = if sim.gi_enabled { "On" } else { "Off" };
+    surface_card(ui, pal, "Volumetric Lighting", Some(gi_badge), |ui| {
+        if let Some(v) = setting_toggle(
+            ui,
+            pal,
+            "Enable 2D Radiance GI",
+            "Fire-lit smoke scattering, obstacle penumbra shadows & self-shadowing.",
+            sim.gi_enabled,
+            true,
+        ) {
+            actions.push(UiAction::Sim(SimAction::SetGiEnabled(v)));
+        }
+        if sim.gi_enabled {
+            let next_key = slider_row(
+                ui,
+                pal,
+                "Chamber light",
+                format!("{:.0}%", sim.gi_chamber_light * 100.0),
+                sim.gi_chamber_light,
+                0.0..=1.5,
+            );
+            if (next_key - sim.gi_chamber_light).abs() > 1e-4 {
+                actions.push(UiAction::Sim(SimAction::SetGiChamberLight(next_key)));
+            }
+            let next_sh = slider_row(
+                ui,
+                pal,
+                "Shadow depth",
+                format!("{:.0}%", sim.gi_shadow_depth * 100.0),
+                sim.gi_shadow_depth,
+                0.0..=1.0,
+            );
+            if (next_sh - sim.gi_shadow_depth).abs() > 1e-4 {
+                actions.push(UiAction::Sim(SimAction::SetGiShadowDepth(next_sh)));
+            }
+            let next_fire = slider_row(
+                ui,
+                pal,
+                "Fire GI bounce",
+                format!("{:.0}%", sim.gi_fire_gain * 100.0),
+                sim.gi_fire_gain,
+                0.0..=2.0,
+            );
+            if (next_fire - sim.gi_fire_gain).abs() > 1e-4 {
+                actions.push(UiAction::Sim(SimAction::SetGiFireGain(next_fire)));
+            }
+        }
+    });
+
     let lic_badge = if sim.lic_strength <= 0.005 {
         "Off".to_owned()
     } else {

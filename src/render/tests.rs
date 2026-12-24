@@ -26,10 +26,12 @@ fn headless_hdr_bloom_pipeline_executes_cleanly_on_gpu() {
     fluid.encode_step(&mut enc, 0.0, 0.0, true);
 
     let mut bloom = BloomPipeline::new(&device);
+    let radiance = crate::render::radiance::RadianceRenderer::new(&device, &fluid.buffers);
     let panels = PanelRenderer::new(
         &device,
         wgpu::TextureFormat::Bgra8Unorm,
         &bloom.display_bgl,
+        &radiance.display_bgl,
         &fluid.buffers,
         &fluid.solid_uniform_buf,
         &fluid.boundary_uniform_buf,
@@ -71,6 +73,8 @@ fn headless_hdr_bloom_pipeline_executes_cleanly_on_gpu() {
         });
         panels.render_tracer_hdr(
             &mut hdr_pass,
+            bloom.display_bind_group(false),
+            radiance.display_bind_group(),
             fluid.vel_swap_index(),
             fluid.tracer_swap_index(),
             false,
@@ -114,6 +118,7 @@ fn headless_hdr_bloom_pipeline_executes_cleanly_on_gpu() {
             &mut pass,
             &[u],
             bloom.display_bind_group(true),
+            radiance.display_bind_group(),
             true,
             false,
             fluid.vel_swap_index(),
@@ -148,6 +153,8 @@ fn headless_hdr_bloom_pipeline_executes_cleanly_on_gpu() {
             });
             panels.render_tracer_hdr(
                 &mut hdr_pass,
+                bloom.display_bind_group(false),
+                radiance.display_bind_group(),
                 fluid.vel_swap_index(),
                 fluid.tracer_swap_index(),
                 true,
@@ -174,6 +181,7 @@ fn headless_hdr_bloom_pipeline_executes_cleanly_on_gpu() {
                 &mut pass,
                 &[u_f16],
                 bloom.display_bind_group(true),
+                radiance.display_bind_group(),
                 true,
                 true,
                 fluid.vel_swap_index(),
@@ -225,6 +233,7 @@ fn headless_hdr_bloom_pipeline_executes_cleanly_on_gpu() {
             &mut pass,
             &light_panels,
             bloom.display_bind_group(false),
+            radiance.display_bind_group(),
             false,
             false,
             fluid.vel_swap_index(),
@@ -378,6 +387,7 @@ fn render_panel_frame(
         &egui_ctx,
         full_output,
         wgpu::Color::BLACK,
+        None,
         None,
     );
     queue.submit(extra.into_iter().chain(std::iter::once(enc.finish())));
