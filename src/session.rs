@@ -100,4 +100,13 @@ impl AppSession {
             pending_recipe: &mut self.pending_recipe,
         }
     }
+
+    /// Applies one frame's queued UI actions immediately; returns whether the theme changed.
+    pub fn apply_actions(&mut self, actions: Vec<crate::ui::UiAction>) -> bool {
+        let mut theme_changed = false;
+        for action in actions {
+            theme_changed |= crate::actions::apply_ui_action(action, &mut self.action_ctx());
+        }
+        theme_changed
+    }
 }

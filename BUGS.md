@@ -98,12 +98,13 @@
 - **后果**：`config.rs` 的 `MAX_SUBSTEPS` 容量测试不能代表存在 4× 速度能力；UI Demo/设计文档承诺的功能缺失。
 - **修复方向**：确认是否要恢复；若要恢复，在 `SimConfig` 增加单一真源 `speed`，累加 `dt * speed`，顶栏加分段速度控件和 sim Hz，补测试；若确定移除，则同步删除文档/Demo 承诺。
 
-### [~] BUG-11 表面获取失败早退会丢弃当前帧 UI actions / egui 纹理增量 / 输入边沿
+### [x] BUG-11 表面获取失败早退会丢弃当前帧 UI actions / egui 纹理增量 / 输入边沿
 
 - **位置**：`src/app.rs:178-189, 274-312`；`src/render/mod.rs:145-149`
 - **现象**：`Timeout | Occluded | Outdated | Lost` 早退时，`build_ui` 已生成的 `pending_actions` 未应用，`full_output.textures_delta` 未提交；`build_source_uniform` 在此之前已推进 `prev_sim_uv` / 清 `lmb_just_pressed`。
 - **后果**：丢动作、丢首帧字体/纹理增量、丢一次点击边沿。
 - **修复方向**：surface 获取前先处理纹理 delta 或保留到下一帧重试；UI actions 在早退前应用；输入状态在确认提交帧后再推进。
+- **已修复**：`app/frame.rs` 在 surface 获取前应用 UI actions 与纹理增量，输入状态仅在提交/呈现后提交；surface 结果状态机 `surface_acquire_decision` 覆盖 Retry / ReconfigureAndCancel / Validation，并有 `app::frame::tests` 回归断言（pending click、queued clears、指针取消互不误伤）。
 
 ### [x] BUG-12 非 Boundary 工具下边界选中态不可见，但 Delete 仍会删它
 
@@ -181,6 +182,7 @@
 - **位置**：`src/gpu/profiler.rs:144-165`；`src/fluid/mod.rs:290-321`；`src/fluid/compressible.rs:347, 373, 392`
 - **现象**：`read_frame_sync` 固定读取 slot 0..12 按不可压缩语义归类；可压缩路径只写 0/1/6/7/9/10/11，slot 2/3/4/5/8/12 为旧帧/未初始化时间戳，`saturating_sub` 后给出看似正常的假数据。
 - **修复方向**：可压缩补写槽位，或 profiler 按 `SolverMode` 解析并把缺失项标 0/NaN 显式提示。
+- **补充修复**：slot 1（sources+emitters 合并 pass）门控改走 `GpuFluid::sources_pass_active`，仅发射器/可压 emitter-only 也会统计耗时；`sources_pass_activity_includes_emitter_only_work` 覆盖。
 
 ### [x] BUG-24 `write_step_uniforms` 覆盖边界 uniform 的 hover/selected 元数据，且 boundary 有双份拷贝
 
@@ -225,6 +227,7 @@
   - 旋转 SDF 只有 Rect 有非零角度断言，Capsule/Wedge/Airfoil 缺 CPU/GPU 旋转对照；
   - 没有分辨率切换、`StatsReadback` 异步状态机、`clear_tracer`/`clear_temperature` 对 fuel 语义的测试。
 - **修复方向**：补纯状态单元测试、egui headless 点击测试、shader 读回颜色/视图映射测试。
+- **本轮进度**：已补 f16 可压 source/往返转换、f16 bit10 渲染路由集成、surface 失败状态机、MG 阈值收紧与水平镜面 `u/p/v/temp` 校验、sources-pass 活动判定；仍缺旋转 SDF 多形状对照、分辨率切换/StatsReadback 状态机、清除语义及完整交互层映射测试。
 
 ### [x] TEST-02 测试 helper 重复且强依赖独显
 
@@ -237,6 +240,7 @@
 - **位置**：`src/bin/bench.rs:161-235, 389-429`；`docs/design.md:437-452`
 - **现象**：bench 从未调用 `schedule_stats_copy/begin_stats_map/poll_stats`，传给 UI 的 `cached_stats()` 始终为默认零值；只覆盖 Incompressible 5 组；未测 Supersonic、Boundary/Emitter/Fuel、窗口缩放、真实表面/vsync；文档表无原始日志/复现脚本。
 - **修复方向**：bench 接入 stats 回读或明确仅测 GPU pass；补 Supersonic/多场景 case；保存带设备/后端/参数的原始记录；更新 M4 表（当前实测 3.372 ms vs 文档 3.111 ms）。
+- **补充**：bench 已加入 f16 case（C1f/C3f/C5s/C5sf）与末帧像素/质量对照，见本地 `bench-results/f16-acceptance.md`（不入库）。
 
 ### [ ] CLEAN-01 少量死代码与重复实现
 

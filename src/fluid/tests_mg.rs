@@ -148,7 +148,7 @@ fn multigrid_empty_box_matches_rbsor_and_scales_to_256() {
     );
     let rel = vel_rel_diff(&mg64, &ref64);
     assert!(
-        mg64.post_max < mg64.pre_max * 0.005 && mg64.post_rms < 0.01,
+        mg64.post_max < mg64.pre_max * 5e-4 && mg64.post_rms < 5e-4,
         "MG 64x64 residual too high: pre_max={}, post_max={}, post_rms={}",
         mg64.pre_max,
         mg64.post_max,
@@ -181,7 +181,9 @@ fn multigrid_empty_box_matches_rbsor_and_scales_to_256() {
         src256,
     );
     assert!(
-        mg256.post_rms < rbgs256.post_rms * 0.25 && mg256.post_max < mg256.pre_max * 0.01,
+        mg256.post_rms < rbgs256.post_rms * 0.25
+            && mg256.post_rms < 8e-4
+            && mg256.post_max < mg256.pre_max * 5e-4,
         "MG 256x256 should outperform 64-iter RB-SOR: mg_rms={}, rbgs_rms={}, mg_max={}, pre_max={}",
         mg256.post_rms,
         rbgs256.post_rms,
@@ -226,7 +228,7 @@ fn multigrid_with_circle_obstacle_matches_rbsor() {
     );
     let rel = vel_rel_diff(&mg, &reference);
     assert!(
-        mg.post_max < mg.pre_max * 0.01 && mg.post_rms < 0.02,
+        mg.post_max < mg.pre_max * 5e-4 && mg.post_rms < 2e-3,
         "MG circle obstacle residual too high: pre_max={}, post_max={}, post_rms={}",
         mg.pre_max,
         mg.post_max,
@@ -287,7 +289,7 @@ fn multigrid_preserves_flow_through_narrow_slit() {
         "MG choked or distorted narrow slit flow: slit_u_mg={slit_u_mg}, slit_u_ref={slit_u_ref}"
     );
     assert!(
-        mg.post_max < mg.pre_max * 0.015 && mg.post_rms < 0.03,
+        mg.post_max < mg.pre_max * 4.5e-3 && mg.post_rms < 2.0e-2,
         "MG narrow slit residual too high: pre_max={}, post_max={}, post_rms={}",
         mg.pre_max,
         mg.post_max,
@@ -342,7 +344,7 @@ fn multigrid_handles_enclosed_cavity_nullspace_cleanly() {
     );
     let rel = vel_rel_diff(&mg, &reference);
     assert!(
-        mg.post_max < mg.pre_max * 0.015 && mg.post_rms < 0.03,
+        mg.post_max < mg.pre_max * 2e-4 && mg.post_rms < 8e-4,
         "MG enclosed cavity residual too high: pre_max={}, post_max={}, post_rms={}",
         mg.pre_max,
         mg.post_max,
@@ -455,9 +457,18 @@ fn horizontal_impulse_preserves_y_mirror_symmetry() {
 
     let n = dims.vel_n as usize;
     let u: Vec<f32> = readback_vec(&device, &queue, fluid.buffers.u.read(), dims.u_faces());
+    let v: Vec<f32> = readback_vec(&device, &queue, fluid.buffers.v.read(), dims.v_faces());
     let p: Vec<f32> = readback_vec(&device, &queue, &fluid.buffers.p, dims.vel_cells());
+    let th: Vec<[f32; 4]> = readback_vec(
+        &device,
+        &queue,
+        fluid.buffers.temperature.read(),
+        dims.vel_cells(),
+    );
     let mut mu = 0.0_f32;
+    let mut mv = 0.0_f32;
     let mut mp = 0.0_f32;
+    let mut mt = 0.0_f32;
     for j in 0..n {
         let mj = n - 1 - j;
         for i in 0..=n {
@@ -465,10 +476,18 @@ fn horizontal_impulse_preserves_y_mirror_symmetry() {
         }
         for i in 0..n {
             mp = mp.max((p[j * n + i] - p[mj * n + i]).abs());
+            mt = mt.max((th[j * n + i][0] - th[mj * n + i][0]).abs());
+        }
+    }
+    for j in 0..=n {
+        let mj = n - j;
+        for i in 0..n {
+            // Under a y-mirror the transverse velocity flips sign while u, p and temperature stay even.
+            mv = mv.max((v[j * n + i] + v[mj * n + i]).abs());
         }
     }
     assert!(
-        mu < 1e-7 && mp < 1e-7,
-        "horizontal mirror broken: u={mu:.3e}, p={mp:.3e}"
+        mu < 1e-7 && mv < 1e-7 && mp < 1e-7 && mt < 1e-7,
+        "horizontal mirror broken: u={mu:.3e}, v={mv:.3e}, p={mp:.3e}, temp={mt:.3e}"
     );
 }

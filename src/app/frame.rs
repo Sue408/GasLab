@@ -3,12 +3,30 @@ use std::time::Instant;
 use crate::config::{FIXED_DT, MAX_SUBSTEPS};
 use crate::fluid::GpuFluid;
 use crate::fluid::fields::GridDims;
-use crate::input::{PendingClears, apply_ui_action};
+use crate::input::PendingClears;
 use crate::layout::WorkspaceLayout;
 use crate::render::panels::build_panel_uniforms;
 use crate::ui;
 use crate::ui::state::RightTab;
 use crate::ui::theme::Palette;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum AcquireDecision {
+    Present,
+    ReconfigureAndCancel,
+    Retry,
+    Validation,
+}
+
+pub(super) fn surface_acquire_decision(result: &wgpu::CurrentSurfaceTexture) -> AcquireDecision {
+    use wgpu::CurrentSurfaceTexture as R;
+    match result {
+        R::Success(_) | R::Suboptimal(_) => AcquireDecision::Present,
+        R::Outdated | R::Lost => AcquireDecision::ReconfigureAndCancel,
+        R::Timeout | R::Occluded => AcquireDecision::Retry,
+        R::Validation => AcquireDecision::Validation,
+    }
+}
 
 use super::App;
 
@@ -106,10 +124,7 @@ impl App {
             .sync_active_highlight(&self.s.sim, &self.s.views, &self.s.scene);
 
         // Apply UI actions before any early surface failure path so they are never dropped.
-        let mut theme_changed = false;
-        for action in pending_actions {
-            theme_changed |= apply_ui_action(action, &mut self.s.action_ctx());
-        }
+        let theme_changed = self.s.apply_actions(pending_actions);
         if theme_changed {
             ui::theme::apply_theme(&rt.egui_ctx, self.s.ui.color_scheme);
         }
@@ -149,14 +164,19 @@ impl App {
         let frame = match rt.gpu.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(tex)
             | wgpu::CurrentSurfaceTexture::Suboptimal(tex) => tex,
-            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
-                rt.gpu.reconfigure();
-                self.s.cancel_pointer_interaction();
+            other => {
+                match surface_acquire_decision(&other) {
+                    AcquireDecision::ReconfigureAndCancel => {
+                        rt.gpu.reconfigure();
+                        self.s.cancel_pointer_interaction();
+                    }
+                    AcquireDecision::Retry => {}
+                    AcquireDecision::Validation => {
+                        panic!("wgpu surface validation error while acquiring texture");
+                    }
+                    AcquireDecision::Present => unreachable!("present decision carries a texture"),
+                }
                 return;
-            }
-            wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => return,
-            wgpu::CurrentSurfaceTexture::Validation => {
-                panic!("wgpu surface validation error while acquiring texture");
             }
         };
 
@@ -340,5 +360,123 @@ impl App {
         rt.renderer.free_textures(&freed_textures);
         rt.renderer.free_pending_textures();
         rt.gpu.queue.present(frame);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::SolverMode;
+    use crate::input::{CanvasInputState, PendingClears};
+    use crate::session::AppSession;
+    use crate::ui::UiAction;
+
+    #[test]
+    fn surface_acquire_failures_classify_to_state_machine_outcomes() {
+        use wgpu::CurrentSurfaceTexture as R;
+        assert_eq!(
+            surface_acquire_decision(&R::Outdated),
+            AcquireDecision::ReconfigureAndCancel
+        );
+        assert_eq!(
+            surface_acquire_decision(&R::Lost),
+            AcquireDecision::ReconfigureAndCancel
+        );
+        assert_eq!(
+            surface_acquire_decision(&R::Timeout),
+            AcquireDecision::Retry
+        );
+        assert_eq!(
+            surface_acquire_decision(&R::Occluded),
+            AcquireDecision::Retry
+        );
+        assert_eq!(
+            surface_acquire_decision(&R::Validation),
+            AcquireDecision::Validation
+        );
+    }
+
+    #[test]
+    fn surface_retry_keeps_ui_actions_and_pending_input_until_a_frame_presents() {
+        let mut session = AppSession {
+            canvas_input: CanvasInputState {
+                pointer_pt: Some([120.0, 160.0]),
+                pointer_uv: Some([0.3, 0.4]),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        session.canvas_input.record_paint_click(session.tool.active);
+        session.canvas_input.lmb_down = true;
+
+        // UI actions from the frame are applied before surface acquisition can fail.
+        let theme_changed = session.apply_actions(vec![
+            UiAction::ClearTracer,
+            UiAction::TogglePause,
+            UiAction::SetColorScheme(crate::ui::state::ColorScheme::Slate),
+        ]);
+        assert!(theme_changed);
+        assert!(session.pending.tracer);
+        assert!(session.sim.paused);
+
+        // The frame builds source input from a clone; only a presented frame commits it.
+        let mut pending_input = session.canvas_input.clone();
+        let mut pending_prev_sim_uv = session.prev_sim_uv;
+        let (_, has_source) = pending_input.build_source_uniform(
+            &session.tool,
+            &mut pending_prev_sim_uv,
+            GridDims::new(64, 64),
+            400.0,
+            1,
+            1.0,
+            SolverMode::Incompressible,
+        );
+        assert!(has_source);
+
+        // Timeout/Occluded returns without committing: queued clear and click survive.
+        let decision = surface_acquire_decision(&wgpu::CurrentSurfaceTexture::Timeout);
+        assert_eq!(decision, AcquireDecision::Retry);
+        assert!(session.pending.tracer);
+        assert_eq!(session.canvas_input.pending_clicks.len(), 1);
+        assert!(session.canvas_input.lmb_down);
+
+        // Committing after a successful present consumes the input edge.
+        session.canvas_input = pending_input;
+        session.prev_sim_uv = pending_prev_sim_uv;
+        assert!(session.canvas_input.pending_clicks.is_empty());
+    }
+
+    #[test]
+    fn surface_reconfigure_cancels_pointer_but_keeps_queued_clears() {
+        let mut session = AppSession {
+            canvas_input: CanvasInputState {
+                lmb_down: true,
+                drag: crate::input::DragMode::PaintBoundary,
+                pointer_pt: Some([10.0, 20.0]),
+                pointer_uv: Some([0.5, 0.5]),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        session.canvas_input.record_paint_click(session.tool.active);
+        session.pending = PendingClears {
+            tracer: true,
+            ..Default::default()
+        };
+        session.prev_sim_uv = Some([0.2, 0.3]);
+
+        let decision = surface_acquire_decision(&wgpu::CurrentSurfaceTexture::Lost);
+        assert_eq!(decision, AcquireDecision::ReconfigureAndCancel);
+        session.cancel_pointer_interaction();
+
+        assert!(!session.canvas_input.lmb_down);
+        assert_eq!(session.canvas_input.pointer_pt, None);
+        assert_eq!(session.canvas_input.pointer_uv, None);
+        assert!(session.canvas_input.pending_clicks.is_empty());
+        assert_eq!(session.prev_sim_uv, None);
+        assert!(
+            session.pending.tracer,
+            "reconfigure must not drop queued clears"
+        );
     }
 }
