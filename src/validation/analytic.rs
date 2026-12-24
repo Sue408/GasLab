@@ -211,6 +211,34 @@ pub fn theta_beta_mach_theta(mach: f64, beta: f64, gamma: f64) -> f64 {
     t.atan()
 }
 
+/// Ideal-gas Chapman-Jouguet detonation state for ambient `rho0 = 1`, `c0 = 1`, `p0 = P_AMB`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CjDetonation {
+    pub mach: f64,
+    pub pressure: f64,
+    pub density: f64,
+    pub theta: f64,
+    pub sound_speed: f64,
+    pub particle_velocity: f64,
+}
+
+pub fn cj_detonation(gamma: f64, q: f64) -> CjDetonation {
+    let alpha = (gamma * gamma - 1.0) * q;
+    let m2 = 1.0 + alpha + (alpha * alpha + 2.0 * alpha).sqrt();
+    let mach = m2.sqrt();
+    let density = (gamma + 1.0) * m2 / (1.0 + gamma * m2);
+    let pressure = m2 / (gamma * density);
+    let sound_speed = mach / density;
+    CjDetonation {
+        mach,
+        pressure,
+        density,
+        theta: pressure / (density * P_AMB),
+        sound_speed,
+        particle_velocity: mach - sound_speed,
+    }
+}
+
 pub fn oblique_shock_beta(mach: f64, theta: f64, gamma: f64) -> f64 {
     let beta_min = (1.0 / mach).asin() + 1e-6;
     let beta_max = std::f64::consts::FRAC_PI_2 - 1e-6;
@@ -281,6 +309,15 @@ mod tests {
         let core = vortex_prim(VORTEX_X0, VORTEX_Y0, 0.0);
         assert!(core.rho < 1.0 && core.p < P_AMB);
         assert!((core.u - VORTEX_MACH).abs() < 1e-9);
+    }
+
+    #[test]
+    fn cj_detonation_matches_qchem_reference() {
+        let cj = cj_detonation(1.4, f64::from(crate::fluid::bounds::Q_CHEM));
+        assert!((cj.mach - 3.97).abs() < 0.05, "M_CJ={}", cj.mach);
+        assert!((cj.pressure - 6.86).abs() < 0.1, "p_CJ={}", cj.pressure);
+        assert!(cj.density > 1.6 && cj.density < 1.7);
+        assert!(cj.particle_velocity > 1.5 && cj.particle_velocity < 1.6);
     }
 
     #[test]

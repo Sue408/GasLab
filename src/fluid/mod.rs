@@ -250,6 +250,14 @@ impl GpuFluid {
         self.compressible.total_cells()
     }
 
+    pub(crate) fn compressible_species(&self) -> Option<&wgpu::Buffer> {
+        (self.solver_mode == SolverMode::Compressible).then(|| self.compressible.species.read())
+    }
+
+    pub(crate) fn pack_compressible_species(&self, visible: &[[f32; 2]]) -> Vec<[f32; 2]> {
+        self.compressible.pack_visible(visible)
+    }
+
     pub fn pack_compressible_conserved(&self, visible: &[[f32; 4]]) -> Vec<[f32; 4]> {
         self.compressible.pack_visible_conserved(visible)
     }

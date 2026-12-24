@@ -15,6 +15,8 @@ pub const P_MIN: f32 = 0.015;
 pub const P_MAX: f32 = 16.0;
 pub const THETA_MAX: f32 = 24.0;
 pub const VEL_MAX: f32 = 4.0;
+/// Premixed reaction heat release per unit fuel mass (normalized by rho0*c0^2).
+pub const Q_CHEM: f32 = 7.2;
 
 /// Explicit SSP-RK2 CFL cap guaranteed by `euler_cfl_schedule` for every allowed state.
 pub const CFL_MAX: f32 = 0.40;
@@ -37,7 +39,8 @@ pub fn wgsl_constants() -> String {
          const P_MIN: f32 = {P_MIN:?};\n\
          const P_MAX: f32 = {P_MAX:?};\n\
          const THETA_MAX: f32 = {THETA_MAX:?};\n\
-         const VEL_MAX: f32 = {VEL_MAX:?};\n"
+         const VEL_MAX: f32 = {VEL_MAX:?};\n\
+         const Q_CHEM: f32 = {Q_CHEM:?};\n"
     )
 }
 

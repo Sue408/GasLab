@@ -402,22 +402,26 @@ impl CompressibleSolver {
         &self.clamp_counts
     }
 
-    /// Pack a `vel_n * vel_n` visible conserved grid into the padded `(vel_n + 2*pad)^2` layout,
+    /// Pack a `vel_n * vel_n` visible grid into the padded `(vel_n + 2*pad)^2` layout,
     /// clamping edge states into the hidden sponge border for seamless initialization.
-    pub fn pack_visible_conserved(&self, visible: &[[f32; 4]]) -> Vec<[f32; 4]> {
+    pub fn pack_visible<T: Copy>(&self, visible: &[T]) -> Vec<T> {
         let n = self.vel_n as usize;
         let pad = self.pad as usize;
         let tn = self.total_n as usize;
         assert_eq!(visible.len(), n * n);
-        let mut out = vec![[0.0; 4]; tn * tn];
+        let mut out = Vec::with_capacity(tn * tn);
         for gy in 0..tn {
             let j = gy.saturating_sub(pad).min(n - 1);
             for gx in 0..tn {
                 let i = gx.saturating_sub(pad).min(n - 1);
-                out[gy * tn + gx] = visible[j * n + i];
+                out.push(visible[j * n + i]);
             }
         }
         out
+    }
+
+    pub fn pack_visible_conserved(&self, visible: &[[f32; 4]]) -> Vec<[f32; 4]> {
+        self.pack_visible(visible)
     }
 
     /// Extract the central `vel_n * vel_n` visible slice from a padded buffer readback.

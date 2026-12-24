@@ -1,8 +1,8 @@
 # GasLab 待办与技术债清单
 
 更新日期：2026-12-25  
-基线：`main` @ `a095db4`（2026-12-25 00:31）；P0-01–07 已完成于分支 `fix/p0-trust-debt`（2026-12-25）。  
-验证基线：本轮本地 `cargo test --release` **150/150 通过**（19.99s）；修复 P0-01–07 后 `cargo test` 当前 **168 lib + 1 bench 通过**（较基线新增 19 项回归测试）。四份只读子代理审查（求解器物理 / 应用交互 / 渲染性能 / 测试验证文档）均为静态审查，未运行 `validate` / `bench`，也未做实时交互视觉验收。
+基线：`main` @ `a095db4`（2026-12-25 00:31）；P0-01–09 已完成于分支 `fix/p0-trust-debt`（2026-12-25）。  
+验证基线：本轮本地 `cargo test --release` **150/150 通过**（19.99s）；修复 P0-01–09 后 `cargo test` 当前 **173 lib + 1 bench 通过**。四份只读子代理审查（求解器物理 / 应用交互 / 渲染性能 / 测试验证文档）均为静态审查，未运行 `validate` / `bench`，也未做实时交互视觉验收。
 
 ## 当前方针
 
@@ -86,17 +86,24 @@
 - **修复方向**：`SetSolverMode(Incompressible)` 同时把已有 Acoustic 发射器和 `tool.emitter_mod_mode` 归一到 Continuous（或明确在 Low-Mach 下禁用并置灰，同时 `trig_active` 不掩盖真实 mode）；补回归测试。
 - **完成（2026-12-25，`fix/p0-trust-debt`）**：`SceneObjects::normalize_for_mode` / `EmitterGpu::normalize_for_solver_mode` 在模式切换、`ProjectRecipe::apply`、载入/Reset 队列、Undo/Redo、剪贴板粘贴/复制中把 Low-Mach Acoustic 发射器与工具模式归一到 Continuous；场景/工具动作层拒绝在 Low-Mach 重新设 Acoustic；`emitters.wgsl` 在 Low-Mach 对 mode 3 直接退化为连续输出；Inspector 移除把 Acoustic 伪装成 Continuous 的 `trig_active` 映射；补回归测试。
 
-### [ ] P0-08 M4-1 验证基线全部早于 HEAD 的物理改动，需重跑
+### [x] P0-08 M4-1 验证基线全部早于 HEAD 的物理改动，需重跑
 
 - **位置**：`bench-results/m4-1-convergence.md:4`（基于 `6a4c610`）；`src/validation/tests.rs:99-110`；`src/bin/validate.rs:12-14`
 - **现象**：其后 `fcfafda`（速度/示踪剂/温度改 MacCormack）、`1c3c8ec`（反应 Euler、非反射出流）、`6edfd6a`（sponge，`dt_sub` 改 0.068·dx）都会改变数值结果；TG 阶数、楔形 `+2.30/+1.52/+0.63°`、f32 地板等结论均过期。楔形断言 `beta_err_deg < 3.0` 对旧 256 网格实测 2.30° 余量仅 0.7°，且对测量窗口敏感（`m4-1-probe-tracer-wedge.log:14-16` 在 x=0.55 测得 `-7.47/-7.00/-6.34°`）。
 - **修复方向**：在 HEAD 重跑 `validate --cases tg,tracer,thermal,wall,plume,sod,vortex,wedge`，更新 `m4-1-convergence.md` 与 TODO 引用；楔形输出多个测量窗口的 β，避免单窗口定论。
+- **完成（2026-12-25，`fix/p0-trust-debt`）**：在 HEAD 重跑 `validate --grids 256,512,1024` 全部 13 个 case 并更新本地 `bench-results/m4-1-convergence.md` / `.raw.log`（均 gitignored）；楔形新增 `near-apex/primary/downstream` 三窗口输出（256 主窗口误差 +2.294°，下游窗口 -7.247°，均报告）；`validate` 的 probe_x 改为引用 case 结果；楔形测试校验三窗口有限与主窗口阈值。
 
-### [ ] P0-09 `validate` 套件未覆盖任何 HEAD 新物理
+### [x] P0-09 `validate` 套件未覆盖任何 HEAD 新物理
 
 - **位置**：`src/bin/validate.rs:12-14`（仍只有 9 个老算例）；`src/validation/mod.rs:1-32`
 - **现象**：反应爆轰、RDE、脉冲/声波发射器、sponge 吸收、FSI 刚体、气动力都只有 64² 的定性 GPU 单测；部分对外宣称定量结论（“Ma 3.5+”“CJ detonation pressure”）缺少解析/收敛对照。
 - **修复方向**：至少补四类定量验证：1D 含化学起爆速度/峰值压力 vs CJ 理论、sponge 入射激波反射系数、Pinned 叶片稳态转速或力矩平衡、气动力与动量通量守恒对照；纳入 `validate` 清单。
+- **完成（2026-12-25，`fix/p0-trust-debt`）**：新增 `cases_detonation/sponge/fsi/aero` 四个 validation case 与对应单测并纳入 `validate`（13 case，固定验证网格 128/128/64/128）：
+  - CJ 爆轰：`Ma_CJ=3.970`，实测阵面速度 3.812（-3.97%），峰值压力 8.191（1.193× CJ），剩余燃料 0.344，`sat=0`；
+  - sponge 反射：相对刚性壁反射峰值比 0.0261（2.6%），wall 0.2967 / sponge 0.0078；
+  - Pinned 转子：GPU 平均力矩 +6.75054e-4 与 `I(ω_after e^{λdt}-ω_before)/dt` 所需力矩一致（相对残差 f32 舍入量级），ω 均值 6.64 rad/s、总转角 -204.84°；验证逐帧力矩平衡而非稳态转速；
+  - 气动力：Mach 2 楔形 `raw.fx=7.849e-2` vs 控制体动量+压力通量平衡 `7.519e-2`（4.21%），Fy 对称近 0，`sat=0`。
+  - 报告与原始日志已更新；新物理 case 为固定网格定量/回归用例，非网格收敛研究。
 
 ---
 
@@ -243,7 +250,7 @@
 - [ ] **P2-07 Publication 风格下 Bloom 滑杆无效但仍可拖**：`ui/mod.rs:171`、`display.wgsl:506-538` 早退，`display_tab.rs:229-239` 滑杆未禁用/说明。
 - [ ] **P2-08 读数/字段语义重载**：`reduce.wgsl:98, 113, 179, 280-307` 的 `max_speed←Mach`、`max_vort←|∇ρ|` 等按模式变；`scales.rs:141, 170` 的 `FlowDiagnostics` 仍把 `max_speed` 当速度算 Re/Ri（当前 UI 在 Supersonic 隐藏）；`diag.rs` 的 smoke / |∇ρ| 无量纲卡片缺 `(sim)` 标注。
 - [ ] **P2-09 LIC 成本高且无档位**：`display.wgsl:157-197, 650-653` 每像素 9×2 次 `sample_vel`；默认关闭（`config.rs:288`），开启后无 profiler 槽位/半分辨率档。
-- [ ] **P2-10 验证工具小项**：`validate.rs:346` 重复定义 `probe_x = 0.36` 与 `cases_wedge.rs:38` 双真源；`validate --cases dmr`（`validate.rs:369-389`）是退出码 0 的纯打印 no-op，应在输出/help 标明“未运行阻塞项”；`.gitignore` 只有 `/target`、`/bench-results/`、`*.log`，`projects/*.gaslab` 未忽略；仓库无 `README.md`。
+- [ ] **P2-10 验证工具小项**：`validate --cases dmr`（`validate.rs`）是退出码 0 的纯打印 no-op，应在输出/help 标明“未运行阻塞项”（`validate.rs` 与 `cases_wedge.rs` 的 `probe_x` 双真源已在 P0-08 修复）；`.gitignore` 只有 `/target`、`/bench-results/`、`*.log`，`projects/*.gaslab` 未忽略；仓库无 `README.md`。
 - [ ] **P2-11 f16 测试静默跳过**：`render/tests.rs:400-402` 在无 `SHADER_F16` 适配器上直接 `return` 记为通过，没有 skip 报告。
 
 ---

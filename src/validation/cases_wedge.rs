@@ -11,6 +11,19 @@ use super::cases_compressible::{
 use super::fields::read_conserved;
 
 #[derive(Debug, Clone)]
+pub struct WedgeWindow {
+    pub label: &'static str,
+    pub x0: f64,
+    pub x1: f64,
+    pub probe_x: f64,
+    pub beta_num_deg: f64,
+    pub beta_err_deg: f64,
+    pub shock_y_num: f64,
+    pub shock_y_err: f64,
+    pub shock_points: usize,
+}
+
+#[derive(Debug, Clone)]
 pub struct WedgeResult {
     pub n: u32,
     pub total_time: f64,
@@ -22,6 +35,7 @@ pub struct WedgeResult {
     pub shock_y_exact: f64,
     pub shock_y_err: f64,
     pub shock_points: usize,
+    pub windows: Vec<WedgeWindow>,
     pub saturated_cells: usize,
     pub raw_rho: (f32, f32),
     pub raw_p: (f32, f32),
@@ -36,6 +50,14 @@ pub const WEDGE_T: f64 = 0.35;
 pub const WEDGE_MEASURE_X0: f64 = 0.30;
 pub const WEDGE_MEASURE_X1: f64 = 0.42;
 pub const WEDGE_PROBE_X: f64 = 0.36;
+
+/// Multiple fit windows show shock-line sensitivity (near-apex solid staircasing vs downstream
+/// expansion/curvature) instead of relying on a single probe.
+pub const WEDGE_WINDOWS: [(&str, f64, f64, f64); 3] = [
+    ("near-apex", 0.26, 0.36, 0.31),
+    ("primary", WEDGE_MEASURE_X0, WEDGE_MEASURE_X1, WEDGE_PROBE_X),
+    ("downstream", 0.46, 0.60, 0.55),
+];
 
 pub fn run_wedge(device: &wgpu::Device, queue: &wgpu::Queue, n: u32) -> WedgeResult {
     let nu = n as usize;
@@ -77,10 +99,18 @@ pub fn run_wedge(device: &wgpu::Device, queue: &wgpu::Queue, n: u32) -> WedgeRes
     let beta_exact = oblique_shock_beta(WEDGE_MACH, WEDGE_THETA_DEG.to_radians(), GAMMA);
     let rho2 = oblique_post_shock_rho(WEDGE_MACH, beta_exact, GAMMA);
     let threshold = 0.5 * (1.0 + rho2);
+    let min_x = WEDGE_WINDOWS
+        .iter()
+        .map(|w| w.1)
+        .fold(f64::INFINITY, f64::min);
+    let max_x = WEDGE_WINDOWS
+        .iter()
+        .map(|w| w.2)
+        .fold(f64::NEG_INFINITY, f64::max);
     let mut points: Vec<(f64, f64)> = Vec::new();
     for i in 0..nu {
         let x = (i as f64 + 0.5) * dx;
-        if x < WEDGE_MEASURE_X0 || x > WEDGE_MEASURE_X1 {
+        if x < min_x || x > max_x {
             continue;
         }
         let mut crossing = None;
@@ -101,35 +131,63 @@ pub fn run_wedge(device: &wgpu::Device, queue: &wgpu::Queue, n: u32) -> WedgeRes
             points.push((x, y));
         }
     }
-    assert!(
-        points.len() >= 5,
-        "wedge shock measurement found only {} columns",
-        points.len()
-    );
-    let npts = points.len() as f64;
-    let mean_x = points.iter().map(|p| p.0).sum::<f64>() / npts;
-    let mean_y = points.iter().map(|p| p.1).sum::<f64>() / npts;
-    let cov = points
+
+    let mut windows = Vec::with_capacity(WEDGE_WINDOWS.len());
+    for &(label, x0, x1, probe_x) in &WEDGE_WINDOWS {
+        let window_points: Vec<(f64, f64)> = points
+            .iter()
+            .copied()
+            .filter(|p| p.0 >= x0 && p.0 <= x1)
+            .collect();
+        assert!(
+            window_points.len() >= 5,
+            "wedge window {label} found only {} columns",
+            window_points.len()
+        );
+        let npts = window_points.len() as f64;
+        let mean_x = window_points.iter().map(|p| p.0).sum::<f64>() / npts;
+        let mean_y = window_points.iter().map(|p| p.1).sum::<f64>() / npts;
+        let cov = window_points
+            .iter()
+            .map(|p| (p.0 - mean_x) * (p.1 - mean_y))
+            .sum::<f64>();
+        let var = window_points
+            .iter()
+            .map(|p| (p.0 - mean_x).powi(2))
+            .sum::<f64>();
+        let slope = cov / var;
+        let intercept = mean_y - slope * mean_x;
+        let beta_num = (-slope).atan();
+        let shock_y_num = intercept + slope * probe_x;
+        let shock_y_exact = WEDGE_CENTER_Y - (probe_x - WEDGE_APEX_X) * beta_exact.tan();
+        windows.push(WedgeWindow {
+            label,
+            x0,
+            x1,
+            probe_x,
+            beta_num_deg: beta_num.to_degrees(),
+            beta_err_deg: (beta_num - beta_exact).to_degrees(),
+            shock_y_num,
+            shock_y_err: shock_y_num - shock_y_exact,
+            shock_points: window_points.len(),
+        });
+    }
+    let primary = windows
         .iter()
-        .map(|p| (p.0 - mean_x) * (p.1 - mean_y))
-        .sum::<f64>();
-    let var = points.iter().map(|p| (p.0 - mean_x).powi(2)).sum::<f64>();
-    let slope = cov / var;
-    let intercept = mean_y - slope * mean_x;
-    let beta_num = (-slope).atan();
-    let shock_y_num = intercept + slope * WEDGE_PROBE_X;
-    let shock_y_exact = WEDGE_CENTER_Y - (WEDGE_PROBE_X - WEDGE_APEX_X) * beta_exact.tan();
+        .find(|w| w.label == "primary")
+        .expect("primary wedge window");
     WedgeResult {
         n,
         total_time,
         beta_exact_deg: beta_exact.to_degrees(),
-        beta_num_deg: beta_num.to_degrees(),
-        beta_err_deg: (beta_num - beta_exact).to_degrees(),
-        probe_x: WEDGE_PROBE_X,
-        shock_y_num,
-        shock_y_exact,
-        shock_y_err: shock_y_num - shock_y_exact,
-        shock_points: points.len(),
+        beta_num_deg: primary.beta_num_deg,
+        beta_err_deg: primary.beta_err_deg,
+        probe_x: primary.probe_x,
+        shock_y_num: primary.shock_y_num,
+        shock_y_exact: WEDGE_CENTER_Y - (primary.probe_x - WEDGE_APEX_X) * beta_exact.tan(),
+        shock_y_err: primary.shock_y_err,
+        shock_points: primary.shock_points,
+        windows,
         saturated_cells,
         raw_rho: (rho_min, rho_max),
         raw_p: (p_min, p_max),

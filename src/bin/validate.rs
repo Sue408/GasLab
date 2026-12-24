@@ -4,14 +4,27 @@ use std::time::Instant;
 
 use gaslab::fluid::bounds::P_MAX;
 use gaslab::validation::{
-    GAMMA, P_AMB, PLUME_TARGET_Y, TgDtMode, oblique_post_shock_pressure_ratio,
-    oblique_post_shock_rho, order_pairs, order_rows, run_isentropic_vortex, run_plume_arrival,
-    run_sod, run_taylor_green, run_thermal_mode, run_uniform_flow_tracer, run_wall_projection,
-    run_wedge,
+    AERO_GRID, DETONATION_GRID, FSI_GRID, GAMMA, P_AMB, PLUME_TARGET_Y, SPONGE_GRID, TgDtMode,
+    oblique_post_shock_pressure_ratio, oblique_post_shock_rho, order_pairs, order_rows,
+    run_aero_momentum, run_detonation, run_hinge_balance, run_isentropic_vortex, run_plume_arrival,
+    run_sod, run_sponge_reflection, run_taylor_green, run_thermal_mode, run_uniform_flow_tracer,
+    run_wall_projection, run_wedge,
 };
 
-const ALL_CASES: [&str; 9] = [
-    "tg", "tracer", "thermal", "wall", "plume", "sod", "vortex", "wedge", "dmr",
+const ALL_CASES: [&str; 13] = [
+    "tg",
+    "tracer",
+    "thermal",
+    "wall",
+    "plume",
+    "sod",
+    "vortex",
+    "wedge",
+    "dmr",
+    "detonation",
+    "sponge",
+    "fsi",
+    "aero",
 ];
 
 fn create_device() -> (wgpu::Device, wgpu::Queue, wgpu::AdapterInfo) {
@@ -53,7 +66,12 @@ fn parse_args() -> Options {
         match args[idx].as_str() {
             "--help" | "-h" => {
                 println!(
-                    "Usage: validate [--grids 256,512,1024] [--cases tg,tracer,thermal,wall,plume,sod,vortex,wedge,dmr]"
+                    "Usage: validate [--grids 256,512,1024] [--cases {}]\nConvergence cases use --grids; new-physics cases detonation/sponge/fsi/aero run at fixed grids {}/{}/{}/{}.",
+                    ALL_CASES.join(","),
+                    DETONATION_GRID,
+                    SPONGE_GRID,
+                    FSI_GRID,
+                    AERO_GRID,
                 );
                 std::process::exit(0);
             }
@@ -344,27 +362,123 @@ fn main() {
             "Compressible Mach 2 wedge shock (half-angle 10 deg, T=0.35, open tunnel)",
             &mut timer,
         );
-        let probe_x = 0.36;
         println!(
-            "N | beta_num_deg | beta_exact_deg | beta_err_deg | shock_y_err@x={probe_x} | points | sat | raw rho | raw p"
+            "N | window | x_range | probe_x | beta_num_deg | beta_exact_deg | beta_err_deg | shock_y_err | points | sat | raw rho | raw p"
         );
         for &n in &opts.grids {
             let res = run_wedge(&device, &queue, n);
-            println!(
-                "{} | {:.4} | {:.4} | {:+.4} | {:+.4e} | {} | {} | [{:.3},{:.3}] | [{:.3},{:.3}]",
-                res.n,
-                res.beta_num_deg,
-                res.beta_exact_deg,
-                res.beta_err_deg,
-                res.shock_y_err,
-                res.shock_points,
-                res.saturated_cells,
-                res.raw_rho.0,
-                res.raw_rho.1,
-                res.raw_p.0,
-                res.raw_p.1
-            );
+            for w in &res.windows {
+                println!(
+                    "{} | {} | [{:.2},{:.2}] | {:.2} | {:.4} | {:.4} | {:+.4} | {:+.4e} | {} | {} | [{:.3},{:.3}] | [{:.3},{:.3}]",
+                    res.n,
+                    w.label,
+                    w.x0,
+                    w.x1,
+                    w.probe_x,
+                    w.beta_num_deg,
+                    res.beta_exact_deg,
+                    w.beta_err_deg,
+                    w.shock_y_err,
+                    w.shock_points,
+                    res.saturated_cells,
+                    res.raw_rho.0,
+                    res.raw_rho.1,
+                    res.raw_p.0,
+                    res.raw_p.1
+                );
+            }
         }
+    }
+
+    if opts.cases.iter().any(|c| c == "detonation") {
+        section(
+            "Reactive Euler CJ detonation (1D fuel slab, fixed validation grid)",
+            &mut timer,
+        );
+        let res = run_detonation(&device, &queue, DETONATION_GRID);
+        println!(
+            "N={} (fixed) | CJ Ma={:.3} p={:.3} theta={:.2} | measured speed={:.3} (rel_err={:+.2}%) | peak_p={:.3} (ratio={:.3}) | front {:.3}->{:.3} over t {:.3}->{:.3} | fuel_left={:.3} | sat={} | raw rho=[{:.3},{:.3}] p=[{:.3},{:.3}]",
+            res.n,
+            res.cj_mach,
+            res.cj_pressure,
+            res.cj_theta,
+            res.measured_speed,
+            res.speed_rel_err * 100.0,
+            res.peak_pressure,
+            res.peak_pressure_ratio,
+            res.front_t1,
+            res.front_t2,
+            res.t1,
+            res.t2,
+            res.fuel_remaining_frac,
+            res.saturated_cells,
+            res.raw_rho.0,
+            res.raw_rho.1,
+            res.raw_p.0,
+            res.raw_p.1
+        );
+    }
+
+    if opts.cases.iter().any(|c| c == "sponge") {
+        section(
+            "Far-field sponge incident shock reflection (fixed validation grid)",
+            &mut timer,
+        );
+        let res = run_sponge_reflection(&device, &queue, SPONGE_GRID);
+        println!(
+            "N={} (fixed) | idle_steps={} | wall_peak_pos={:.4} wall_peak_abs={:.4} | sponge_peak_pos={:.4} sponge_peak_abs={:.4} | relative_reflection={:.4}",
+            res.n,
+            res.idle_steps,
+            res.wall_peak_pos,
+            res.wall_peak_abs,
+            res.sponge_peak_pos,
+            res.sponge_peak_abs,
+            res.relative_reflection
+        );
+    }
+
+    if opts.cases.iter().any(|c| c == "fsi") {
+        section(
+            "Two-way FSI pinned rotor torque balance (fixed validation grid)",
+            &mut timer,
+        );
+        let res = run_hinge_balance(&device, &queue, FSI_GRID);
+        println!(
+            "N={} (fixed) | frames={} blade={} dt={:.5} | omega mean={:.4} range=[{:.4},{:.4}] | mean_torque_gpu={:+.5e} required={:+.5e} rel_err={:.4}% | total_angle={:+.2} deg",
+            res.n,
+            res.frames,
+            res.blade_idx,
+            res.dt_frame,
+            res.mean_omega,
+            res.omega_min,
+            res.omega_max,
+            res.mean_torque_gpu,
+            res.mean_required_torque,
+            res.torque_rel_err * 100.0,
+            res.total_angle_deg
+        );
+    }
+
+    if opts.cases.iter().any(|c| c == "aero") {
+        section(
+            "Supersonic wedge drag vs control-volume momentum flux (fixed validation grid)",
+            &mut timer,
+        );
+        let res = run_aero_momentum(&device, &queue, AERO_GRID);
+        println!(
+            "N={} (fixed) T={:.3} | raw Fx={:.5e} Fy={:.5e} | flux_in={:.5e} flux_out={:.5e} imbalance={:.5e} dP/dt={:.5e} | momentum balance={:.5e} rel_err={:.2}% | sat={}",
+            res.n,
+            res.total_time,
+            res.raw_fx,
+            res.raw_fy,
+            res.flux_in,
+            res.flux_out,
+            res.flux_imbalance,
+            res.dp_dt,
+            res.balance_fx,
+            res.rel_err * 100.0,
+            res.saturated_cells
+        );
     }
 
     if opts.cases.iter().any(|c| c == "dmr") {

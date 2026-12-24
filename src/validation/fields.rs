@@ -132,6 +132,18 @@ pub fn read_conserved(
     fluid.unpack_compressible_visible(&padded)
 }
 
+pub fn read_compressible_species(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    fluid: &GpuFluid,
+) -> Vec<[f32; 2]> {
+    let buffer = fluid
+        .compressible_species()
+        .expect("compressible solver must expose species buffer");
+    let padded: Vec<[f32; 2]> = read_vec(device, queue, buffer, fluid.compressible_total_cells());
+    fluid.unpack_compressible_visible(&padded)
+}
+
 pub fn solid_fraction_cpu(shapes: &[ShapeGpu], dims: GridDims) -> Vec<f32> {
     let n = dims.vel_n as usize;
     let dx = dims.dx();

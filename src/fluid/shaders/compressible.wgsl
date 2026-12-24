@@ -56,10 +56,9 @@ struct EmitterUniform {
 
 // __EULER_BOUNDS__
 
-// Reactive Euler thermochemistry:
+// Reactive Euler thermochemistry (Q_CHEM injected from fluid::bounds):
 //   Q_CHEM = 7.2 -> Chapman-Jouguet detonation Ma_CJ ≈ 3.9, self-sustaining even in 2D unconfined clouds.
 //   T_IGN_REL = 1.48 -> ~434 K auto-ignition (safely above ambient & oblique wedge shocks, triggered by spark or Ma > 2 shock).
-const Q_CHEM: f32 = 7.2;
 const T_IGN_REL: f32 = 1.48;
 const K_RXN: f32 = 260.0;
 
