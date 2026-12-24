@@ -37,7 +37,7 @@ struct SourceUniform {
 @group(0) @binding(0) var<uniform> src: SourceUniform;
 @group(0) @binding(1) var<storage, read_write> u_field: array<f32>;
 @group(0) @binding(2) var<storage, read_write> v_field: array<f32>;
-@group(0) @binding(3) var<storage, read_write> tracer: array<vec4<f32>>;
+// __TRACER_DECLS__
 @group(0) @binding(4) var<storage, read_write> temp_field: array<vec4<f32>>;
 @group(0) @binding(5) var<uniform> params: SimParams;
 
@@ -120,7 +120,7 @@ fn apply_tracer_sources(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     let w = exp(-d * d / (r * r * 0.45));
     let idx = gid.y * tn + gid.x;
-    let cur = tracer[idx];
+    let cur = tr_load(idx);
 
     if src.mode == 1u {
         // Rate-limited OKLab premultiplied smoke injection with local saturation cap.
@@ -130,12 +130,12 @@ fn apply_tracer_sources(@builtin(global_invocation_id) gid: vec3<u32>) {
         if total > 1e-6 {
             let new_smoke = min(max_smoke, total);
             let blended_pre = (cur.xyz + src.color_oklab * raw_add) * (new_smoke / total);
-            tracer[idx] = vec4<f32>(blended_pre, new_smoke);
+            tr_store(idx, vec4<f32>(blended_pre, new_smoke));
         }
     } else if src.mode == 2u {
         let keep = clamp(1.0 - w * src.dt * 20.0, 0.0, 1.0);
         let next = cur * keep;
-        tracer[idx] = select(vec4<f32>(0.0), next, next.w > 1e-5);
+        tr_store(idx, select(vec4<f32>(0.0), next, next.w > 1e-5));
     }
 }
 

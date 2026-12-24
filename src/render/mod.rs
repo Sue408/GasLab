@@ -131,6 +131,9 @@ impl Renderer {
     ) -> (Vec<wgpu::CommandBuffer>, Vec<egui::TextureId>) {
         self.panels.write_panels(queue, panel_uniforms);
 
+        let use_f16 = panel_uniforms
+            .first()
+            .is_some_and(|p| (p.flags & 1024) != 0);
         let bloom_active = panel_uniforms
             .first()
             .is_some_and(|p| p.view_mode == 0 && p.bloom > 0.001 && (p.flags & 256) == 0);
@@ -159,7 +162,7 @@ impl Renderer {
                     multiview_mask: None,
                 });
                 self.panels
-                    .render_tracer_hdr(&mut hdr_pass, vel_swap, tracer_swap);
+                    .render_tracer_hdr(&mut hdr_pass, vel_swap, tracer_swap, use_f16);
             }
             self.bloom.encode_mip_passes(encoder, ts);
         }
@@ -205,6 +208,7 @@ impl Renderer {
                     panel_uniforms,
                     bloom_bg,
                     bloom_active,
+                    use_f16,
                     vel_swap,
                     tracer_swap,
                     surface_w,
@@ -234,6 +238,7 @@ impl Renderer {
                     1,
                     panel_uniforms.len(),
                     bloom_bg,
+                    use_f16,
                     vel_swap,
                     tracer_swap,
                     surface_w,
@@ -262,6 +267,7 @@ impl Renderer {
                 panel_uniforms,
                 bloom_bg,
                 bloom_active,
+                use_f16,
                 vel_swap,
                 tracer_swap,
                 surface_w,

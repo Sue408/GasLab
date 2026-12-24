@@ -49,6 +49,10 @@ impl App {
             self.s.canvas_input.pointer_uv = rt.layout.map_pointer_to_sim(pt);
         }
 
+        self.s.ui.f16_available = rt.gpu.supports_f16;
+        if !self.s.ui.f16_available {
+            self.s.sim.approx_visual_f16 = false;
+        }
         self.s
             .projects
             .sync_active_highlight(&self.s.sim, &self.s.views, &self.s.scene);
@@ -194,6 +198,10 @@ impl App {
         rt.fluid.boundary = self.s.scene.boundary.clone();
         rt.fluid.domain_m = self.s.projects.active.domain_length_m;
         rt.fluid.tracer_single_pass = self.s.sim.approx_tracer_single_pass;
+        let want_f16 = self.s.sim.approx_visual_f16 && self.s.ui.f16_available;
+        if rt.fluid.tracer_f16 != want_f16 {
+            rt.fluid.set_tracer_f16(&mut encoder, want_f16);
+        }
         let frame_step_dt = rt.fluid.step_dt();
 
         let mut substeps = 0u32;
@@ -301,7 +309,8 @@ impl App {
                 self.s.sim.tone_map,
                 self.s.sim.solver_mode,
                 self.s.ui.chamber_mode.is_light(),
-            ) | u32::from(self.s.sim.approx_hdr_half_res) << 9,
+            ) | (u32::from(self.s.sim.approx_hdr_half_res) << 9)
+                | (u32::from(rt.fluid.tracer_f16) << 10),
         );
         let clear_color = Palette::for_scheme(self.s.ui.color_scheme).clear_color_wgpu();
         let (extra_cmds, freed_textures) = rt.renderer.encode_frame(

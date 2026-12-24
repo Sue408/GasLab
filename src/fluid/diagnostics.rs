@@ -100,10 +100,12 @@ impl StatsReadback {
 pub struct DiagnosticsPipelines {
     pub reduce_vel: wgpu::ComputePipeline,
     pub reduce_tracer: wgpu::ComputePipeline,
+    pub reduce_tracer_f16: Option<wgpu::ComputePipeline>,
     pub reduce_finalize: wgpu::ComputePipeline,
     pub reduce_params_bg: wgpu::BindGroup,
     pub reduce_vel_bgs: [wgpu::BindGroup; 2],
     pub reduce_tracer_bgs: [wgpu::BindGroup; 2],
+    pub reduce_tracer_f16_bgs: Option<[wgpu::BindGroup; 2]>,
     pub reduce_finalize_bg: wgpu::BindGroup,
 }
 
@@ -115,7 +117,11 @@ impl DiagnosticsPipelines {
         let t_pair = [&buffers.tracer.a, &buffers.tracer.b];
         let solid = &buffers.solid_fraction;
 
-        let reduce_mod = make_wgsl(device, "reduce-shader", include_str!("shaders/reduce.wgsl"));
+        let reduce_mod = make_wgsl(
+            device,
+            "reduce-shader",
+            &crate::fluid::tracer_f16::reduce_shader(false),
+        );
         let params_bgl = make_bgl(device, "reduce-params-bgl", &[uniform_entry(0)]);
         let vel_bgl = make_bgl(
             device,
@@ -214,6 +220,36 @@ impl DiagnosticsPipelines {
                 ],
             )
         });
+        let (reduce_tracer_f16, reduce_tracer_f16_bgs) =
+            if device.features().contains(wgpu::Features::SHADER_F16) {
+                let module = make_wgsl(
+                    device,
+                    "reduce-f16-shader",
+                    &crate::fluid::tracer_f16::reduce_shader(true),
+                );
+                let pipe = make_compute(
+                    device,
+                    "reduce-tracer-f16",
+                    &tracer_pl,
+                    &module,
+                    "reduce_tracer_pass1",
+                );
+                let t16_pair = [&buffers.tracer_f16.a, &buffers.tracer_f16.b];
+                let bgs = std::array::from_fn(|ts| {
+                    make_bg(
+                        device,
+                        "reduce-tracer-f16-bg",
+                        &tracer_bgl,
+                        &[
+                            buf_entry(0, t16_pair[ts]),
+                            buf_entry(1, &buffers.tracer_partials),
+                        ],
+                    )
+                });
+                (Some(pipe), Some(bgs))
+            } else {
+                (None, None)
+            };
         let reduce_finalize_bg = make_bg(
             device,
             "reduce-finalize-bg",
@@ -228,10 +264,12 @@ impl DiagnosticsPipelines {
         Self {
             reduce_vel,
             reduce_tracer,
+            reduce_tracer_f16,
             reduce_finalize,
             reduce_params_bg,
             reduce_vel_bgs,
             reduce_tracer_bgs,
+            reduce_tracer_f16_bgs,
             reduce_finalize_bg,
         }
     }

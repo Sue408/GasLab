@@ -71,16 +71,23 @@ impl GpuFluid {
         let wg_tracer = dims.tracer_n.div_ceil(16);
         let ts_w = |slot: u32| ts.map(|t| t.compute_writes(slot));
 
+        let use_f16 = self.tracer_f16;
         // 0. Shared pre-step: soft solid fraction progression toward shape SDFs
         if self.solid_active {
             let vs = self.vel_swap_index();
             let ts_idx = self.tracer_swap_index();
+            let f16 = use_f16.then_some(self.solid.f16.as_ref().expect("f16 solid pipelines"));
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("advance-solid-pass"),
                 timestamp_writes: ts_w(0),
             });
-            pass.set_bind_group(0, &self.solid.bgs[vs][ts_idx], &[]);
-            pass.set_pipeline(&self.solid.advance_solid);
+            if let Some(f16) = f16 {
+                pass.set_bind_group(0, &f16.bgs[vs][ts_idx], &[]);
+                pass.set_pipeline(&f16.advance_solid);
+            } else {
+                pass.set_bind_group(0, &self.solid.bgs[vs][ts_idx], &[]);
+                pass.set_pipeline(&self.solid.advance_solid);
+            }
             pass.dispatch_workgroups(wg_vel, wg_vel, 1);
         } else {
             stamp_skipped_pass(encoder, ts, 0);
@@ -109,6 +116,7 @@ impl GpuFluid {
                         emitter_tracer: self.emitter_tracer,
                         emitter_temp: self.emitter_temp,
                         diff_substeps: self.diff_substeps,
+                        tracer_f16: use_f16,
                     },
                     ts,
                 );
@@ -124,6 +132,7 @@ impl GpuFluid {
                     self.emitter_euler || self.emitter_tracer,
                     self.emitter_euler,
                     self.emitter_tracer,
+                    use_f16,
                     ts,
                 );
             }
@@ -137,19 +146,37 @@ impl GpuFluid {
                 label: Some("dye-bfecc-pass"),
                 timestamp_writes: ts_w(9),
             });
-            pass.set_bind_group(0, &self.pipelines.dye_bgs[vs][ts_idx], &[]);
-            if self.tracer_single_pass {
-                pass.set_pipeline(&self.pipelines.dye_single);
-                pass.dispatch_workgroups(wg_tracer, wg_tracer, 1);
+            if let Some(f16) =
+                use_f16.then_some(self.pipelines.dye_f16.as_ref().expect("f16 dye pipelines"))
+            {
+                pass.set_bind_group(0, &f16.bgs[vs][ts_idx], &[]);
+                if self.tracer_single_pass {
+                    pass.set_pipeline(&f16.dye_single);
+                    pass.dispatch_workgroups(wg_tracer, wg_tracer, 1);
+                } else {
+                    pass.set_pipeline(&f16.dye_forward);
+                    pass.dispatch_workgroups(wg_tracer, wg_tracer, 1);
+                    pass.set_pipeline(&f16.dye_backward);
+                    pass.dispatch_workgroups(wg_tracer, wg_tracer, 1);
+                    pass.set_pipeline(&f16.dye_combine);
+                    pass.dispatch_workgroups(wg_tracer, wg_tracer, 1);
+                }
             } else {
-                pass.set_pipeline(&self.pipelines.dye_forward);
-                pass.dispatch_workgroups(wg_tracer, wg_tracer, 1);
-                pass.set_pipeline(&self.pipelines.dye_backward);
-                pass.dispatch_workgroups(wg_tracer, wg_tracer, 1);
-                pass.set_pipeline(&self.pipelines.dye_combine);
-                pass.dispatch_workgroups(wg_tracer, wg_tracer, 1);
+                pass.set_bind_group(0, &self.pipelines.dye_bgs[vs][ts_idx], &[]);
+                if self.tracer_single_pass {
+                    pass.set_pipeline(&self.pipelines.dye_single);
+                    pass.dispatch_workgroups(wg_tracer, wg_tracer, 1);
+                } else {
+                    pass.set_pipeline(&self.pipelines.dye_forward);
+                    pass.dispatch_workgroups(wg_tracer, wg_tracer, 1);
+                    pass.set_pipeline(&self.pipelines.dye_backward);
+                    pass.dispatch_workgroups(wg_tracer, wg_tracer, 1);
+                    pass.set_pipeline(&self.pipelines.dye_combine);
+                    pass.dispatch_workgroups(wg_tracer, wg_tracer, 1);
+                }
             }
             self.buffers.tracer.swap();
+            self.buffers.tracer_f16.swap();
         } else {
             stamp_skipped_pass(encoder, ts, 9);
         }
@@ -162,11 +189,21 @@ impl GpuFluid {
                 label: Some("cleanup-solid-pass"),
                 timestamp_writes: ts_w(10),
             });
-            pass.set_bind_group(0, &self.solid.bgs[vs][ts_idx], &[]);
-            pass.set_pipeline(&self.solid.cleanup_vel_fields);
-            pass.dispatch_workgroups(wg_vel, wg_vel, 1);
-            pass.set_pipeline(&self.solid.cleanup_tracer);
-            pass.dispatch_workgroups(wg_tracer, wg_tracer, 1);
+            if let Some(f16) =
+                use_f16.then_some(self.solid.f16.as_ref().expect("f16 solid pipelines"))
+            {
+                pass.set_bind_group(0, &f16.bgs[vs][ts_idx], &[]);
+                pass.set_pipeline(&f16.cleanup_vel_fields);
+                pass.dispatch_workgroups(wg_vel, wg_vel, 1);
+                pass.set_pipeline(&f16.cleanup_tracer);
+                pass.dispatch_workgroups(wg_tracer, wg_tracer, 1);
+            } else {
+                pass.set_bind_group(0, &self.solid.bgs[vs][ts_idx], &[]);
+                pass.set_pipeline(&self.solid.cleanup_vel_fields);
+                pass.dispatch_workgroups(wg_vel, wg_vel, 1);
+                pass.set_pipeline(&self.solid.cleanup_tracer);
+                pass.dispatch_workgroups(wg_tracer, wg_tracer, 1);
+            }
         } else {
             stamp_skipped_pass(encoder, ts, 10);
         }
@@ -211,9 +248,27 @@ impl GpuFluid {
         pass.set_bind_group(0, &self.diagnostics.reduce_vel_bgs[vs], &[]);
         pass.dispatch_workgroups(self.buffers.vel_blocks, 1, 1);
 
-        pass.set_pipeline(&self.diagnostics.reduce_tracer);
         pass.set_bind_group(0, &self.diagnostics.reduce_params_bg, &[]);
-        pass.set_bind_group(1, &self.diagnostics.reduce_tracer_bgs[ts], &[]);
+        if self.tracer_f16 {
+            pass.set_pipeline(
+                self.diagnostics
+                    .reduce_tracer_f16
+                    .as_ref()
+                    .expect("f16 reduce pipeline"),
+            );
+            pass.set_bind_group(
+                1,
+                &self
+                    .diagnostics
+                    .reduce_tracer_f16_bgs
+                    .as_ref()
+                    .expect("f16 reduce bind groups")[ts],
+                &[],
+            );
+        } else {
+            pass.set_pipeline(&self.diagnostics.reduce_tracer);
+            pass.set_bind_group(1, &self.diagnostics.reduce_tracer_bgs[ts], &[]);
+        }
         pass.dispatch_workgroups(self.buffers.tracer_blocks, 1, 1);
 
         pass.set_pipeline(&self.diagnostics.reduce_finalize);

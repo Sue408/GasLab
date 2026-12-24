@@ -303,13 +303,18 @@ pub fn draw_display_contents(
             &mut sim.approx_hdr_half_res,
             true,
         );
+        let f16_desc = if ui_state.f16_available {
+            "Stores the passive visual smoke tracer in f16 buffers."
+        } else {
+            "Unavailable: device does not support shader-f16 storage."
+        };
         approx_toggle(
             ui,
             pal,
             "f16 scalar storage",
-            "Unavailable: 16-bit storage is not enabled on this backend.",
+            f16_desc,
             &mut sim.approx_visual_f16,
-            false,
+            ui_state.f16_available,
         );
         ui.label(
             RichText::new("Visual only. Physics grid, timing, and default accuracy are unchanged.")

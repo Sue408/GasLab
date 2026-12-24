@@ -147,6 +147,9 @@ pub struct FluidBuffers {
     pub tracer: PingPongBuffer,
     pub tracer_hat: wgpu::Buffer,
     pub tracer_back: wgpu::Buffer,
+    pub tracer_f16: PingPongBuffer,
+    pub tracer_f16_hat: wgpu::Buffer,
+    pub tracer_f16_back: wgpu::Buffer,
     pub vel_partials: wgpu::Buffer,
     pub tracer_partials: wgpu::Buffer,
     pub stats: wgpu::Buffer,
@@ -164,6 +167,7 @@ impl FluidBuffers {
         let cell_bytes = dims.vel_cells() as u64 * f32_bytes;
         let thermal_bytes = dims.vel_cells() as u64 * vec4_bytes;
         let tracer_bytes = dims.tracer_cells() as u64 * vec4_bytes;
+        let tracer_f16_bytes = dims.tracer_cells() as u64 * 8;
 
         let vel_blocks = (dims.vel_cells() as u32).div_ceil(REDUCE_WG_SIZE);
         let tracer_blocks = (dims.tracer_cells() as u32).div_ceil(REDUCE_WG_SIZE);
@@ -189,6 +193,19 @@ impl FluidBuffers {
             tracer: PingPongBuffer::new(device, "tracer-oklab", tracer_bytes, empty),
             tracer_hat: create_zeroed_storage_buffer(device, "tracer-hat", tracer_bytes, empty),
             tracer_back: create_zeroed_storage_buffer(device, "tracer-back", tracer_bytes, empty),
+            tracer_f16: PingPongBuffer::new(device, "tracer-oklab-f16", tracer_f16_bytes, empty),
+            tracer_f16_hat: create_zeroed_storage_buffer(
+                device,
+                "tracer-hat-f16",
+                tracer_f16_bytes,
+                empty,
+            ),
+            tracer_f16_back: create_zeroed_storage_buffer(
+                device,
+                "tracer-back-f16",
+                tracer_f16_bytes,
+                empty,
+            ),
             vel_partials: create_zeroed_storage_buffer(
                 device,
                 "vel-reduce-partials",
@@ -230,6 +247,9 @@ impl FluidBuffers {
         self.tracer.clear(encoder);
         encoder.clear_buffer(&self.tracer_hat, 0, None);
         encoder.clear_buffer(&self.tracer_back, 0, None);
+        self.tracer_f16.clear(encoder);
+        encoder.clear_buffer(&self.tracer_f16_hat, 0, None);
+        encoder.clear_buffer(&self.tracer_f16_back, 0, None);
     }
 
     pub fn clear_flow(&self, encoder: &mut wgpu::CommandEncoder) {

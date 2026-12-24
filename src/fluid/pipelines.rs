@@ -24,6 +24,23 @@ pub struct FluidPipelines {
     pub project_bgs: [wgpu::BindGroup; 2],
     pub rbgs_bg: wgpu::BindGroup,
     pub dye_bgs: [[wgpu::BindGroup; 2]; 2],
+    pub sources_f16: Option<SourcesF16>,
+    pub dye_f16: Option<DyeF16>,
+}
+
+pub struct SourcesF16 {
+    pub apply_vel_sources: wgpu::ComputePipeline,
+    pub apply_tracer_sources: wgpu::ComputePipeline,
+    pub apply_temp_sources: wgpu::ComputePipeline,
+    pub bgs: [[wgpu::BindGroup; 2]; 2],
+}
+
+pub struct DyeF16 {
+    pub dye_forward: wgpu::ComputePipeline,
+    pub dye_backward: wgpu::ComputePipeline,
+    pub dye_combine: wgpu::ComputePipeline,
+    pub dye_single: wgpu::ComputePipeline,
+    pub bgs: [[wgpu::BindGroup; 2]; 2],
 }
 
 pub(crate) fn uniform_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
@@ -149,7 +166,7 @@ impl FluidPipelines {
         let sources_mod = make_wgsl(
             device,
             "sources-shader",
-            include_str!("shaders/sources.wgsl"),
+            &crate::fluid::tracer_f16::sources_shader(false),
         );
         let sources_pl = make_pl(device, "sources-pl", &[Some(&sources_bgl)]);
         let apply_vel_sources = make_compute(
@@ -364,7 +381,7 @@ impl FluidPipelines {
                 storage_entry(9, true),
             ],
         );
-        let dye_src = crate::fluid::with_sym_sample(include_str!("shaders/dye_bfecc.wgsl"));
+        let dye_src = crate::fluid::with_sym_sample(&crate::fluid::tracer_f16::dye_shader(false));
         let dye_mod = make_wgsl(device, "dye-shader", &dye_src);
         let dye_pl = make_pl(device, "dye-pl", &[Some(&dye_bgl)]);
         let dye_forward = make_compute(device, "dye-fwd", &dye_pl, &dye_mod, "advect_forward");
@@ -406,6 +423,115 @@ impl FluidPipelines {
             })
         });
 
+        let supports_f16 = device.features().contains(wgpu::Features::SHADER_F16);
+        let t16_pair = [&buffers.tracer_f16.a, &buffers.tracer_f16.b];
+        let sources_f16 = if supports_f16 {
+            let module = make_wgsl(
+                device,
+                "sources-f16-shader",
+                &crate::fluid::tracer_f16::sources_shader(true),
+            );
+            let apply_vel_sources = make_compute(
+                device,
+                "apply-vel-sources-f16",
+                &sources_pl,
+                &module,
+                "apply_vel_sources",
+            );
+            let apply_tracer_sources = make_compute(
+                device,
+                "apply-tracer-sources-f16",
+                &sources_pl,
+                &module,
+                "apply_tracer_sources",
+            );
+            let apply_temp_sources = make_compute(
+                device,
+                "apply-temp-sources-f16",
+                &sources_pl,
+                &module,
+                "apply_temp_sources",
+            );
+            let bgs = std::array::from_fn(|vs| {
+                std::array::from_fn(|ts| {
+                    make_bg(
+                        device,
+                        "sources-f16-bg",
+                        &sources_bgl,
+                        &[
+                            buf_entry(0, source_buf),
+                            buf_entry(1, u_pair[vs]),
+                            buf_entry(2, v_pair[vs]),
+                            buf_entry(3, t16_pair[ts]),
+                            buf_entry(4, temp_pair[vs]),
+                            buf_entry(5, params_buf),
+                        ],
+                    )
+                })
+            });
+            Some(SourcesF16 {
+                apply_vel_sources,
+                apply_tracer_sources,
+                apply_temp_sources,
+                bgs,
+            })
+        } else {
+            None
+        };
+        let dye_f16 = if supports_f16 {
+            let src = crate::fluid::with_sym_sample(&crate::fluid::tracer_f16::dye_shader(true));
+            let module = make_wgsl(device, "dye-f16-shader", &src);
+            let dye_forward =
+                make_compute(device, "dye-fwd-f16", &dye_pl, &module, "advect_forward");
+            let dye_backward =
+                make_compute(device, "dye-bwd-f16", &dye_pl, &module, "advect_backward");
+            let dye_combine = make_compute(
+                device,
+                "dye-combine-f16",
+                &dye_pl,
+                &module,
+                "maccormack_combine",
+            );
+            let dye_single = make_compute(
+                device,
+                "dye-single-f16",
+                &dye_pl,
+                &module,
+                "advect_single_pass",
+            );
+            let bgs = std::array::from_fn(|vs| {
+                std::array::from_fn(|ts| {
+                    let dst = 1 - ts;
+                    make_bg(
+                        device,
+                        "dye-f16-bg",
+                        &dye_bgl,
+                        &[
+                            buf_entry(0, params_buf),
+                            buf_entry(1, u_pair[vs]),
+                            buf_entry(2, v_pair[vs]),
+                            buf_entry(3, t16_pair[ts]),
+                            buf_entry(4, &buffers.tracer_f16_hat),
+                            buf_entry(5, &buffers.tracer_f16_back),
+                            buf_entry(6, t16_pair[dst]),
+                            buf_entry(7, solid),
+                            buf_entry(8, bc_buf),
+                            buf_entry(9, temp_pair[vs]),
+                        ],
+                    )
+                })
+            });
+            Some(DyeF16 {
+                dye_forward,
+                dye_backward,
+                dye_combine,
+                dye_single,
+                bgs,
+            })
+        } else {
+            None
+        };
+
         Self {
             apply_vel_sources,
             apply_tracer_sources,
@@ -429,6 +555,8 @@ impl FluidPipelines {
             project_bgs,
             rbgs_bg,
             dye_bgs,
+            sources_f16,
+            dye_f16,
         }
     }
 }

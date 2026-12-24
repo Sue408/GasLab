@@ -37,7 +37,7 @@ struct EmitterUniform {
 @group(0) @binding(0) var<uniform> em: EmitterUniform;
 @group(0) @binding(1) var<storage, read_write> u_field: array<f32>;
 @group(0) @binding(2) var<storage, read_write> v_field: array<f32>;
-@group(0) @binding(3) var<storage, read_write> tracer: array<vec4<f32>>;
+// __TRACER_DECLS__
 @group(0) @binding(4) var<storage, read_write> temp_field: array<vec4<f32>>;
 @group(0) @binding(5) var<uniform> params: SimParams;
 
@@ -121,7 +121,7 @@ fn apply_emitter_tracer(@builtin(global_invocation_id) gid: vec3<u32>) {
     let tdx = 1.0 / f32(tn);
     let p = vec2<f32>((f32(gid.x) + 0.5) * tdx, (f32(gid.y) + 0.5) * tdx);
     let idx = gid.y * tn + gid.x;
-    var cur = tracer[idx];
+    var cur = tr_load(idx);
     var touched = false;
 
     for (var k = 0u; k < count; k += 1u) {
@@ -146,7 +146,7 @@ fn apply_emitter_tracer(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 
     if touched {
-        tracer[idx] = cur;
+        tr_store(idx, cur);
     }
 }
 

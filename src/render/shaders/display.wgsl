@@ -9,7 +9,7 @@ struct PanelUniform {
     refraction: f32,         // 0..1 2.5D pseudo-refraction strength
     accent_rgb: vec3<f32>,
     // bit0=LMB, bit1=RMB, bit2=is_main, bits3..4=tone_map, bit5=bc_tool, bit6=hide_brush,
-    // bit7=compressible, bit8=chamber_light
+    // bit7=compressible, bit8=chamber_light, bit9=hdr_half, bit10=tracer_f16
     flags: u32,
     bloom: f32,              // 0..1 HDR bloom intensity
     _pad0: u32,
@@ -52,7 +52,7 @@ struct SimStats {
 @group(1) @binding(2) var<storage, read> p_field: array<f32>;
 @group(1) @binding(3) var<storage, read> omega_field: array<f32>;
 @group(1) @binding(4) var<storage, read> temp_field: array<vec4<f32>>;
-@group(1) @binding(5) var<storage, read> tracer_field: array<vec4<f32>>;
+// __TRACER_DISPLAY_DECL__
 @group(1) @binding(6) var<storage, read> stats: SimStats;
 @group(1) @binding(7) var<storage, read> solid_fraction: array<f32>;
 @group(1) @binding(8) var<uniform> solid_cfg: SolidUniform;
@@ -124,7 +124,7 @@ fn sample_cell_thermal(uv: vec2<f32>) -> vec4<f32> {
 
 fn sample_tracer(uv: vec2<f32>) -> vec4<f32> {
     let b = bilinear_cell(uv, panel.grid_dims.y);
-    return mix(mix(tracer_field[b.idx00], tracer_field[b.idx10], b.tx), mix(tracer_field[b.idx01], tracer_field[b.idx11], b.tx), b.ty);
+    return mix(mix(tr_display_load(b.idx00), tr_display_load(b.idx10), b.tx), mix(tr_display_load(b.idx01), tr_display_load(b.idx11), b.tx), b.ty);
 }
 
 fn sample_solid(uv: vec2<f32>) -> f32 {

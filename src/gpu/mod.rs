@@ -10,6 +10,7 @@ pub struct GpuContext {
     pub queue: wgpu::Queue,
     pub surface_config: wgpu::SurfaceConfiguration,
     pub adapter_info: wgpu::AdapterInfo,
+    pub supports_f16: bool,
 }
 
 impl GpuContext {
@@ -39,6 +40,10 @@ impl GpuContext {
         let mut required_features = wgpu::Features::empty();
         if adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
             required_features |= wgpu::Features::TIMESTAMP_QUERY;
+        }
+        let supports_f16 = adapter.features().contains(wgpu::Features::SHADER_F16);
+        if supports_f16 {
+            required_features |= wgpu::Features::SHADER_F16;
         }
 
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
@@ -108,6 +113,7 @@ impl GpuContext {
             queue,
             surface_config,
             adapter_info,
+            supports_f16,
         }
     }
 

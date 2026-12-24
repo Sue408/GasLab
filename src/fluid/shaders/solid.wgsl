@@ -7,7 +7,7 @@
 @group(0) @binding(4) var<storage, read_write> p_field: array<f32>;
 @group(0) @binding(5) var<storage, read_write> temp_field: array<vec4<f32>>;
 @group(0) @binding(6) var<storage, read_write> omega_field: array<f32>;
-@group(0) @binding(7) var<storage, read_write> tracer_field: array<vec4<f32>>;
+// __TRACER_DECLS__
 
 fn scene_target_s(p: vec2<f32>) -> f32 {
     var min_d = 1e6;
@@ -135,6 +135,6 @@ fn cleanup_tracer_solid(@builtin(global_invocation_id) gid: vec3<u32>) {
     let sx = min(u32(floor(u * f32(n))), n - 1u);
     let sy = min(u32(floor(v * f32(n))), n - 1u);
     if solid_fraction[sy * n + sx] >= FULL_SOLID {
-        tracer_field[gid.y * tn + gid.x] = vec4<f32>(0.0);
+        tr_solid_store(gid.y * tn + gid.x, vec4<f32>(0.0));
     }
 }

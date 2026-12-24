@@ -65,6 +65,7 @@ pub struct UiState {
     pub note_open: bool,
     pub toast_msg: Option<String>,
     pub toast_ttl: f32,
+    pub f16_available: bool,
 }
 
 impl UiState {
@@ -110,6 +111,7 @@ impl Default for UiState {
             note_open: true,
             toast_msg: None,
             toast_ttl: 0.0,
+            f16_available: false,
         }
     }
 }

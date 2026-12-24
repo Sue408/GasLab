@@ -80,3 +80,61 @@ fn skipped_visual_tracer_update_leaves_smoke_unchanged() {
     );
     assert_eq!(before, after);
 }
+
+#[test]
+fn f16_visual_tracer_roundtrip_preserves_smoke_magnitude() {
+    let (device, queue) = create_headless_device();
+    let dims = GridDims::new(64, 64);
+    let mut fluid = GpuFluid::new(&device, dims);
+    assert!(
+        fluid.f16_supported(),
+        "test device should expose SHADER_F16"
+    );
+    let emitter = crate::fluid::emitter::EmitterGpu::smoke([0.5, 0.5], 0.07, 0.9, [0.85, 0.0, 0.0]);
+    let obstacle = [crate::fluid::solid::ShapeGpu::circle(0.2, 0.2, 0.06)];
+    fluid.write_solid_uniform(&queue, FIXED_DT, 0.02, &obstacle, None);
+    fluid.write_emitter_uniform(&queue, FIXED_DT, &[emitter]);
+    fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.0, 0.0, SourceUniform::default());
+    let mut enc = device.create_command_encoder(&Default::default());
+    for _ in 0..4 {
+        fluid.encode_step(&mut enc, 0.0, 0.0, false);
+    }
+    queue.submit(std::iter::once(enc.finish()));
+    let before: Vec<[f32; 4]> = readback_vec(
+        &device,
+        &queue,
+        fluid.buffers.tracer.read(),
+        dims.tracer_cells(),
+    );
+    let sum_before: f64 = before.iter().map(|c| f64::from(c[3])).sum();
+    assert!(sum_before > 1e-3, "fixture smoke missing: {sum_before}");
+
+    let mut enc = device.create_command_encoder(&Default::default());
+    fluid.set_tracer_f16(&mut enc, true);
+    fluid.encode_step(&mut enc, 0.0, 0.0, false);
+    queue.submit(std::iter::once(enc.finish()));
+
+    let f16_raw: Vec<u16> = readback_vec(
+        &device,
+        &queue,
+        fluid.buffers.tracer_f16.read(),
+        dims.tracer_cells() * 4,
+    );
+    assert!(f16_raw.iter().any(|&v| v != 0), "f16 tracer stayed empty");
+
+    let mut enc = device.create_command_encoder(&Default::default());
+    fluid.set_tracer_f16(&mut enc, false);
+    queue.submit(std::iter::once(enc.finish()));
+    let after: Vec<[f32; 4]> = readback_vec(
+        &device,
+        &queue,
+        fluid.buffers.tracer.read(),
+        dims.tracer_cells(),
+    );
+    let sum_after: f64 = after.iter().map(|c| f64::from(c[3])).sum();
+    assert!(
+        sum_after.is_finite() && sum_after > sum_before * 0.2 && sum_after < sum_before * 5.0,
+        "f16 tracer roundtrip smoke out of range: before={sum_before} after={sum_after}"
+    );
+    assert!(after.iter().all(|c| c[3].is_finite() && c[3] >= 0.0));
+}

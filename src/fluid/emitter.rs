@@ -433,6 +433,14 @@ pub struct EmitterPipelines {
     pub apply_tracer: wgpu::ComputePipeline,
     pub apply_temp: wgpu::ComputePipeline,
     pub bgs: [[wgpu::BindGroup; 2]; 2],
+    pub f16: Option<EmitterF16>,
+}
+
+pub struct EmitterF16 {
+    pub apply_vel: wgpu::ComputePipeline,
+    pub apply_tracer: wgpu::ComputePipeline,
+    pub apply_temp: wgpu::ComputePipeline,
+    pub bgs: [[wgpu::BindGroup; 2]; 2],
 }
 
 impl EmitterPipelines {
@@ -457,7 +465,7 @@ impl EmitterPipelines {
         let module = make_wgsl(
             device,
             "emitter-shader",
-            include_str!("shaders/emitters.wgsl"),
+            &crate::fluid::tracer_f16::emitters_shader(false),
         );
         let pl = make_pl(device, "emitter-pl", &[Some(&bgl)]);
 
@@ -494,11 +502,62 @@ impl EmitterPipelines {
             })
         });
 
+        let f16 = if device.features().contains(wgpu::Features::SHADER_F16) {
+            let module = make_wgsl(
+                device,
+                "emitter-f16-shader",
+                &crate::fluid::tracer_f16::emitters_shader(true),
+            );
+            let apply_vel =
+                make_compute(device, "emitter-vel-f16", &pl, &module, "apply_emitter_vel");
+            let apply_tracer = make_compute(
+                device,
+                "emitter-tracer-f16",
+                &pl,
+                &module,
+                "apply_emitter_tracer",
+            );
+            let apply_temp = make_compute(
+                device,
+                "emitter-temp-f16",
+                &pl,
+                &module,
+                "apply_emitter_temp",
+            );
+            let t16_pair = [&buffers.tracer_f16.a, &buffers.tracer_f16.b];
+            let bgs = std::array::from_fn(|vs| {
+                std::array::from_fn(|ts| {
+                    make_bg(
+                        device,
+                        "emitter-f16-bg",
+                        &bgl,
+                        &[
+                            buf_entry(0, emitter_uniform_buf),
+                            buf_entry(1, u_pair[vs]),
+                            buf_entry(2, v_pair[vs]),
+                            buf_entry(3, t16_pair[ts]),
+                            buf_entry(4, temp_pair[vs]),
+                            buf_entry(5, params_buf),
+                        ],
+                    )
+                })
+            });
+            Some(EmitterF16 {
+                apply_vel,
+                apply_tracer,
+                apply_temp,
+                bgs,
+            })
+        } else {
+            None
+        };
+
         Self {
             apply_vel,
             apply_tracer,
             apply_temp,
             bgs,
+            f16,
         }
     }
 }

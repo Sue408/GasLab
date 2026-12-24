@@ -27,6 +27,7 @@ pub struct IncompressibleStepArgs {
     pub emitter_tracer: bool,
     pub emitter_temp: bool,
     pub diff_substeps: u32,
+    pub tracer_f16: bool,
 }
 
 /// Complete incompressible MAC-grid solver (RK2 semi-Lagrangian advection, implicit symmetric
@@ -173,35 +174,74 @@ impl IncompressibleSolver {
                 let vel = matches!(sm, 1 | 3 | 6 | 7);
                 let tracer = matches!(sm, 1 | 2);
                 let temp = matches!(sm, 4 | 5 | 7 | 8);
-                if vel || tracer || temp {
-                    pass.set_bind_group(0, &pipelines.sources_bgs[vs][ts_idx], &[]);
-                }
-                if vel {
-                    pass.set_pipeline(&pipelines.apply_vel_sources);
-                    pass.dispatch_workgroups(wg_vel_faces, wg_vel_faces, 1);
-                }
-                if tracer {
-                    pass.set_pipeline(&pipelines.apply_tracer_sources);
-                    pass.dispatch_workgroups(wg_tracer, wg_tracer, 1);
-                }
-                if temp {
-                    pass.set_pipeline(&pipelines.apply_temp_sources);
-                    pass.dispatch_workgroups(wg_vel, wg_vel, 1);
+                if args.tracer_f16 {
+                    let src = pipelines
+                        .sources_f16
+                        .as_ref()
+                        .expect("f16 source pipelines");
+                    if vel || tracer || temp {
+                        pass.set_bind_group(0, &src.bgs[vs][ts_idx], &[]);
+                    }
+                    if vel {
+                        pass.set_pipeline(&src.apply_vel_sources);
+                        pass.dispatch_workgroups(wg_vel_faces, wg_vel_faces, 1);
+                    }
+                    if tracer {
+                        pass.set_pipeline(&src.apply_tracer_sources);
+                        pass.dispatch_workgroups(wg_tracer, wg_tracer, 1);
+                    }
+                    if temp {
+                        pass.set_pipeline(&src.apply_temp_sources);
+                        pass.dispatch_workgroups(wg_vel, wg_vel, 1);
+                    }
+                } else {
+                    if vel || tracer || temp {
+                        pass.set_bind_group(0, &pipelines.sources_bgs[vs][ts_idx], &[]);
+                    }
+                    if vel {
+                        pass.set_pipeline(&pipelines.apply_vel_sources);
+                        pass.dispatch_workgroups(wg_vel_faces, wg_vel_faces, 1);
+                    }
+                    if tracer {
+                        pass.set_pipeline(&pipelines.apply_tracer_sources);
+                        pass.dispatch_workgroups(wg_tracer, wg_tracer, 1);
+                    }
+                    if temp {
+                        pass.set_pipeline(&pipelines.apply_temp_sources);
+                        pass.dispatch_workgroups(wg_vel, wg_vel, 1);
+                    }
                 }
             }
             if args.has_emitters {
-                pass.set_bind_group(0, &emitters.bgs[vs][ts_idx], &[]);
-                if args.emitter_vel {
-                    pass.set_pipeline(&emitters.apply_vel);
-                    pass.dispatch_workgroups(wg_vel_faces, wg_vel_faces, 1);
-                }
-                if args.emitter_tracer {
-                    pass.set_pipeline(&emitters.apply_tracer);
-                    pass.dispatch_workgroups(wg_tracer, wg_tracer, 1);
-                }
-                if args.emitter_temp {
-                    pass.set_pipeline(&emitters.apply_temp);
-                    pass.dispatch_workgroups(wg_vel, wg_vel, 1);
+                if args.tracer_f16 {
+                    let em = emitters.f16.as_ref().expect("f16 emitter pipelines");
+                    pass.set_bind_group(0, &em.bgs[vs][ts_idx], &[]);
+                    if args.emitter_vel {
+                        pass.set_pipeline(&em.apply_vel);
+                        pass.dispatch_workgroups(wg_vel_faces, wg_vel_faces, 1);
+                    }
+                    if args.emitter_tracer {
+                        pass.set_pipeline(&em.apply_tracer);
+                        pass.dispatch_workgroups(wg_tracer, wg_tracer, 1);
+                    }
+                    if args.emitter_temp {
+                        pass.set_pipeline(&em.apply_temp);
+                        pass.dispatch_workgroups(wg_vel, wg_vel, 1);
+                    }
+                } else {
+                    pass.set_bind_group(0, &emitters.bgs[vs][ts_idx], &[]);
+                    if args.emitter_vel {
+                        pass.set_pipeline(&emitters.apply_vel);
+                        pass.dispatch_workgroups(wg_vel_faces, wg_vel_faces, 1);
+                    }
+                    if args.emitter_tracer {
+                        pass.set_pipeline(&emitters.apply_tracer);
+                        pass.dispatch_workgroups(wg_tracer, wg_tracer, 1);
+                    }
+                    if args.emitter_temp {
+                        pass.set_pipeline(&emitters.apply_temp);
+                        pass.dispatch_workgroups(wg_vel, wg_vel, 1);
+                    }
                 }
             }
         }
@@ -279,8 +319,14 @@ impl IncompressibleSolver {
                 label: Some("solid-drag-pass"),
                 timestamp_writes: ts_w(4),
             });
-            pass.set_bind_group(0, &solid.bgs[vs][ts_idx], &[]);
-            pass.set_pipeline(&solid.apply_drag);
+            if args.tracer_f16 {
+                let f16 = solid.f16.as_ref().expect("f16 solid pipelines");
+                pass.set_bind_group(0, &f16.bgs[vs][ts_idx], &[]);
+                pass.set_pipeline(&f16.apply_drag);
+            } else {
+                pass.set_bind_group(0, &solid.bgs[vs][ts_idx], &[]);
+                pass.set_pipeline(&solid.apply_drag);
+            }
             pass.dispatch_workgroups(wg_vel_faces, wg_vel_faces, 1);
         } else if let Some(ts) = ts {
             let _pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {

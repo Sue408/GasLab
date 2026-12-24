@@ -373,6 +373,15 @@ pub struct SolidPipelines {
     pub cleanup_vel_fields: wgpu::ComputePipeline,
     pub cleanup_tracer: wgpu::ComputePipeline,
     pub bgs: [[wgpu::BindGroup; 2]; 2],
+    pub f16: Option<SolidF16>,
+}
+
+pub struct SolidF16 {
+    pub advance_solid: wgpu::ComputePipeline,
+    pub apply_drag: wgpu::ComputePipeline,
+    pub cleanup_vel_fields: wgpu::ComputePipeline,
+    pub cleanup_tracer: wgpu::ComputePipeline,
+    pub bgs: [[wgpu::BindGroup; 2]; 2],
 }
 
 impl SolidPipelines {
@@ -395,7 +404,7 @@ impl SolidPipelines {
             ],
         });
 
-        let src = format!("{SOLID_SDF_WGSL}\n{}", include_str!("shaders/solid.wgsl"));
+        let src = crate::fluid::tracer_f16::solid_shader(false);
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("solid-shader"),
             source: wgpu::ShaderSource::Wgsl(src.into()),
@@ -453,12 +462,77 @@ impl SolidPipelines {
             })
         });
 
+        let f16 = if device.features().contains(wgpu::Features::SHADER_F16) {
+            let src = crate::fluid::tracer_f16::solid_shader(true);
+            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("solid-f16-shader"),
+                source: wgpu::ShaderSource::Wgsl(src.into()),
+            });
+            let advance_solid = make_compute(
+                device,
+                "advance-solid-f16",
+                &pl,
+                &module,
+                "advance_solid_fraction",
+            );
+            let apply_drag = make_compute(
+                device,
+                "apply-solid-drag-f16",
+                &pl,
+                &module,
+                "apply_solid_drag",
+            );
+            let cleanup_vel_fields = make_compute(
+                device,
+                "cleanup-solid-vel-f16",
+                &pl,
+                &module,
+                "cleanup_inside_solid",
+            );
+            let cleanup_tracer = make_compute(
+                device,
+                "cleanup-solid-tracer-f16",
+                &pl,
+                &module,
+                "cleanup_tracer_solid",
+            );
+            let t16_pair = [&buffers.tracer_f16.a, &buffers.tracer_f16.b];
+            let bgs = std::array::from_fn(|vs| {
+                std::array::from_fn(|ts| {
+                    device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("solid-f16-bg"),
+                        layout: &bgl,
+                        entries: &[
+                            buf_entry(0, solid_uniform_buf),
+                            buf_entry(1, &buffers.solid_fraction),
+                            buf_entry(2, u_pair[vs]),
+                            buf_entry(3, v_pair[vs]),
+                            buf_entry(4, &buffers.p),
+                            buf_entry(5, temp_pair[vs]),
+                            buf_entry(6, &buffers.omega),
+                            buf_entry(7, t16_pair[ts]),
+                        ],
+                    })
+                })
+            });
+            Some(SolidF16 {
+                advance_solid,
+                apply_drag,
+                cleanup_vel_fields,
+                cleanup_tracer,
+                bgs,
+            })
+        } else {
+            None
+        };
+
         Self {
             advance_solid,
             apply_drag,
             cleanup_vel_fields,
             cleanup_tracer,
             bgs,
+            f16,
         }
     }
 }

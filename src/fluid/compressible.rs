@@ -341,6 +341,7 @@ impl CompressibleSolver {
         has_emitters: bool,
         emitter_euler: bool,
         emitter_tracer: bool,
+        tracer_f16: bool,
         ts: Option<StepTsWriter<'_>>,
     ) {
         if !self.initialized {
@@ -365,8 +366,17 @@ impl CompressibleSolver {
                 pass.dispatch_workgroups(wg_vel, wg_vel, 1);
             }
             if has_source && matches!(source_mode, 1 | 2) {
-                pass.set_bind_group(0, &pipelines.sources_bgs[vs][ts_idx], &[]);
-                pass.set_pipeline(&pipelines.apply_tracer_sources);
+                if tracer_f16 {
+                    let src = pipelines
+                        .sources_f16
+                        .as_ref()
+                        .expect("f16 source pipelines");
+                    pass.set_bind_group(0, &src.bgs[vs][ts_idx], &[]);
+                    pass.set_pipeline(&src.apply_tracer_sources);
+                } else {
+                    pass.set_bind_group(0, &pipelines.sources_bgs[vs][ts_idx], &[]);
+                    pass.set_pipeline(&pipelines.apply_tracer_sources);
+                }
                 pass.dispatch_workgroups(wg_tracer, wg_tracer, 1);
             }
             if has_emitters && emitter_euler {
@@ -375,8 +385,14 @@ impl CompressibleSolver {
                 pass.dispatch_workgroups(wg_vel, wg_vel, 1);
             }
             if has_emitters && emitter_tracer {
-                pass.set_bind_group(0, &emitters.bgs[vs][ts_idx], &[]);
-                pass.set_pipeline(&emitters.apply_tracer);
+                if tracer_f16 {
+                    let em = emitters.f16.as_ref().expect("f16 emitter pipelines");
+                    pass.set_bind_group(0, &em.bgs[vs][ts_idx], &[]);
+                    pass.set_pipeline(&em.apply_tracer);
+                } else {
+                    pass.set_bind_group(0, &emitters.bgs[vs][ts_idx], &[]);
+                    pass.set_pipeline(&emitters.apply_tracer);
+                }
                 pass.dispatch_workgroups(wg_tracer, wg_tracer, 1);
             }
         }

@@ -29,6 +29,7 @@ mod tests_solid;
 #[cfg(test)]
 mod tests_u4;
 mod thermal;
+pub(crate) mod tracer_f16;
 mod uniforms;
 
 use crate::config::{FIXED_DT, PressureSolverKind, SolverMode};
@@ -86,6 +87,8 @@ pub struct GpuFluid {
     pub domain_m: f32,
     pub diff_substeps: u32,
     pub tracer_single_pass: bool,
+    pub tracer_f16: bool,
+    f16_converter: Option<tracer_f16::TracerF16Converter>,
 }
 
 fn make_uniform_buf<T>(device: &wgpu::Device, label: &str) -> wgpu::Buffer {
@@ -129,6 +132,7 @@ impl GpuFluid {
         let diagnostics = DiagnosticsPipelines::new(device, &buffers, &params_buf);
         let solid = SolidPipelines::new(device, &buffers, &solid_uniform_buf);
         let emitters = EmitterPipelines::new(device, &buffers, &params_buf, &emitter_uniform_buf);
+        let f16_converter = tracer_f16::TracerF16Converter::new(device, &buffers);
 
         Self {
             buffers,
@@ -160,6 +164,8 @@ impl GpuFluid {
             domain_m: 1.0,
             diff_substeps: 2,
             tracer_single_pass: false,
+            tracer_f16: false,
+            f16_converter,
         }
     }
 
@@ -169,6 +175,33 @@ impl GpuFluid {
             SolverMode::Incompressible => FIXED_DT,
             SolverMode::Compressible => self.compressible.outer_dt(),
         }
+    }
+
+    pub fn f16_supported(&self) -> bool {
+        self.f16_converter.is_some()
+    }
+
+    /// Switches the passive visual tracer storage between f32 and f16, converting the live field.
+    pub fn set_tracer_f16(&mut self, encoder: &mut wgpu::CommandEncoder, enabled: bool) {
+        if self.tracer_f16 == enabled {
+            return;
+        }
+        let Some(converter) = &self.f16_converter else {
+            panic!("f16 tracer storage requested without device SHADER_F16 support");
+        };
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("tracer-f16-convert-pass"),
+                timestamp_writes: None,
+            });
+            converter.encode(
+                &mut pass,
+                self.tracer_swap_index(),
+                enabled,
+                self.buffers.dims.tracer_cells() as u32,
+            );
+        }
+        self.tracer_f16 = enabled;
     }
 
     pub fn mg_level_count(&self) -> usize {

@@ -33,10 +33,7 @@ struct BoundaryUniform {
 @group(0) @binding(0) var<uniform> params: SimParams;
 @group(0) @binding(1) var<storage, read> u_field: array<f32>;
 @group(0) @binding(2) var<storage, read> v_field: array<f32>;
-@group(0) @binding(3) var<storage, read> tracer_in: array<vec4<f32>>;
-@group(0) @binding(4) var<storage, read_write> tracer_hat: array<vec4<f32>>;
-@group(0) @binding(5) var<storage, read_write> tracer_back: array<vec4<f32>>;
-@group(0) @binding(6) var<storage, read_write> tracer_out: array<vec4<f32>>;
+// __TRACER_DECLS__
 @group(0) @binding(7) var<storage, read> solid_fraction: array<f32>;
 @group(0) @binding(8) var<uniform> bc: BoundaryUniform;
 @group(0) @binding(9) var<storage, read> temp_field: array<vec4<f32>>;
@@ -47,8 +44,8 @@ fn sample_tracer_in_rel(rel: vec2<f32>) -> vec4<f32> {
     let tn = params.tracer_n;
     let sx = sym_cell_span(rel.x * f32(tn), tn);
     let sy = sym_cell_span(rel.y * f32(tn), tn);
-    let r0 = tracer_in[sy.i0 * tn + sx.i0] * sx.w0 + tracer_in[sy.i0 * tn + sx.i1] * sx.w1;
-    let r1 = tracer_in[sy.i1 * tn + sx.i0] * sx.w0 + tracer_in[sy.i1 * tn + sx.i1] * sx.w1;
+    let r0 = tr_in_load(sy.i0 * tn + sx.i0) * sx.w0 + tr_in_load(sy.i0 * tn + sx.i1) * sx.w1;
+    let r1 = tr_in_load(sy.i1 * tn + sx.i0) * sx.w0 + tr_in_load(sy.i1 * tn + sx.i1) * sx.w1;
     return r0 * sy.w0 + r1 * sy.w1;
 }
 
@@ -56,8 +53,8 @@ fn sample_tracer_hat_rel(rel: vec2<f32>) -> vec4<f32> {
     let tn = params.tracer_n;
     let sx = sym_cell_span(rel.x * f32(tn), tn);
     let sy = sym_cell_span(rel.y * f32(tn), tn);
-    let r0 = tracer_hat[sy.i0 * tn + sx.i0] * sx.w0 + tracer_hat[sy.i0 * tn + sx.i1] * sx.w1;
-    let r1 = tracer_hat[sy.i1 * tn + sx.i0] * sx.w0 + tracer_hat[sy.i1 * tn + sx.i1] * sx.w1;
+    let r0 = tr_hat_load(sy.i0 * tn + sx.i0) * sx.w0 + tr_hat_load(sy.i0 * tn + sx.i1) * sx.w1;
+    let r1 = tr_hat_load(sy.i1 * tn + sx.i0) * sx.w0 + tr_hat_load(sy.i1 * tn + sx.i1) * sx.w1;
     return r0 * sy.w0 + r1 * sy.w1;
 }
 
@@ -72,9 +69,9 @@ fn advect_forward(@builtin(global_invocation_id) gid: vec3<u32>) {
     let rel = vec2<f32>((f32(gid.x) - half_tn + 0.5) * tdx, (f32(gid.y) - half_tn + 0.5) * tdx);
     let raw_back = trace_rk2_rel(rel, params.dt);
     if crossed_open_edge_rel(raw_back) {
-        tracer_hat[gid.y * tn + gid.x] = vec4<f32>(0.0);
+        tr_hat_store(gid.y * tn + gid.x, vec4<f32>(0.0));
     } else {
-        tracer_hat[gid.y * tn + gid.x] = sample_tracer_in_rel(clamp(raw_back, vec2<f32>(-0.5), vec2<f32>(0.5)));
+        tr_hat_store(gid.y * tn + gid.x, sample_tracer_in_rel(clamp(raw_back, vec2<f32>(-0.5), vec2<f32>(0.5))));
     }
 }
 
@@ -89,9 +86,9 @@ fn advect_backward(@builtin(global_invocation_id) gid: vec3<u32>) {
     let rel = vec2<f32>((f32(gid.x) - half_tn + 0.5) * tdx, (f32(gid.y) - half_tn + 0.5) * tdx);
     let raw_fwd = trace_rk2_rel(rel, -params.dt);
     if crossed_open_edge_rel(raw_fwd) {
-        tracer_back[gid.y * tn + gid.x] = tracer_in[gid.y * tn + gid.x];
+        tr_back_store(gid.y * tn + gid.x, tr_in_load(gid.y * tn + gid.x));
     } else {
-        tracer_back[gid.y * tn + gid.x] = sample_tracer_hat_rel(clamp(raw_fwd, vec2<f32>(-0.5), vec2<f32>(0.5)));
+        tr_back_store(gid.y * tn + gid.x, sample_tracer_hat_rel(clamp(raw_fwd, vec2<f32>(-0.5), vec2<f32>(0.5))));
     }
 }
 
@@ -106,26 +103,26 @@ fn maccormack_combine(@builtin(global_invocation_id) gid: vec3<u32>) {
     let half_tn = 0.5 * f32(tn);
     let rel = vec2<f32>((f32(gid.x) - half_tn + 0.5) * tdx, (f32(gid.y) - half_tn + 0.5) * tdx);
     if is_solid_rel(rel) {
-        tracer_out[idx] = vec4<f32>(0.0);
+        tr_out_store(idx, vec4<f32>(0.0));
         return;
     }
     let raw_back = trace_rk2_rel(rel, params.dt);
     if crossed_open_edge_rel(raw_back) {
-        tracer_out[idx] = vec4<f32>(0.0);
+        tr_out_store(idx, vec4<f32>(0.0));
         return;
     }
     let back = clamp(raw_back, vec2<f32>(-0.5), vec2<f32>(0.5));
     let sx = sym_cell_span(back.x * f32(tn), tn);
     let sy = sym_cell_span(back.y * f32(tn), tn);
 
-    let c00 = tracer_in[sy.i0 * tn + sx.i0];
-    let c10 = tracer_in[sy.i0 * tn + sx.i1];
-    let c01 = tracer_in[sy.i1 * tn + sx.i0];
-    let c11 = tracer_in[sy.i1 * tn + sx.i1];
+    let c00 = tr_in_load(sy.i0 * tn + sx.i0);
+    let c10 = tr_in_load(sy.i0 * tn + sx.i1);
+    let c01 = tr_in_load(sy.i1 * tn + sx.i0);
+    let c11 = tr_in_load(sy.i1 * tn + sx.i1);
     let lo = min(min(c00, c10), min(c01, c11));
     let hi = max(max(c00, c10), max(c01, c11));
 
-    let phi_corr = tracer_hat[idx] + 0.5 * (tracer_in[idx] - tracer_back[idx]);
+    let phi_corr = tr_hat_load(idx) + 0.5 * (tr_in_load(idx) - tr_back_load(idx));
     let clamped = clamp(phi_corr, lo, hi);
 
     // OKLab-safe bounds: smoke & L are non-negative; signed a, b keep full negative/positive range.
@@ -149,10 +146,10 @@ fn maccormack_combine(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 
     if smoke < 1e-6 {
-        tracer_out[idx] = vec4<f32>(0.0);
+        tr_out_store(idx, vec4<f32>(0.0));
         return;
     }
-    tracer_out[idx] = vec4<f32>(l_pre, a_pre, b_pre, smoke);
+    tr_out_store(idx, vec4<f32>(l_pre, a_pre, b_pre, smoke));
 }
 
 @compute @workgroup_size(16, 16)
@@ -166,12 +163,12 @@ fn advect_single_pass(@builtin(global_invocation_id) gid: vec3<u32>) {
     let half_tn = 0.5 * f32(tn);
     let rel = vec2<f32>((f32(gid.x) - half_tn + 0.5) * tdx, (f32(gid.y) - half_tn + 0.5) * tdx);
     if is_solid_rel(rel) {
-        tracer_out[idx] = vec4<f32>(0.0);
+        tr_out_store(idx, vec4<f32>(0.0));
         return;
     }
     let raw_back = trace_rk2_rel(rel, params.dt);
     if crossed_open_edge_rel(raw_back) {
-        tracer_out[idx] = vec4<f32>(0.0);
+        tr_out_store(idx, vec4<f32>(0.0));
         return;
     }
     let sampled = sample_tracer_in_rel(clamp(raw_back, vec2<f32>(-0.5), vec2<f32>(0.5)));
@@ -193,8 +190,8 @@ fn advect_single_pass(@builtin(global_invocation_id) gid: vec3<u32>) {
         smoke += soot_add;
     }
     if smoke < 1e-6 {
-        tracer_out[idx] = vec4<f32>(0.0);
+        tr_out_store(idx, vec4<f32>(0.0));
         return;
     }
-    tracer_out[idx] = vec4<f32>(l_pre, a_pre, b_pre, smoke);
+    tr_out_store(idx, vec4<f32>(l_pre, a_pre, b_pre, smoke));
 }

@@ -60,7 +60,7 @@ struct SimStats {
 @group(0) @binding(6) var<storage, read_write> vel_partials: array<VelPartialBlock>;
 @group(0) @binding(7) var<storage, read> solid_fraction: array<f32>;
 
-@group(1) @binding(0) var<storage, read> tracer: array<vec4<f32>>;
+// __TRACER_REDUCE_DECL__
 @group(1) @binding(1) var<storage, read_write> tracer_partials: array<f32>;
 
 @group(2) @binding(0) var<storage, read> vel_partials_ro: array<VelPartialBlock>;
@@ -195,7 +195,7 @@ fn reduce_tracer_pass1(
     let idx = gid.x;
     let l = lid.x;
 
-    sh_smoke[l] = select(0.0, tracer[idx].w, idx < total);
+    sh_smoke[l] = select(0.0, tr_reduce_smoke(idx), idx < total);
     workgroupBarrier();
 
     var stride = 128u;

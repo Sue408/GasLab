@@ -4,6 +4,13 @@ use crate::render::bloom::HDR_FORMAT;
 pub use uniform::{MAX_PANELS, PanelUniform, build_panel_uniforms};
 mod uniform;
 
+struct PanelF16 {
+    pipeline: wgpu::RenderPipeline,
+    composite_pipeline: wgpu::RenderPipeline,
+    hdr_pipeline: wgpu::RenderPipeline,
+    field_bgs: [[wgpu::BindGroup; 2]; 2],
+}
+
 pub struct PanelRenderer {
     pipeline: wgpu::RenderPipeline,
     composite_pipeline: wgpu::RenderPipeline,
@@ -13,6 +20,7 @@ pub struct PanelRenderer {
     fields_bgl: wgpu::BindGroupLayout,
     field_bgs: [[wgpu::BindGroup; 2]; 2],
     slot_stride: u32,
+    f16: Option<PanelF16>,
 }
 
 fn ro_storage_frag(binding: u32) -> wgpu::BindGroupLayoutEntry {
@@ -34,11 +42,11 @@ fn build_field_bgs(
     buffers: &FluidBuffers,
     solid_uniform_buf: &wgpu::Buffer,
     boundary_uniform_buf: &wgpu::Buffer,
+    t_pair: [&wgpu::Buffer; 2],
 ) -> [[wgpu::BindGroup; 2]; 2] {
     let u_pair = [&buffers.u.a, &buffers.u.b];
     let v_pair = [&buffers.v.a, &buffers.v.b];
     let temp_pair = [&buffers.temperature.a, &buffers.temperature.b];
-    let t_pair = [&buffers.tracer.a, &buffers.tracer.b];
 
     std::array::from_fn(|vs| {
         std::array::from_fn(|ts| {
@@ -173,20 +181,17 @@ impl PanelRenderer {
             }],
         });
 
+        let t_pair = [&buffers.tracer.a, &buffers.tracer.b];
         let field_bgs = build_field_bgs(
             device,
             &fields_bgl,
             buffers,
             solid_uniform_buf,
             boundary_uniform_buf,
+            t_pair,
         );
 
-        let display_src = format!(
-            "{}\n{}\n{}",
-            crate::fluid::solid::SOLID_SDF_WGSL,
-            include_str!("shaders/display_colormaps.wgsl"),
-            include_str!("shaders/display.wgsl")
-        );
+        let display_src = crate::fluid::tracer_f16::display_shader(false);
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("display-shader"),
             source: wgpu::ShaderSource::Wgsl(display_src.into()),
@@ -282,6 +287,107 @@ impl PanelRenderer {
             cache: None,
         });
 
+        let f16 = if device.features().contains(wgpu::Features::SHADER_F16) {
+            let src = crate::fluid::tracer_f16::display_shader(true);
+            let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("display-f16-shader"),
+                source: wgpu::ShaderSource::Wgsl(src.into()),
+            });
+            let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("panel-f16-pipeline"),
+                layout: Some(&pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_main"),
+                    buffers: &[],
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fs_main"),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: target_format,
+                        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                }),
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            });
+            let composite_pipeline =
+                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some("panel-f16-composite-pipeline"),
+                    layout: Some(&pipeline_layout),
+                    vertex: wgpu::VertexState {
+                        module: &shader,
+                        entry_point: Some("vs_main"),
+                        buffers: &[],
+                        compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    },
+                    fragment: Some(wgpu::FragmentState {
+                        module: &shader,
+                        entry_point: Some("fs_tracer_composite"),
+                        targets: &[Some(wgpu::ColorTargetState {
+                            format: target_format,
+                            blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                            write_mask: wgpu::ColorWrites::ALL,
+                        })],
+                        compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    }),
+                    primitive: wgpu::PrimitiveState::default(),
+                    depth_stencil: None,
+                    multisample: wgpu::MultisampleState::default(),
+                    multiview_mask: None,
+                    cache: None,
+                });
+            let hdr_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("panel-f16-hdr-pipeline"),
+                layout: Some(&hdr_pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_main"),
+                    buffers: &[],
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fs_tracer_hdr"),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: HDR_FORMAT,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                }),
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            });
+            let t16_pair = [&buffers.tracer_f16.a, &buffers.tracer_f16.b];
+            let field_bgs = build_field_bgs(
+                device,
+                &fields_bgl,
+                buffers,
+                solid_uniform_buf,
+                boundary_uniform_buf,
+                t16_pair,
+            );
+            Some(PanelF16 {
+                pipeline,
+                composite_pipeline,
+                hdr_pipeline,
+                field_bgs,
+            })
+        } else {
+            None
+        };
+
         Self {
             pipeline,
             composite_pipeline,
@@ -291,6 +397,7 @@ impl PanelRenderer {
             fields_bgl,
             field_bgs,
             slot_stride,
+            f16,
         }
     }
 
@@ -301,13 +408,26 @@ impl PanelRenderer {
         solid_uniform_buf: &wgpu::Buffer,
         boundary_uniform_buf: &wgpu::Buffer,
     ) {
+        let t_pair = [&buffers.tracer.a, &buffers.tracer.b];
         self.field_bgs = build_field_bgs(
             device,
             &self.fields_bgl,
             buffers,
             solid_uniform_buf,
             boundary_uniform_buf,
+            t_pair,
         );
+        if let Some(f16) = &mut self.f16 {
+            let t16_pair = [&buffers.tracer_f16.a, &buffers.tracer_f16.b];
+            f16.field_bgs = build_field_bgs(
+                device,
+                &self.fields_bgl,
+                buffers,
+                solid_uniform_buf,
+                boundary_uniform_buf,
+                t16_pair,
+            );
+        }
     }
 
     pub fn write_panels(&self, queue: &wgpu::Queue, panels: &[PanelUniform]) {
@@ -328,10 +448,18 @@ impl PanelRenderer {
         pass: &mut wgpu::RenderPass<'a>,
         vel_swap: usize,
         tracer_swap: usize,
+        use_f16: bool,
     ) {
-        pass.set_pipeline(&self.hdr_pipeline);
-        pass.set_bind_group(0, &self.panel_bind_group, &[0]);
-        pass.set_bind_group(1, &self.field_bgs[vel_swap][tracer_swap], &[]);
+        if use_f16 {
+            let f16 = self.f16.as_ref().expect("f16 panel pipelines");
+            pass.set_pipeline(&f16.hdr_pipeline);
+            pass.set_bind_group(0, &self.panel_bind_group, &[0]);
+            pass.set_bind_group(1, &f16.field_bgs[vel_swap][tracer_swap], &[]);
+        } else {
+            pass.set_pipeline(&self.hdr_pipeline);
+            pass.set_bind_group(0, &self.panel_bind_group, &[0]);
+            pass.set_bind_group(1, &self.field_bgs[vel_swap][tracer_swap], &[]);
+        }
         pass.draw(0..3, 0..1);
     }
 
@@ -342,6 +470,7 @@ impl PanelRenderer {
         panels: &[PanelUniform],
         bloom_bg: &'a wgpu::BindGroup,
         composite: bool,
+        use_f16: bool,
         vel_swap: usize,
         tracer_swap: usize,
         surface_w: u32,
@@ -350,12 +479,22 @@ impl PanelRenderer {
         let Some(panel) = panels.first() else {
             return;
         };
-        pass.set_pipeline(if composite {
-            &self.composite_pipeline
+        if use_f16 {
+            let f16 = self.f16.as_ref().expect("f16 panel pipelines");
+            pass.set_pipeline(if composite {
+                &f16.composite_pipeline
+            } else {
+                &f16.pipeline
+            });
+            pass.set_bind_group(1, &f16.field_bgs[vel_swap][tracer_swap], &[]);
         } else {
-            &self.pipeline
-        });
-        pass.set_bind_group(1, &self.field_bgs[vel_swap][tracer_swap], &[]);
+            pass.set_pipeline(if composite {
+                &self.composite_pipeline
+            } else {
+                &self.pipeline
+            });
+            pass.set_bind_group(1, &self.field_bgs[vel_swap][tracer_swap], &[]);
+        }
         pass.set_bind_group(2, bloom_bg, &[]);
         self.draw_panel(pass, 0, panel, surface_w, surface_h);
         pass.set_scissor_rect(0, 0, surface_w, surface_h);
@@ -368,6 +507,7 @@ impl PanelRenderer {
         panels: &[PanelUniform],
         bloom_bg: &'a wgpu::BindGroup,
         composite_main: bool,
+        use_f16: bool,
         vel_swap: usize,
         tracer_swap: usize,
         surface_w: u32,
@@ -378,6 +518,7 @@ impl PanelRenderer {
             panels,
             bloom_bg,
             composite_main,
+            use_f16,
             vel_swap,
             tracer_swap,
             surface_w,
@@ -389,6 +530,7 @@ impl PanelRenderer {
             1,
             panels.len(),
             bloom_bg,
+            use_f16,
             vel_swap,
             tracer_swap,
             surface_w,
@@ -404,13 +546,20 @@ impl PanelRenderer {
         start: usize,
         end: usize,
         bloom_bg: &'a wgpu::BindGroup,
+        use_f16: bool,
         vel_swap: usize,
         tracer_swap: usize,
         surface_w: u32,
         surface_h: u32,
     ) {
-        pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(1, &self.field_bgs[vel_swap][tracer_swap], &[]);
+        if use_f16 {
+            let f16 = self.f16.as_ref().expect("f16 panel pipelines");
+            pass.set_pipeline(&f16.pipeline);
+            pass.set_bind_group(1, &f16.field_bgs[vel_swap][tracer_swap], &[]);
+        } else {
+            pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(1, &self.field_bgs[vel_swap][tracer_swap], &[]);
+        }
         pass.set_bind_group(2, bloom_bg, &[]);
         let end = end.min(panels.len());
         for (i, panel) in panels.iter().enumerate().take(end).skip(start) {
