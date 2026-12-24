@@ -185,10 +185,9 @@ impl BoundaryConfig {
     /// Compressible restores Mach-freestream for ports that were Mach-driven before the switch.
     pub fn normalize_for_mode(&mut self, mode: SolverMode) {
         for port in &mut self.ports {
-            if port.kind != BoundaryKind::Inflow {
-                continue;
+            if port.kind == BoundaryKind::Inflow {
+                port.speed = port.speed.clamp(0.10, 2.50);
             }
-            port.speed = port.speed.clamp(0.10, 2.50);
             match mode {
                 SolverMode::Incompressible => {
                     if port.inflow_mode == InflowMode::MachFreestream {
@@ -430,7 +429,15 @@ impl BoundaryConfig {
         } else {
             0.0
         };
-        self.paint_span(port.edge, port.b0, port.b1, next_kind, speed, None)
+        self.paint_span_with_mode(
+            port.edge,
+            port.b0,
+            port.b1,
+            next_kind,
+            speed,
+            None,
+            Some((port.inflow_mode, port.mach_saved)),
+        )
     }
 
     pub fn update_port_span(
@@ -442,7 +449,15 @@ impl BoundaryConfig {
         let port = *self.ports.get(idx)?;
         self.ports.remove(idx);
         let (b0, b1) = Self::span_for_brush(center_pct / 100.0, width_pct);
-        self.paint_span(port.edge, b0, b1, port.kind, port.speed, None)
+        self.paint_span_with_mode(
+            port.edge,
+            b0,
+            b1,
+            port.kind,
+            port.speed,
+            None,
+            Some((port.inflow_mode, port.mach_saved)),
+        )
     }
 
     pub fn port_index_at(&self, edge: BoundaryEdge, bin: u8) -> Option<usize> {
@@ -478,6 +493,22 @@ impl BoundaryConfig {
         speed: f32,
         prev_selected: Option<usize>,
     ) -> Option<usize> {
+        self.paint_span_with_mode(edge, b0, b1, kind, speed, prev_selected, None)
+    }
+
+    /// Conflict rule for merged inflow ports: MachFreestream wins over Plenum; `mach_saved`
+    /// is OR-ed so provenance survives edits made while Low-Mach.
+    #[allow(clippy::too_many_arguments)]
+    fn paint_span_with_mode(
+        &mut self,
+        edge: BoundaryEdge,
+        b0: u8,
+        b1: u8,
+        kind: BoundaryKind,
+        speed: f32,
+        prev_selected: Option<usize>,
+        mode_fallback: Option<(InflowMode, bool)>,
+    ) -> Option<usize> {
         let b0 = b0.min(EDGE_BINS_U8);
         let b1 = b1.min(EDGE_BINS_U8);
         if b0 >= b1 {
@@ -488,6 +519,9 @@ impl BoundaryConfig {
         let mut next = Vec::with_capacity(self.ports.len() + 2);
         let mut merge_b0 = b0;
         let mut merge_b1 = b1;
+        let mut carry_mach_mode = matches!(mode_fallback, Some((InflowMode::MachFreestream, _)));
+        let mut carry_mach_saved =
+            mode_fallback.is_some_and(|(mode, saved)| saved || mode == InflowMode::MachFreestream);
 
         for p in self.ports.drain(..) {
             if p.edge != edge {
@@ -497,6 +531,8 @@ impl BoundaryConfig {
             if kind != BoundaryKind::Wall && p.kind == kind && p.b0 <= b1 && b0 <= p.b1 {
                 merge_b0 = merge_b0.min(p.b0);
                 merge_b1 = merge_b1.max(p.b1);
+                carry_mach_mode |= p.inflow_mode == InflowMode::MachFreestream;
+                carry_mach_saved |= p.mach_saved;
                 continue;
             }
             // Different kind or erasing to Wall: carve [b0, b1) out of `p`
@@ -514,6 +550,12 @@ impl BoundaryConfig {
 
         let mut newly_merged = None;
         if kind != BoundaryKind::Wall {
+            let inflow_mode = if carry_mach_mode {
+                InflowMode::MachFreestream
+            } else {
+                InflowMode::TotalPressurePlenum
+            };
+            let mach_saved = carry_mach_saved || carry_mach_mode;
             let port = BoundaryPort {
                 edge,
                 b0: merge_b0,
@@ -524,8 +566,8 @@ impl BoundaryConfig {
                 } else {
                     0.0
                 },
-                inflow_mode: InflowMode::default(),
-                mach_saved: false,
+                inflow_mode,
+                mach_saved,
             };
             newly_merged = Some(port);
             next.push(port);
@@ -661,6 +703,38 @@ mod tests {
         let flipped = bc.toggle_port_kind(0, 0.85);
         assert_eq!(flipped, Some(0));
         assert_eq!(bc.ports[0].kind, BoundaryKind::Outflow);
+    }
+
+    #[test]
+    fn span_edit_and_toggle_preserve_inflow_mode_and_mach_saved_across_modes() {
+        let mut bc = BoundaryConfig::wind_tunnel_mach(2.0);
+        let idx = bc.update_port_span(0, 40.0, 20.0).expect("updated port");
+        assert_eq!(bc.ports[idx].inflow_mode, InflowMode::MachFreestream);
+        assert!(bc.ports[idx].mach_saved);
+
+        bc.normalize_for_mode(SolverMode::Incompressible);
+        let idx = bc
+            .update_port_span(idx, 45.0, 15.0)
+            .expect("low-mach updated port");
+        assert_eq!(bc.ports[idx].inflow_mode, InflowMode::TotalPressurePlenum);
+        assert!(bc.ports[idx].mach_saved);
+        assert!((bc.ports[idx].speed - 2.0).abs() < 1e-5);
+
+        let idx = bc.toggle_port_kind(idx, 0.85).expect("to outflow");
+        assert_eq!(bc.ports[idx].kind, BoundaryKind::Outflow);
+        let idx = bc.toggle_port_kind(idx, 0.85).expect("back to inflow");
+        assert_eq!(bc.ports[idx].kind, BoundaryKind::Inflow);
+        assert_eq!(bc.ports[idx].inflow_mode, InflowMode::TotalPressurePlenum);
+        assert!(bc.ports[idx].mach_saved);
+
+        bc.normalize_for_mode(SolverMode::Compressible);
+        assert_eq!(bc.ports[idx].inflow_mode, InflowMode::MachFreestream);
+        assert!(bc.ports[idx].mach_saved);
+        assert!((bc.ports[idx].speed - 0.85).abs() < 1e-5);
+        assert_eq!(
+            bc.to_uniform(None, None).bins[45 * 64 / 100][0],
+            MACH_BIN_OFFSET + 0.85
+        );
     }
 
     #[test]

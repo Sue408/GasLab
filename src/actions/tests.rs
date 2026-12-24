@@ -196,6 +196,7 @@ fn tool_actions_update_brush_and_emitter_defaults() {
         ToolAction::SetBoundaryBrushKind(BoundaryKind::Outflow),
     );
     apply(&mut session, ToolAction::SetBoundaryBrushPct(55.0));
+    session.sim.solver_mode = SolverMode::Compressible;
     apply(
         &mut session,
         ToolAction::SetBoundaryBrushMode(InflowMode::MachFreestream),
@@ -664,6 +665,7 @@ fn copy_paste_and_duplicate_work_for_solids_and_emitters_with_undo() {
     assert_eq!(session.scene.shapes.len(), 1);
 
     // Ctrl+D duplicates an Emitter cleanly next to the original.
+    session.sim.solver_mode = SolverMode::Compressible;
     let em = EmitterGpu::acoustic_source([0.25, 0.50], 0.02, 1.5, 6.5, 0.25);
     session.scene.push_emitter(em);
     handle_key_code(KeyCode::KeyD, ctrl, &mut session.action_ctx());
@@ -875,8 +877,17 @@ fn solver_mode_switch_then_undo_keeps_boundary_normalized_for_current_mode() {
     apply(&mut session, UiAction::Undo);
     assert_eq!(session.sim.solver_mode, SolverMode::Incompressible);
     assert_low_mach_inflow_safe(&session.scene.boundary);
+    assert!(
+        session.history.can_redo(),
+        "normalized Undo must keep redo stack"
+    );
+    assert!(
+        !session.history.commit_if_changed(&session.scene),
+        "normalized Undo must not re-commit next frame"
+    );
     apply(&mut session, UiAction::Redo);
     assert_low_mach_inflow_safe(&session.scene.boundary);
+    assert!(!session.history.commit_if_changed(&session.scene));
 }
 
 #[test]
@@ -987,4 +998,61 @@ fn low_mach_normalizes_acoustic_emitters_and_tool_mode() {
         &mut session.action_ctx(),
     );
     assert_eq!(session.tool.emitter_mod_mode, EmitterModMode::Continuous);
+}
+
+#[test]
+fn low_mach_rejects_mach_boundary_brush_and_actions() {
+    let mut session = crate::session::AppSession::default();
+    assert_eq!(session.sim.solver_mode, SolverMode::Incompressible);
+    session.tool.boundary_brush_mode = InflowMode::MachFreestream;
+    apply_ui_action(
+        UiAction::Tool(ToolAction::SetBoundaryBrushMode(InflowMode::MachFreestream)),
+        &mut session.action_ctx(),
+    );
+    assert_eq!(
+        session.tool.boundary_brush_mode,
+        InflowMode::TotalPressurePlenum
+    );
+    session
+        .scene
+        .paint_boundary_span(BoundaryEdge::Left, 0, 16, BoundaryKind::Inflow, 0.8);
+    apply_ui_action(
+        UiAction::Scene(SceneAction::SetBoundaryInflowMode {
+            idx: 0,
+            mode: InflowMode::MachFreestream,
+        }),
+        &mut session.action_ctx(),
+    );
+    assert_low_mach_inflow_safe(&session.scene.boundary);
+    assert_eq!(
+        session.tool.boundary_brush_mode,
+        InflowMode::TotalPressurePlenum
+    );
+}
+
+#[test]
+fn low_mach_paste_and_duplicate_normalize_acoustic_emitter() {
+    let mut session = crate::session::AppSession::default();
+    session.sim.solver_mode = SolverMode::Incompressible;
+    session.tool.active = ToolKind::Select;
+    session.clipboard = Some(crate::scene::ClipboardItem::Emitter(
+        EmitterGpu::acoustic_source([0.4, 0.5], 0.03, 1.5, 6.0, 0.0),
+    ));
+    apply_ui_action(UiAction::PasteClipboard, &mut session.action_ctx());
+    assert_eq!(session.scene.emitters.len(), 1);
+    assert!(session.scene.emitters.iter().all(|e| !e.is_acoustic()));
+    assert_eq!(
+        session.scene.emitters[0].mod_mode(),
+        EmitterModMode::Continuous
+    );
+    apply_ui_action(UiAction::DuplicateSelection, &mut session.action_ctx());
+    assert_eq!(session.scene.emitters.len(), 2);
+    assert!(session.scene.emitters.iter().all(|e| !e.is_acoustic()));
+    assert!(
+        session
+            .scene
+            .emitters
+            .iter()
+            .all(|e| e.mod_mode() == EmitterModMode::Continuous)
+    );
 }

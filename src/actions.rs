@@ -111,7 +111,13 @@ fn apply_tool_action(action: ToolAction, c: &mut ActionCtx<'_>) {
         ToolAction::SetSolidSoftLandingMs(v) => c.tool.solid_soft_landing_ms = v,
         ToolAction::SetBoundaryBrushKind(v) => c.tool.boundary_brush_kind = v,
         ToolAction::SetBoundaryBrushPct(v) => c.tool.boundary_brush_pct = v,
-        ToolAction::SetBoundaryBrushMode(v) => c.tool.boundary_brush_mode = v,
+        ToolAction::SetBoundaryBrushMode(v) => {
+            c.tool.boundary_brush_mode = if c.sim.solver_mode == SolverMode::Incompressible {
+                InflowMode::TotalPressurePlenum
+            } else {
+                v
+            };
+        }
         ToolAction::SetBoundaryBrushSpeed(v) => c.tool.boundary_brush_speed = v,
         ToolAction::ApplyEmitterTemplate {
             matter,
@@ -475,6 +481,7 @@ pub fn apply_ui_action(action: UiAction, c: &mut ActionCtx<'_>) -> bool {
         UiAction::Undo => {
             if c.history.undo(c.scene) {
                 c.scene.normalize_for_mode(c.sim.solver_mode);
+                c.history.replace_current(c.scene);
                 normalize_tool_for_solver_mode(c.tool, c.sim.solver_mode);
                 c.canvas_input.cancel_interaction();
                 c.ui.show_toast("Undid scene edit");
@@ -483,6 +490,7 @@ pub fn apply_ui_action(action: UiAction, c: &mut ActionCtx<'_>) -> bool {
         UiAction::Redo => {
             if c.history.redo(c.scene) {
                 c.scene.normalize_for_mode(c.sim.solver_mode);
+                c.history.replace_current(c.scene);
                 normalize_tool_for_solver_mode(c.tool, c.sim.solver_mode);
                 c.canvas_input.cancel_interaction();
                 c.ui.show_toast("Redid scene edit");
@@ -499,6 +507,7 @@ pub fn apply_ui_action(action: UiAction, c: &mut ActionCtx<'_>) -> bool {
             if let Some(item) = *c.clipboard {
                 let target_uv = c.canvas_input.pointer_uv;
                 if let Some(lbl) = c.scene.paste_item(item, target_uv) {
+                    c.scene.normalize_for_mode(c.sim.solver_mode);
                     if !c.tool.active.is_scene_tool() {
                         c.tool.active = ToolKind::Select;
                     }
@@ -516,6 +525,7 @@ pub fn apply_ui_action(action: UiAction, c: &mut ActionCtx<'_>) -> bool {
         UiAction::DuplicateSelection => {
             if let Some(item) = c.scene.copy_selected() {
                 if let Some(lbl) = c.scene.paste_item(item, None) {
+                    c.scene.normalize_for_mode(c.sim.solver_mode);
                     if !c.tool.active.is_scene_tool() {
                         c.tool.active = ToolKind::Select;
                     }

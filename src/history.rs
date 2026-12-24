@@ -89,6 +89,14 @@ impl UndoHistory {
         self.cursor > 0
     }
 
+    /// Re-captures the current cursor snapshot after mode normalization so the next frame's
+    /// commit check stays equal and redo entries remain intact.
+    pub fn replace_current(&mut self, scene: &SceneObjects) {
+        if let Some(cur) = self.stack.get_mut(self.cursor) {
+            *cur = SceneSnapshot::capture(scene);
+        }
+    }
+
     /// Keeps the active undo snapshot synchronized with autonomous dynamic rigid-body motion
     /// so spinning rotors and drifting free bodies do not pollute the Undo stack.
     pub fn sync_dynamic_poses(&mut self, scene: &SceneObjects) {
