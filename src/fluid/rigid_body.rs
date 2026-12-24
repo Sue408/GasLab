@@ -1,4 +1,3 @@
-use crate::config::SolverMode;
 use crate::fluid::forces::SolidForceGpu;
 use crate::fluid::solid::{ShapeGpu, SolidMotion};
 
@@ -17,7 +16,6 @@ pub fn step_rigid_bodies(
     shapes: &mut [ShapeGpu],
     forces: &[SolidForceGpu],
     dt: f32,
-    solver_mode: SolverMode,
     dragged_idx: Option<usize>,
 ) {
     if dt <= 1e-6 || !shapes.iter().any(|s| s.is_dynamic()) {
@@ -26,23 +24,18 @@ pub fn step_rigid_bodies(
     let dt = dt.min(0.05);
     let lin_damp = (-LINEAR_DAMP_RATE * dt).exp();
     let ang_damp = (-ANGULAR_DAMP_RATE * dt).exp();
-    // Supersonic mode runs in slowed acoustic time (dt_frame ~ 0.004 vs 0.017 in Low-Mach) and
-    // shock fronts transit a body briefly; scale impulse coupling so blasts visibly launch bodies
-    // without distorting Low-Mach wind-tunnel response.
-    let force_gain = if solver_mode == SolverMode::Compressible {
-        10.0
-    } else {
-        1.0
-    };
-
+    // Use the raw GPU force directly for every mode: compressible p is normalized by rho0*c0^2
+    // and velocity/time by c0 and L/c0, so raw_force / (rho_rel * area) is already the
+    // acoustic-time acceleration (F = m a in solver units). UI aero readouts multiply the same
+    // raw force by physical unit scales only.
     for (i, shape) in shapes.iter_mut().enumerate() {
         let motion = shape.motion();
         if motion == SolidMotion::Fixed || dragged_idx == Some(i) {
             continue;
         }
         let f = forces.get(i).copied().unwrap_or_default();
-        let inv_m = force_gain / shape.mass();
-        let inv_i = force_gain / shape.moment_of_inertia();
+        let inv_m = 1.0 / shape.mass();
+        let inv_i = 1.0 / shape.moment_of_inertia();
 
         let alpha = (f.torque * inv_i).clamp(-MAX_ANG_ACCEL, MAX_ANG_ACCEL);
         let omega = (shape.omega() + alpha * dt) * ang_damp;
@@ -279,6 +272,45 @@ mod tests {
     use crate::test_support::create_headless_device;
 
     #[test]
+    fn free_body_translation_and_spin_match_force_mass_and_inertia() {
+        let mut body = ShapeGpu::circle(0.50, 0.50, 0.05);
+        body.set_motion(SolidMotion::Free);
+        body.set_density_ratio(2.5);
+        let mass = body.mass();
+        let inertia = body.moment_of_inertia();
+        let force = SolidForceGpu {
+            fx: 0.08,
+            fy: -0.05,
+            torque: 0.002,
+            ref_len: 0.10,
+        };
+        let dt = 0.02_f32;
+        let mut shapes = [body];
+        step_rigid_bodies(&mut shapes, &[force], dt, None);
+        let lin_damp = (-LINEAR_DAMP_RATE * dt).exp();
+        let ang_damp = (-ANGULAR_DAMP_RATE * dt).exp();
+        let expected_vx = (force.fx / mass) * dt * lin_damp;
+        let expected_vy = (force.fy / mass) * dt * lin_damp;
+        let expected_omega = (force.torque / inertia) * dt * ang_damp;
+        let v = shapes[0].velocity();
+        let omega = shapes[0].omega();
+        assert!(
+            (v[0] - expected_vx).abs() < 1e-4,
+            "vx={} expected={expected_vx}",
+            v[0]
+        );
+        assert!(
+            (v[1] - expected_vy).abs() < 1e-4,
+            "vy={} expected={expected_vy}",
+            v[1]
+        );
+        assert!(
+            (omega - expected_omega).abs() < 1e-3,
+            "omega={omega} expected={expected_omega}"
+        );
+    }
+
+    #[test]
     fn pinned_blade_spins_under_torque_and_bounces_off_fixed_wall_without_penetration() {
         let mut blade = ShapeGpu::rect_rotated(0.50, 0.50, 0.14, 0.018, 0.0);
         blade.set_motion(SolidMotion::Pinned);
@@ -302,13 +334,7 @@ mod tests {
                 SolidForceGpu::default(),
             ];
             let prev_w = shapes[0].omega();
-            step_rigid_bodies(
-                &mut shapes,
-                &forces,
-                1.0 / 60.0,
-                SolverMode::Incompressible,
-                None,
-            );
+            step_rigid_bodies(&mut shapes, &forces, 1.0 / 60.0, None);
             let cur_w = shapes[0].omega();
             if prev_w > 0.2 && cur_w < -0.05 {
                 saw_bounce = true;
@@ -361,13 +387,7 @@ mod tests {
                 SolidForceGpu::default(),
             ];
             let prev_vx = shapes[0].velocity()[0];
-            step_rigid_bodies(
-                &mut shapes,
-                &forces,
-                1.0 / 60.0,
-                SolverMode::Incompressible,
-                None,
-            );
+            step_rigid_bodies(&mut shapes, &forces, 1.0 / 60.0, None);
             if prev_vx > 0.2 && shapes[0].velocity()[0] < -0.05 {
                 hit_pillar = true;
             }
@@ -397,13 +417,7 @@ mod tests {
         let mut min_gap = f32::INFINITY;
         let mut peak_vx_b = 0.0_f32;
         for _ in 0..20 {
-            step_rigid_bodies(
-                &mut shapes,
-                &forces,
-                1.0 / 60.0,
-                SolverMode::Incompressible,
-                None,
-            );
+            step_rigid_bodies(&mut shapes, &forces, 1.0 / 60.0, None);
             peak_vx_b = peak_vx_b.max(shapes[1].velocity()[0]);
             let ca = shapes[0].center();
             let cb = shapes[1].center();
@@ -439,13 +453,7 @@ mod tests {
             ref_len: 0.24,
         }];
         for _ in 0..15 {
-            step_rigid_bodies(
-                &mut scene.shapes,
-                &forces,
-                1.0 / 60.0,
-                SolverMode::Incompressible,
-                None,
-            );
+            step_rigid_bodies(&mut scene.shapes, &forces, 1.0 / 60.0, None);
             history.sync_dynamic_poses(&scene);
             assert!(
                 !history.commit_if_changed(&scene),
@@ -501,7 +509,6 @@ mod tests {
                 &mut scene.shapes,
                 fluid.cached_solid_forces(),
                 FIXED_DT * 2.0,
-                SolverMode::Incompressible,
                 None,
             );
             peak_omega = peak_omega.max(scene.shapes[1].omega().abs());
@@ -578,7 +585,6 @@ mod tests {
                 &mut scene.shapes,
                 fluid.cached_solid_forces(),
                 step_dt,
-                SolverMode::Compressible,
                 None,
             );
             peak_vx = peak_vx.max(scene.shapes[0].velocity()[0]);
@@ -591,7 +597,7 @@ mod tests {
             "free block state must remain finite after supersonic blast"
         );
         assert!(
-            end_x > init_x + 0.05 && peak_vx > 0.45,
+            end_x > init_x + 0.01 && peak_vx > 0.10,
             "supersonic blast wave must forcefully launch Free block rightward: dx={:.4}, peak_vx={peak_vx:.3}, end_vx={vx:.3}",
             end_x - init_x,
         );

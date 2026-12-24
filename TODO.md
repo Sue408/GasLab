@@ -1,8 +1,8 @@
 # GasLab 待办与技术债清单
 
 更新日期：2026-12-25  
-基线：`main` @ `a095db4`（2026-12-25 00:31）；P0-01/02/03 已完成于分支 `fix/p0-trust-debt`（2026-12-25）。  
-验证基线：本轮本地 `cargo test --release` **150/150 通过**（19.99s）；修复 P0-01–03 后 `cargo test` 增加 6 项回归测试并通过。四份只读子代理审查（求解器物理 / 应用交互 / 渲染性能 / 测试验证文档）均为静态审查，未运行 `validate` / `bench`，也未做实时交互视觉验收。
+基线：`main` @ `a095db4`（2026-12-25 00:31）；P0-01/02/03/04 已完成于分支 `fix/p0-trust-debt`（2026-12-25）。  
+验证基线：本轮本地 `cargo test --release` **150/150 通过**（19.99s）；修复 P0-01–04 后 `cargo test` 当前 **159 lib + 1 bench 通过**（较基线新增 10 项回归测试）。四份只读子代理审查（求解器物理 / 应用交互 / 渲染性能 / 测试验证文档）均为静态审查，未运行 `validate` / `bench`，也未做实时交互视觉验收。
 
 ## 当前方针
 
@@ -52,11 +52,12 @@
 - **修复方向**：改读 `compressible_total_cells()` + `unpack_compressible_visible`（或给 `GpuFluid` 加可见解包只读接口），solid 掩码用解包后的可见数组。
 - **完成（2026-12-25，`fix/p0-trust-debt`）**：bench 按 `compressible_total_cells()` 读回 padded 缓冲区后 `unpack_compressible_visible`，与可见 solid 掩码对齐；bench 输出加入 `SimStats` clamp 计数；新增 `src/bin/bench/metrics.rs` 回归测试验证 mass/energy/wave/CFL/saturation 与可见解包一致。
 
-### [ ] P0-04 Supersonic FSI 硬编码 `force_gain = 10`，与显示气动力差 10 倍
+### [x] P0-04 Supersonic FSI 硬编码 `force_gain = 10`，与显示气动力差 10 倍
 
 - **位置**：`src/fluid/rigid_body.rs:32-36, 44-45`；`src/scales.rs:284-313`、`src/fluid/forces.rs:27-39`
 - **现象**：Supersonic 下刚体积分用 `inv_m = 10 / mass`、`inv_i = 10 / I`，而 UI 气动力天平和 Aero 读数展示的是未乘 10 的 `raw.fx/fy/torque` 换算值；同一组力/质量/惯量的加速度与读数不一致，用户无法复核 $F=ma$，且该增益不随网格或 `domain_m` 变化，是纯魔法数。
 - **修复方向**：去掉该增益（必要时用正确质量/冲量尺度解决声学时间），或把它显式化为按模式配置的耦合系数并进入读数/说明；确保刚体实际受力与 UI 显示使用同一份有效力。
+- **完成（2026-12-25，`fix/p0-trust-debt`）**：删除 `force_gain` 与 `step_rigid_bodies` 的 `solver_mode` 参数；刚体在所有模式下直接用 `raw_force / mass`、`raw_torque / I` 积分（压缩态无量纲化下即声学时间 $F=ma$），UI `compute_aero_forces` 对同一份 raw 力只做 N/m 单位换算；新增 F=ma/角加速度回归测试，Supersonic 自由体爆轰测试按正确耦合幅度更新阈值（不再依赖 10× 魔法增益）。
 
 ### [ ] P0-05 彩虹发射器每帧改写场景颜色，把 Undo 历史冲掉
 
@@ -233,7 +234,7 @@
 - [ ] **P2-01 色标与着色器归一化下限不一致**：可压温度 shader `max(...,0.5)`（`display.wgsl:634`）vs 色标 `0.25`（`colorbar.rs:119`）；Low-Mach 速度/压力色标钳到 `0.25/0.05`（`colorbar.rs:128,137`），`diag.rs:39-43` 用未钳制值。统一共用 norm 函数。
 - [ ] **P2-02 滑块/Prompt 焦点小问题**：`Focused(false)` 不清 `ModifiersState`（`app.rs:171-173, 222`）；`PendingClears::reset_all` 全仓无位置 true（`actions.rs:607, 617-624`）；`actions.rs:647-655` boundaries/emitters 分支不置 `any`。
 - [ ] **P2-03 profiler `paused_reduce` 未跳过子步循环**：`profiler.rs:157-164, 205-211` 会把陈旧槽位累加进 `sim_total`。
-- [ ] **P2-04 静默上限/硬编码**：`MEDIA_DIM=256`（`radiance.rs:5`，薄壁 <1/256 在 GI 里消失）、`TRAIL_RES=1024`（`particles.rs:8`）、bloom 2048 只 stdout 一次（`bloom.rs:253-264`）；`force_gain` 与 `MAX_LIN_ACCEL 240 / MAX_ANG_ACCEL 480 / CONTACT_RESTITUTION 0.58 / 阻尼 / WALL_MARGIN 0.012 / CONTOUR_SAMPLES 24 / CONTACT_ITERS 3` 都没有 UI/说明。
+- [ ] **P2-04 静默上限/硬编码**：`MEDIA_DIM=256`（`radiance.rs:5`，薄壁 <1/256 在 GI 里消失）、`TRAIL_RES=1024`（`particles.rs:8`）、bloom 2048 只 stdout 一次（`bloom.rs:253-264`）；`MAX_LIN_ACCEL 240 / MAX_ANG_ACCEL 480 / CONTACT_RESTITUTION 0.58 / 阻尼 / WALL_MARGIN 0.012 / CONTOUR_SAMPLES 24 / CONTACT_ITERS 3` 都没有 UI/说明（`force_gain` 已随 P0-04 删除）。
 - [ ] **P2-05 死字段/注释与实现不符**：`PanelUniform.flags` bit8 `chamber_light` 未读（`input.rs:94`、`display.wgsl:11-13`）；`GiFrameConfig.is_light` 只打包未消费（`radiance.rs:17, 600`、`radiance_bake.wgsl:86`）；`emitters.wgsl`/`compressible.wgsl` 默认频率 0.15/duty 与 Rust `mod_freq=2.0/mod_duty=0.30` 分叉（`emitter.rs:315-334`、`emitters.wgsl:58-59`、`compressible.wgsl:722-723`）；`euler_apply_sources` 对非改动格也回写夹断（`compressible.wgsl:689-690`）；One-Shot 延迟注释与实现不符（`compressible.wgsl:770-771`）。
 - [ ] **P2-06 静默采样丢弃/夹断**：`forces.wgsl:219-224` 轮廓采样落域外/墙抗锯齿带直接 return 0 不归一，贴墙/尖前缘会缺一段积分产生净伪力；`emitter.rs:197, 242` 的 `signed_heat` / `cold_fuel_jet` 下限 0.1、`set_mod_freq` 下限 0.15 静默抬高；`presets.rs:476, 503, 515, 533, 561` 的 `PresetScene::incomp` 命名与 Supersonic 预设混用。
 - [ ] **P2-07 Publication 风格下 Bloom 滑杆无效但仍可拖**：`ui/mod.rs:171`、`display.wgsl:506-538` 早退，`display_tab.rs:229-239` 滑杆未禁用/说明。

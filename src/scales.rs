@@ -281,6 +281,8 @@ pub fn compute_aero_forces(
     };
     let lift_dir = [flow_dir[1], -flow_dir[0]];
 
+    // raw is the same force/torque consumed unchanged by rigid_body integration; the scales
+    // below only convert solver units to physical N/m and N·m/m for display.
     let drag_sim = raw.fx * flow_dir[0] + raw.fy * flow_dir[1];
     let lift_sim = raw.fx * lift_dir[0] + raw.fy * lift_dir[1];
 

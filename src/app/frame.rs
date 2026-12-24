@@ -306,7 +306,6 @@ impl App {
                 &mut self.s.scene.shapes,
                 rt.fluid.cached_solid_forces(),
                 rigid_dt,
-                self.s.sim.solver_mode,
                 pending_input.dragged_solid_idx(),
             );
             self.s.history.sync_dynamic_poses(&self.s.scene);
