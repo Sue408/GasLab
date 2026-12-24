@@ -28,8 +28,8 @@ pub fn draw_physics_contents(
         ui.spacing_mut().item_spacing.y = 4.0;
         if is_comp {
             label_row(ui, pal, "Specific heat γ", "1.40 (Air)");
-            label_row(ui, pal, "Sound speed c₀", "343 m/s");
-            label_row(ui, pal, "Ambient p∞", "101.3 kPa");
+            label_row(ui, pal, "Sound speed c_0", "343 m/s");
+            label_row(ui, pal, "Ambient p_∞", "101.3 kPa");
             label_row(ui, pal, "Peak Mach", &format!("{:.2} Ma", stats.max_speed));
         } else {
             let re_txt = match diag.reynolds {
@@ -99,7 +99,7 @@ pub fn draw_physics_contents(
             let next_buoyancy = slider_row(
                 ui,
                 pal,
-                "Buoyancy a_ref",
+                "Buoyancy a_{ref}",
                 format!("{:.2} m/s²", sim.buoyancy),
                 sim.buoyancy,
                 0.0..=5.0,

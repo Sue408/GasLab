@@ -1,4 +1,4 @@
-use egui::vec2;
+use egui::{Align, Color32, FontFamily, Layout, RichText, Sense, vec2};
 
 use crate::config::SolverMode;
 use crate::fluid::boundary::{BoundaryKind, InflowMode};
@@ -6,20 +6,27 @@ use crate::fluid::emitter::{
     EMITTER_RADIUS_UV_MAX, EMITTER_RADIUS_UV_MIN, MAX_EMITTERS, MAX_HEAT_POWER, MAX_JET_POWER,
     MAX_MATTER_RATE, MatterKind, ThermalMode,
 };
-use crate::fluid::fields::srgb_to_oklab;
-use crate::scales::format_inflow_setting_explicit;
+use crate::fluid::fields::{SimStats, srgb_to_oklab};
+use crate::fluid::forces::SolidForceGpu;
+use crate::scales::{
+    compute_aero_forces, format_force_nm, format_inflow_setting_explicit, format_torque_nmm,
+};
 use crate::scene::SceneObjects;
 use crate::tool::{SmokeColorConfig, ToolState};
 use crate::ui::color_picker::draw_smoke_color_picker;
 use crate::ui::icons::Icon;
 use crate::ui::state::{SceneAction, ToolAction, UiAction};
 use crate::ui::theme::Palette;
-use crate::ui::widgets::{action_btn, label_row, seg_btn, slider_row, surface_card};
+use crate::ui::widgets::{action_btn, label_row, math_job, seg_btn, slider_row, surface_card};
 
+#[allow(clippy::too_many_arguments)]
 pub fn draw_selected_solid(
     ui: &mut egui::Ui,
     pal: Palette,
     scene: &SceneObjects,
+    solver_mode: SolverMode,
+    stats: SimStats,
+    solid_force: Option<SolidForceGpu>,
     domain_m: f32,
     actions: &mut Vec<UiAction>,
 ) {
@@ -94,11 +101,58 @@ pub fn draw_selected_solid(
             pal,
             Some(Icon::Trash),
             "Delete obstacle",
-            vec2(ui.available_width(), 30.0),
+            vec2(ui.available_width(), 28.0),
             true,
         ) {
             actions.push(UiAction::Scene(SceneAction::DeleteSolid(idx)));
         }
+    });
+
+    if let Some(raw) = solid_force {
+        let aero = compute_aero_forces(raw, solver_mode, scene, stats, domain_m);
+        let badge = aero
+            .l_over_d
+            .map(|r| format!("L/D {r:+.2}"))
+            .unwrap_or_else(|| "Static".to_owned());
+        surface_card(ui, pal, "Aerodynamics", Some(&badge), |ui| {
+            ui.spacing_mut().item_spacing.y = 4.0;
+            force_dot_row(
+                ui,
+                pal,
+                Color32::from_rgb(52, 211, 153),
+                "Lift F_L",
+                &format_force_nm(aero.lift_nm),
+            );
+            force_dot_row(
+                ui,
+                pal,
+                Color32::from_rgb(248, 113, 113),
+                "Drag F_D",
+                &format_force_nm(aero.drag_nm),
+            );
+            force_dot_row(
+                ui,
+                pal,
+                Color32::from_rgb(245, 185, 66),
+                "Torque τ",
+                &format_torque_nmm(aero.torque_nmm),
+            );
+            if let (Some(cl), Some(cd)) = (aero.cl, aero.cd) {
+                label_row(ui, pal, "C_L / C_D", &format!("{cl:+.2} / {cd:+.2}"));
+            }
+        });
+    }
+}
+
+fn force_dot_row(ui: &mut egui::Ui, pal: Palette, dot: Color32, name: &str, value: &str) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let (dr, _) = ui.allocate_exact_size(vec2(7.0, 14.0), Sense::hover());
+        ui.painter().circle_filled(dr.center(), 2.8, dot);
+        ui.label(math_job(name, 12.0, FontFamily::Proportional, pal.muted));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.label(RichText::new(value).monospace().size(11.5).color(pal.text));
+        });
     });
 }
 

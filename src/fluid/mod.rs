@@ -3,6 +3,7 @@ mod compressible;
 mod diagnostics;
 pub mod emitter;
 pub mod fields;
+pub mod forces;
 mod incompressible;
 pub mod multigrid;
 mod pipelines;
@@ -38,6 +39,7 @@ use compressible::CompressibleSolver;
 use diagnostics::{DiagnosticsPipelines, StatsReadback};
 use emitter::{EmitterPipelines, EmitterUniform};
 use fields::{FluidBuffers, GridDims, SimParamsUniform, SimStats, SourceUniform};
+use forces::{ForceBalance, SolidForceGpu};
 use incompressible::IncompressibleSolver;
 use pipelines::FluidPipelines;
 use solid::{SolidPipelines, SolidUniform};
@@ -77,7 +79,9 @@ pub struct GpuFluid {
     emitter_euler: bool,
     source_mode: u32,
     solid_active: bool,
+    solid_shape_count: u32,
     readback: StatsReadback,
+    forces: ForceBalance,
     pub solver_mode: SolverMode,
     pub pressure_solver: PressureSolverKind,
     pub rbgs_iters: u32,
@@ -111,6 +115,7 @@ impl GpuFluid {
         let boundary_uniform_buf = make_uniform_buf::<BoundaryUniform>(device, "boundary-uniform");
         let emitter_uniform_buf = make_uniform_buf::<EmitterUniform>(device, "emitter-uniform");
         let readback = StatsReadback::new(device);
+        let forces = ForceBalance::new(device, &buffers, &solid_uniform_buf);
 
         let pipelines = FluidPipelines::new(
             device,
@@ -154,7 +159,9 @@ impl GpuFluid {
             emitter_euler: false,
             source_mode: 0,
             solid_active: false,
+            solid_shape_count: 0,
             readback,
+            forces,
             solver_mode: SolverMode::Incompressible,
             pressure_solver: PressureSolverKind::Multigrid,
             rbgs_iters: DEFAULT_RBGS_ITERS,
@@ -262,6 +269,14 @@ impl GpuFluid {
         self.readback.cached
     }
 
+    pub fn cached_solid_forces(&self) -> &[SolidForceGpu] {
+        &self.forces.cached
+    }
+
+    pub fn cached_solid_force(&self, idx: usize) -> Option<SolidForceGpu> {
+        self.forces.cached.get(idx).copied()
+    }
+
     pub fn clear_tracer(&self, encoder: &mut wgpu::CommandEncoder) {
         self.buffers.clear_tracer(encoder);
         if self.solver_mode == SolverMode::Incompressible {
@@ -307,24 +322,35 @@ impl GpuFluid {
     pub fn clear_solids(&mut self, encoder: &mut wgpu::CommandEncoder) {
         self.buffers.clear_solids(encoder);
         self.solid_active = false;
+        self.solid_shape_count = 0;
+        self.forces.clear_cached();
     }
 
     pub fn reset(&mut self, encoder: &mut wgpu::CommandEncoder) {
         self.buffers.clear_all(encoder);
         self.compressible.encode_reset_ambient(encoder);
         self.readback.cached = SimStats::default();
+        self.forces.clear_cached();
         self.solid_active = false;
+        self.solid_shape_count = 0;
     }
 
     pub fn schedule_stats_copy(&mut self, encoder: &mut wgpu::CommandEncoder) {
+        if self.solid_shape_count > 0 {
+            self.forces
+                .encode(encoder, self.vel_swap_index(), self.solid_shape_count);
+            self.forces.schedule_copy(encoder);
+        }
         self.readback.schedule_copy(encoder, &self.buffers.stats);
     }
 
     pub fn begin_stats_map(&mut self) {
         self.readback.begin_map();
+        self.forces.begin_map();
     }
 
     pub fn poll_stats(&mut self, device: &wgpu::Device) {
         self.readback.poll(device);
+        self.forces.poll(device);
     }
 }

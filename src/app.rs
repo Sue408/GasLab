@@ -35,6 +35,7 @@ struct RuntimeState {
     sim_accumulator: f32,
     window_shown: bool,
     hidden_frames: u8,
+    smoothed_force: Option<(usize, crate::fluid::forces::SolidForceGpu)>,
 }
 
 #[derive(Default)]
@@ -112,6 +113,7 @@ impl ApplicationHandler for App {
             sim_accumulator: 0.0,
             window_shown: false,
             hidden_frames: 0,
+            smoothed_force: None,
         });
 
         // Pre-render 2 settled frames (font atlas + layout convergence) into the swapchain

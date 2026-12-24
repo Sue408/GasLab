@@ -316,6 +316,7 @@ pub fn run_case(
                     false,
                     None,
                     None,
+                    None,
                     cached_stats,
                     60.0,
                     0.0,

@@ -1,9 +1,15 @@
+use crate::config::SolverMode;
 use crate::fluid::emitter::{EmitterGpu, MatterKind, ThermalMode};
+use crate::fluid::fields::SimStats;
+use crate::fluid::forces::SolidForceGpu;
 use crate::fluid::solid::ShapeGpu;
 use crate::input::solid_rot_handle_uv;
 use crate::layout::WorkspaceLayout;
+use crate::scales::compute_aero_forces;
+use crate::scene::SceneObjects;
 use egui::{
-    Align2, Area, Color32, Context, FontId, Id, Order, Painter, Pos2, Shape, Stroke, pos2, vec2,
+    Align2, Area, Color32, Context, CornerRadius, FontId, Id, Order, Painter, Pos2, Rect, Shape,
+    Stroke, StrokeKind, pos2, vec2,
 };
 
 fn emitter_rgb(e: EmitterGpu) -> [u8; 3] {
@@ -284,5 +290,246 @@ pub fn draw_selected_solid_handle(
                 FontId::monospace(10.5),
                 accent,
             );
+        });
+}
+
+fn paint_dashed_segment(painter: &Painter, a: Pos2, b: Pos2, stroke: Stroke) {
+    let d = b - a;
+    let len = d.length();
+    if len < 3.0 {
+        return;
+    }
+    let dir = d / len;
+    let mut t = 0.0_f32;
+    while t < len {
+        let t1 = (t + 4.0).min(len);
+        painter.line_segment([a + dir * t, a + dir * t1], stroke);
+        t += 7.5;
+    }
+}
+
+/// Draws live aerodynamic Lift (green), Drag (red), Resultant (white/ink), and Torque arc
+/// vectors directly on the currently selected obstacle.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_selected_solid_forces(
+    ctx: &Context,
+    layout: &WorkspaceLayout,
+    scene: &SceneObjects,
+    raw_force: Option<SolidForceGpu>,
+    solver_mode: SolverMode,
+    stats: SimStats,
+    domain_m: f32,
+    solid_tool_active: bool,
+    is_light_chamber: bool,
+    clean_view: bool,
+) {
+    if !solid_tool_active || clean_view {
+        return;
+    }
+    let (Some(idx), Some(raw)) = (scene.selected_solid_idx(), raw_force) else {
+        return;
+    };
+    let Some(&shape) = scene.shapes.get(idx) else {
+        return;
+    };
+    let aero = compute_aero_forces(raw, solver_mode, scene, stats, domain_m);
+    let f_mag = (aero.fx_nm * aero.fx_nm + aero.fy_nm * aero.fy_nm).sqrt();
+    let f_min = if solver_mode == SolverMode::Compressible {
+        1.0
+    } else {
+        1e-4
+    };
+    if !f_mag.is_finite() || f_mag < f_min {
+        return;
+    }
+
+    let sim = layout.sim_viewport.to_egui();
+    let c_uv = shape.center();
+    let origin = pos2(
+        sim.min.x + c_uv[0] * sim.width(),
+        sim.min.y + c_uv[1] * sim.height(),
+    );
+
+    // Unified log-compressed arrow scale so Lift, Drag, and Resultant preserve true angle.
+    let f_ref = if solver_mode == SolverMode::Compressible {
+        2500.0
+    } else {
+        0.35
+    };
+    let total_len = (24.0 + 62.0 * (1.0 + f_mag / f_ref).ln().min(2.6) / 2.6).clamp(24.0, 96.0);
+    let px_per_n = total_len / f_mag;
+
+    let lift_vec = vec2(aero.lift_dir[0], aero.lift_dir[1]) * (aero.lift_nm * px_per_n);
+    let drag_vec = vec2(aero.flow_dir[0], aero.flow_dir[1]) * (aero.drag_nm * px_per_n);
+    let res_vec = vec2(aero.fx_nm, aero.fy_nm) * px_per_n;
+
+    let lift_col = if is_light_chamber {
+        Color32::from_rgb(5, 150, 105)
+    } else {
+        Color32::from_rgb(52, 224, 160)
+    };
+    let drag_col = if is_light_chamber {
+        Color32::from_rgb(220, 38, 38)
+    } else {
+        Color32::from_rgb(252, 102, 102)
+    };
+    let res_col = if is_light_chamber {
+        Color32::from_rgb(22, 24, 28)
+    } else {
+        Color32::from_rgb(250, 252, 255)
+    };
+    let halo_col = if is_light_chamber {
+        Color32::from_rgba_unmultiplied(255, 255, 255, 225)
+    } else {
+        Color32::from_rgba_unmultiplied(12, 14, 18, 225)
+    };
+    let guide_col = if is_light_chamber {
+        Color32::from_rgba_unmultiplied(24, 24, 27, 115)
+    } else {
+        Color32::from_rgba_unmultiplied(240, 244, 248, 130)
+    };
+    let guide_halo = if is_light_chamber {
+        Color32::from_rgba_unmultiplied(255, 255, 255, 150)
+    } else {
+        Color32::from_rgba_unmultiplied(12, 14, 18, 175)
+    };
+    let badge_bg = if is_light_chamber {
+        Color32::from_rgba_unmultiplied(255, 255, 255, 230)
+    } else {
+        Color32::from_rgba_unmultiplied(16, 18, 22, 228)
+    };
+
+    Area::new(Id::unique("solid_aero_vectors"))
+        .fixed_pos(sim.min)
+        .order(Order::Middle)
+        .interactable(false)
+        .show(ctx, |ui| {
+            ui.set_min_size(sim.size());
+            ui.set_max_size(sim.size());
+            let painter = ui.painter().with_clip_rect(sim);
+
+            let l_len = lift_vec.length();
+            let d_len = drag_vec.length();
+            let r_len = res_vec.length();
+
+            // Dark-haloed dashed parallelogram completing Lift + Drag = Resultant
+            if l_len >= 12.0 && d_len >= 12.0 {
+                let res_tip = origin + res_vec;
+                paint_dashed_segment(
+                    &painter,
+                    origin + lift_vec,
+                    res_tip,
+                    Stroke::new(3.0, guide_halo),
+                );
+                paint_dashed_segment(
+                    &painter,
+                    origin + drag_vec,
+                    res_tip,
+                    Stroke::new(3.0, guide_halo),
+                );
+                paint_dashed_segment(
+                    &painter,
+                    origin + lift_vec,
+                    res_tip,
+                    Stroke::new(1.3, guide_col),
+                );
+                paint_dashed_segment(
+                    &painter,
+                    origin + drag_vec,
+                    res_tip,
+                    Stroke::new(1.3, guide_col),
+                );
+            }
+
+            let draw_vec =
+                |v: egui::Vec2, width: f32, head: f32, col: Color32, tag: Option<&str>| {
+                    let len = v.length();
+                    if len < 10.0 {
+                        return;
+                    }
+                    let u = v / len;
+                    let tip = origin + v;
+                    let shaft_end = tip - u * (head * 0.78);
+                    // Outer dark halo casing guarantees crisp contrast over white Mach 1.0 zones
+                    let halo_tip = tip + u * 2.0;
+                    painter.line_segment([origin, shaft_end], Stroke::new(width + 2.8, halo_col));
+                    paint_arrowhead(
+                        &painter,
+                        halo_tip,
+                        u.x,
+                        u.y,
+                        head + 3.2,
+                        head * 0.50 + 1.8,
+                        halo_col,
+                    );
+                    painter.line_segment([origin, shaft_end], Stroke::new(width, col));
+                    paint_arrowhead(&painter, tip, u.x, u.y, head, head * 0.50, col);
+                    if let Some(lbl) = tag {
+                        let lbl_pos = tip + u * 13.0;
+                        let br = Rect::from_center_size(lbl_pos, vec2(17.0, 16.0));
+                        painter.rect_filled(br, CornerRadius::same(3), badge_bg);
+                        painter.rect_stroke(
+                            br,
+                            CornerRadius::same(3),
+                            Stroke::new(1.0, col),
+                            StrokeKind::Inside,
+                        );
+                        painter.text(
+                            lbl_pos,
+                            Align2::CENTER_CENTER,
+                            lbl,
+                            FontId::monospace(10.5),
+                            col,
+                        );
+                    }
+                };
+
+            draw_vec(drag_vec, 2.6, 10.5, drag_col, Some("D"));
+            draw_vec(lift_vec, 2.6, 10.5, lift_col, Some("L"));
+            if r_len >= 12.0 && l_len >= 10.0 && d_len >= 10.0 {
+                draw_vec(res_vec, 3.2, 12.5, res_col, Some("F"));
+            }
+
+            // Bold halo-cased pitching torque arc around centroid when torque is significant
+            let tau_thresh = f_mag * (raw.ref_len * domain_m * 0.04).max(1e-4);
+            if aero.torque_nmm.abs() > tau_thresh {
+                let arc_r = 18.0_f32;
+                let dir = aero.torque_nmm.signum(); // +1 = clockwise (nose-up in +y-down UV)
+                let a0 = -std::f32::consts::FRAC_PI_2 - dir * 0.68;
+                let a1 = -std::f32::consts::FRAC_PI_2 + dir * 0.68;
+                let segs = 14usize;
+                let tau_col = Color32::from_rgb(245, 185, 66);
+                let mut prev = pos2(origin.x + arc_r * a0.cos(), origin.y + arc_r * a0.sin());
+                for s in 1..=segs {
+                    let t = s as f32 / segs as f32;
+                    let a = a0 + (a1 - a0) * t;
+                    let cur = pos2(origin.x + arc_r * a.cos(), origin.y + arc_r * a.sin());
+                    painter.line_segment([prev, cur], Stroke::new(4.4, halo_col));
+                    prev = cur;
+                }
+                prev = pos2(origin.x + arc_r * a0.cos(), origin.y + arc_r * a0.sin());
+                for s in 1..=segs {
+                    let t = s as f32 / segs as f32;
+                    let a = a0 + (a1 - a0) * t;
+                    let cur = pos2(origin.x + arc_r * a.cos(), origin.y + arc_r * a.sin());
+                    painter.line_segment([prev, cur], Stroke::new(2.1, tau_col));
+                    prev = cur;
+                }
+                let tx = -a1.sin() * dir;
+                let ty = a1.cos() * dir;
+                paint_arrowhead(
+                    &painter,
+                    prev + vec2(tx, ty) * 1.4,
+                    tx,
+                    ty,
+                    9.0,
+                    4.4,
+                    halo_col,
+                );
+                paint_arrowhead(&painter, prev, tx, ty, 7.2, 3.4, tau_col);
+            }
+
+            painter.circle_filled(origin, 4.6, halo_col);
+            painter.circle_filled(origin, 3.2, res_col);
         });
 }

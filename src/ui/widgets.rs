@@ -1,8 +1,8 @@
 use std::ops::RangeInclusive;
 
 use egui::{
-    Align, Align2, Color32, CornerRadius, FontId, Frame, Layout, Margin, Rect, RichText, Sense,
-    Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
+    Align, Align2, Color32, CornerRadius, FontFamily, FontId, Frame, Layout, Margin, Rect,
+    RichText, Sense, Stroke, StrokeKind, TextFormat, Ui, Vec2, pos2, text::LayoutJob, vec2,
 };
 
 use crate::ui::icons::{self, Icon};
@@ -53,9 +53,73 @@ pub fn surface_card(
         });
 }
 
+/// Lightweight native math/script typography via `egui::LayoutJob`.
+/// Supports `_x` / `_{abc}` true lowered subscripts and `^x` / `^{abc}` raised superscripts
+/// with zero external dependencies and crisp DPI-aware native font rendering.
+pub fn math_job(text: &str, size: f32, family: FontFamily, color: Color32) -> LayoutJob {
+    let mut job = LayoutJob::default();
+    let base_fmt = TextFormat {
+        font_id: FontId::new(size, family.clone()),
+        color,
+        valign: Align::Center,
+        ..Default::default()
+    };
+    let sub_fmt = TextFormat {
+        font_id: FontId::new((size * 0.72).max(8.0), family.clone()),
+        color,
+        valign: Align::BOTTOM,
+        ..Default::default()
+    };
+    let sup_fmt = TextFormat {
+        font_id: FontId::new((size * 0.72).max(8.0), family),
+        color,
+        valign: Align::TOP,
+        ..Default::default()
+    };
+
+    let bytes = text.as_bytes();
+    let mut i = 0usize;
+    let mut run_start = 0usize;
+    let flush = |job: &mut LayoutJob, start: usize, end: usize| {
+        if end > start {
+            job.append(&text[start..end], 0.0, base_fmt.clone());
+        }
+    };
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        if (b == b'_' || b == b'^') && i + 1 < bytes.len() {
+            flush(&mut job, run_start, i);
+            let fmt = if b == b'_' {
+                sub_fmt.clone()
+            } else {
+                sup_fmt.clone()
+            };
+            let rest = &text[i + 1..];
+            if let Some(after_brace) = rest.strip_prefix('{') {
+                if let Some(close) = after_brace.find('}') {
+                    job.append(&after_brace[..close], 0.0, fmt);
+                    i = i + 2 + close + 1;
+                    run_start = i;
+                    continue;
+                }
+            } else if let Some(ch) = rest.chars().next() {
+                let len = ch.len_utf8();
+                job.append(&rest[..len], 0.0, fmt);
+                i = i + 1 + len;
+                run_start = i;
+                continue;
+            }
+        }
+        i += text[i..].chars().next().map_or(1, char::len_utf8);
+    }
+    flush(&mut job, run_start, text.len());
+    job
+}
+
 pub fn label_row(ui: &mut Ui, pal: Palette, name: &str, value: &str) {
     ui.horizontal(|ui| {
-        ui.label(RichText::new(name).size(12.5).color(pal.muted));
+        ui.label(math_job(name, 12.5, FontFamily::Proportional, pal.muted));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.label(RichText::new(value).monospace().size(12.0).color(pal.text));
         });
@@ -137,11 +201,18 @@ pub fn slider_row(
         StrokeKind::Inside,
     );
 
-    painter.text(
-        pos2(rect.min.x + 10.0, rect.center().y),
-        Align2::LEFT_CENTER,
+    let name_galley = painter.layout_job(math_job(
         name,
-        FontId::proportional(12.5),
+        12.5,
+        FontFamily::Proportional,
+        fade(pal.muted),
+    ));
+    painter.galley(
+        pos2(
+            rect.min.x + 10.0,
+            rect.center().y - name_galley.size().y * 0.5,
+        ),
+        name_galley,
         fade(pal.muted),
     );
     painter.text(
@@ -365,4 +436,28 @@ pub fn icon_btn_tinted(
     let icon_sz = (size.x.min(size.y) * 0.56).clamp(13.0, 18.0);
     icons::paint_icon(painter, rect.center(), icon_sz, icon, fg);
     resp.on_hover_text(tooltip).clicked()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn math_job_parses_subscripts_and_superscripts_cleanly() {
+        let j1 = math_job("Lift F_L", 12.0, FontFamily::Proportional, Color32::WHITE);
+        assert_eq!(j1.text, "Lift FL");
+        assert_eq!(j1.sections.len(), 2);
+        assert_eq!(j1.sections[1].format.valign, Align::BOTTOM);
+        assert!(j1.sections[1].format.font_id.size < 10.0);
+
+        let j2 = math_job(
+            "Buoyancy a_{ref} (m/s^2)",
+            12.0,
+            FontFamily::Proportional,
+            Color32::WHITE,
+        );
+        assert_eq!(j2.text, "Buoyancy aref (m/s2)");
+        assert_eq!(j2.sections[1].format.valign, Align::BOTTOM);
+        assert_eq!(j2.sections[3].format.valign, Align::TOP);
+    }
 }

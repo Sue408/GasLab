@@ -22,6 +22,7 @@ use egui::{
 use crate::config::{SimConfig, SolverMode, ViewLayoutState};
 use crate::fluid::emitter::EmitterGpu;
 use crate::fluid::fields::SimStats;
+use crate::fluid::forces::SolidForceGpu;
 use crate::layout::WorkspaceLayout;
 use crate::project::ProjectStore;
 use crate::scales::{format_live_probe, format_topbar_science};
@@ -52,6 +53,7 @@ pub fn build_ui(
     can_undo: bool,
     emitter_preview: Option<EmitterGpu>,
     hovered_emitter: Option<usize>,
+    selected_solid_force: Option<SolidForceGpu>,
     stats: SimStats,
     fps: f32,
     time_sec: f32,
@@ -82,6 +84,18 @@ pub fn build_ui(
         ctx,
         layout,
         scene.selected_solid_idx().map(|i| scene.shapes[i]),
+        tool.active == ToolKind::Solid,
+        sim.canvas_style.is_light(),
+        ui_state.clean_view,
+    );
+    overlays::draw_selected_solid_forces(
+        ctx,
+        layout,
+        scene,
+        selected_solid_force,
+        sim.solver_mode,
+        stats,
+        domain_m,
         tool.active == ToolKind::Solid,
         sim.canvas_style.is_light(),
         ui_state.clean_view,
@@ -123,6 +137,8 @@ pub fn build_ui(
         time_sec,
         tool,
         scene,
+        stats,
+        selected_solid_force,
         pal,
         &mut actions,
     );
@@ -484,6 +500,7 @@ mod tests {
                 &mut session.ui,
                 &session.projects,
                 false,
+                None,
                 None,
                 None,
                 crate::fluid::fields::SimStats::default(),

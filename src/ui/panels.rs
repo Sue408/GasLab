@@ -5,6 +5,8 @@ use egui::{
 
 use crate::config::SolverMode;
 use crate::fluid::boundary::{BoundaryKind, InflowMode};
+use crate::fluid::fields::SimStats;
+use crate::fluid::forces::SolidForceGpu;
 use crate::layout::WorkspaceLayout;
 use crate::scales::{DT_SCALE_K, HEAT_SOURCE_RATE_SIM, format_inflow_setting_explicit};
 use crate::scene::SceneObjects;
@@ -27,6 +29,8 @@ pub fn draw_left_pane(
     time_sec: f32,
     tool: &ToolState,
     scene: &SceneObjects,
+    stats: SimStats,
+    selected_solid_force: Option<SolidForceGpu>,
     pal: Palette,
     actions: &mut Vec<UiAction>,
 ) {
@@ -163,6 +167,8 @@ pub fn draw_left_pane(
                                     time_sec,
                                     tool,
                                     scene,
+                                    stats,
+                                    selected_solid_force,
                                     sim.width(),
                                     actions,
                                 );
@@ -181,6 +187,8 @@ fn draw_tool_body(
     time_sec: f32,
     tool: &ToolState,
     scene: &SceneObjects,
+    stats: SimStats,
+    selected_solid_force: Option<SolidForceGpu>,
     sim_width: f32,
     actions: &mut Vec<UiAction>,
 ) {
@@ -361,7 +369,16 @@ fn draw_tool_body(
                     }
                 },
             );
-            draw_selected_solid(ui, pal, scene, domain_m, actions);
+            draw_selected_solid(
+                ui,
+                pal,
+                scene,
+                solver_mode,
+                stats,
+                selected_solid_force,
+                domain_m,
+                actions,
+            );
         }
         ToolKind::Boundary => {
             surface_card(ui, pal, "Quick Layout", None, |ui| {

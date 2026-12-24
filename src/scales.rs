@@ -2,8 +2,9 @@
 //! Solver core stays in normalized [0,1]^2 coordinates with rho0 = 1.
 
 use crate::config::{SimConfig, SolverMode};
-use crate::fluid::boundary::{BoundaryKind, InflowMode};
+use crate::fluid::boundary::{BoundaryEdge, BoundaryKind, InflowMode};
 use crate::fluid::fields::SimStats;
+use crate::fluid::forces::SolidForceGpu;
 use crate::scene::SceneObjects;
 
 pub const AIR_RHO0: f32 = 1.225; // kg/m^3
@@ -222,6 +223,153 @@ pub fn format_nu_cm2s(sim_viscosity: f32, domain_m: f32) -> String {
     } else {
         let scales = Scales::new(domain_m);
         format!("{:.1} cm²/s", scales.sim_viscosity_to_cm2s(sim_viscosity))
+    }
+}
+
+/// Physical 2D aerodynamic loads (per unit span) & dimensionless coefficients for a solid body.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct AeroForces {
+    /// Net force vector in UV screen coordinates (N/m): +x right, +y down.
+    pub fx_nm: f32,
+    pub fy_nm: f32,
+    /// Lift perpendicular to freestream (positive = upward for Left->Right flow), N/m.
+    pub lift_nm: f32,
+    /// Drag along freestream direction (positive = downstream), N/m.
+    pub drag_nm: f32,
+    /// Pitching torque about centroid (positive = nose-up for Left->Right flow), N·m/m.
+    pub torque_nmm: f32,
+    pub cl: Option<f32>,
+    pub cd: Option<f32>,
+    pub l_over_d: Option<f32>,
+    pub flow_dir: [f32; 2],
+    pub lift_dir: [f32; 2],
+}
+
+pub fn compute_aero_forces(
+    raw: SolidForceGpu,
+    solver_mode: SolverMode,
+    scene: &SceneObjects,
+    stats: SimStats,
+    domain_m: f32,
+) -> AeroForces {
+    let l = Scales::new(domain_m).domain_m;
+    let mut fx_in = 0.0_f32;
+    let mut fy_in = 0.0_f32;
+    let mut max_inflow = 0.0_f32;
+    let mut mach_inflow = 0.0_f32;
+    for port in &scene.boundary.ports {
+        if port.kind != BoundaryKind::Inflow {
+            continue;
+        }
+        let w = port.speed * f32::from(port.b1.saturating_sub(port.b0));
+        match port.edge {
+            BoundaryEdge::Left => fx_in += w,
+            BoundaryEdge::Right => fx_in -= w,
+            BoundaryEdge::Top => fy_in += w,
+            BoundaryEdge::Bottom => fy_in -= w,
+        }
+        max_inflow = max_inflow.max(port.speed);
+        if port.inflow_mode == InflowMode::MachFreestream {
+            mach_inflow = mach_inflow.max(port.speed);
+        }
+    }
+    let dir_len = (fx_in * fx_in + fy_in * fy_in).sqrt();
+    let flow_dir = if dir_len > 1e-4 {
+        [fx_in / dir_len, fy_in / dir_len]
+    } else {
+        [1.0, 0.0]
+    };
+    let lift_dir = [flow_dir[1], -flow_dir[0]];
+
+    let drag_sim = raw.fx * flow_dir[0] + raw.fy * flow_dir[1];
+    let lift_sim = raw.fx * lift_dir[0] + raw.fy * lift_dir[1];
+
+    let (force_scale, torque_scale, u_ref) = match solver_mode {
+        SolverMode::Incompressible => {
+            let fs = AIR_RHO0 * l * l * l;
+            let u = if max_inflow > 0.05 {
+                max_inflow
+            } else {
+                stats.max_speed
+            };
+            (fs, fs * l, u)
+        }
+        SolverMode::Compressible => {
+            let p_scale = AIR_P0_KPA * 1000.0 * AIR_GAMMA;
+            let fs = p_scale * l;
+            let u = if mach_inflow > 0.05 {
+                mach_inflow
+            } else {
+                stats.max_speed
+            };
+            (fs, fs * l, u)
+        }
+    };
+
+    let fx_nm = raw.fx * force_scale;
+    let fy_nm = raw.fy * force_scale;
+    let lift_nm = lift_sim * force_scale;
+    let drag_nm = drag_sim * force_scale;
+    let torque_nmm = raw.torque * torque_scale;
+
+    let q_sim = 0.5 * u_ref * u_ref;
+    let (cl, cd) = if q_sim > 1e-3 && raw.ref_len > 1e-3 {
+        let denom = q_sim * raw.ref_len;
+        (
+            Some((lift_sim / denom).clamp(-20.0, 20.0)),
+            Some((drag_sim / denom).clamp(-20.0, 20.0)),
+        )
+    } else {
+        (None, None)
+    };
+    let l_over_d = if drag_nm.abs() > 1e-4 * (lift_nm.abs() + drag_nm.abs()) && drag_nm.abs() > 1e-5
+    {
+        Some((lift_nm / drag_nm).clamp(-99.9, 99.9))
+    } else {
+        None
+    };
+
+    AeroForces {
+        fx_nm,
+        fy_nm,
+        lift_nm,
+        drag_nm,
+        torque_nmm,
+        cl,
+        cd,
+        l_over_d,
+        flow_dir,
+        lift_dir,
+    }
+}
+
+pub fn format_force_nm(f: f32) -> String {
+    let a = f.abs();
+    if a < 1e-5 {
+        "0.00 N/m".to_owned()
+    } else if a >= 1000.0 {
+        format!("{:+.2} kN/m", f * 0.001)
+    } else if a >= 10.0 {
+        format!("{:+.1} N/m", f)
+    } else if a >= 0.01 {
+        format!("{:+.2} N/m", f)
+    } else {
+        format!("{:+.1} mN/m", f * 1000.0)
+    }
+}
+
+pub fn format_torque_nmm(t: f32) -> String {
+    let a = t.abs();
+    if a < 1e-5 {
+        "0.00 N·m/m".to_owned()
+    } else if a >= 1000.0 {
+        format!("{:+.2} kN·m/m", t * 0.001)
+    } else if a >= 10.0 {
+        format!("{:+.1} N·m/m", t)
+    } else if a >= 0.01 {
+        format!("{:+.2} N·m/m", t)
+    } else {
+        format!("{:+.1} mN·m/m", t * 1000.0)
     }
 }
 

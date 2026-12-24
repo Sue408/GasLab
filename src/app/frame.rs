@@ -119,6 +119,26 @@ impl App {
             .s
             .canvas_input
             .hovered_emitter(&self.s.tool, &self.s.scene.emitters);
+        let selected_solid_force = self.s.scene.selected_solid_idx().and_then(|idx| {
+            let raw = rt.fluid.cached_solid_force(idx)?;
+            let smoothed = match rt.smoothed_force {
+                Some((prev_idx, prev)) if prev_idx == idx && !self.s.sim.paused => {
+                    let a = 0.25_f32;
+                    crate::fluid::forces::SolidForceGpu {
+                        fx: prev.fx + (raw.fx - prev.fx) * a,
+                        fy: prev.fy + (raw.fy - prev.fy) * a,
+                        torque: prev.torque + (raw.torque - prev.torque) * a,
+                        ref_len: raw.ref_len,
+                    }
+                }
+                _ => raw,
+            };
+            rt.smoothed_force = Some((idx, smoothed));
+            Some(smoothed)
+        });
+        if selected_solid_force.is_none() {
+            rt.smoothed_force = None;
+        }
         let raw_input = rt.egui_state.take_egui_input(&rt.window);
         let mut ui_out = None;
         let mut full_output = rt.egui_ctx.run_ui(raw_input, |ui| {
@@ -134,6 +154,7 @@ impl App {
                 self.s.history.can_undo(),
                 emitter_preview,
                 hovered_emitter,
+                selected_solid_force,
                 stats,
                 rt.fps_ema,
                 self.s.sim_time,

@@ -21,10 +21,18 @@ impl GpuFluid {
         let dims = self.buffers.dims;
         let u =
             SolidUniform::from_shapes(dims.vel_n, dims.tracer_n, dt, tau_land_sec, shapes, preview);
+        self.solid_shape_count = u.shape_count;
         if u.shape_count > 0 {
             self.solid_active = true;
         }
         queue.write_buffer(&self.solid_uniform_buf, 0, bytemuck::bytes_of(&u));
+        let force_nu = if self.solver_mode == SolverMode::Incompressible {
+            self.viscosity.max(0.0)
+        } else {
+            0.0
+        };
+        self.forces
+            .write_params(queue, dims.vel_n, u.shape_count, dims.dx(), force_nu);
     }
 
     pub fn write_boundary_uniform(
