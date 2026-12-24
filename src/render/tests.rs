@@ -457,19 +457,43 @@ fn grid_rebuild_rebinds_renderer_to_new_fluid_buffers() {
     let first = render_panel_frame(&device, &queue, &mut renderer, &fluid, [32, 32], 0, 0);
     assert!(frame_luma(&first) > 0);
 
-    // App::render rebuilds the fluid and rebinds renderer field buffers when grid size changes.
-    let mut rebuilt = GpuFluid::new(&device, GridDims::new(64, 64));
-    rebuilt.solver_mode = fluid.solver_mode;
-    rebuilt.pressure_solver = fluid.pressure_solver;
-    rebuilt.boundary = fluid.boundary.clone();
-    rebuilt.write_boundary_uniform(&queue, None, None);
-    renderer.rebind_fields(
+    // App::render uses the same helper to rebuild the fluid and rebind renderer field buffers.
+    use crate::config::{PressureSolverKind, SolverMode};
+    use crate::fluid::boundary::BoundaryConfig;
+    let boundary = BoundaryConfig::wind_tunnel(0.5);
+    let rebuilt = crate::app::frame::rebuild_fluid_if_dims_changed(
         &device,
-        &rebuilt.buffers,
-        &rebuilt.solid_uniform_buf,
-        &rebuilt.boundary_uniform_buf,
+        &mut fluid,
+        &mut renderer,
+        GridDims::new(64, 64),
+        SolverMode::Incompressible,
+        PressureSolverKind::Rbgs,
+        0.002,
+        2.0,
+        true,
+        &boundary,
     );
-    fluid = rebuilt;
+    assert!(rebuilt);
+    assert!(!crate::app::frame::rebuild_fluid_if_dims_changed(
+        &device,
+        &mut fluid,
+        &mut renderer,
+        GridDims::new(64, 64),
+        SolverMode::Incompressible,
+        PressureSolverKind::Rbgs,
+        0.002,
+        2.0,
+        true,
+        &boundary,
+    ));
+    assert_eq!(fluid.dims(), GridDims::new(64, 64));
+    assert_eq!(fluid.solver_mode, SolverMode::Incompressible);
+    assert_eq!(fluid.pressure_solver, PressureSolverKind::Rbgs);
+    assert_eq!(fluid.viscosity, 0.002);
+    assert_eq!(fluid.domain_m, 2.0);
+    assert!(fluid.tracer_single_pass);
+    assert_eq!(fluid.boundary.ports.len(), 2);
+    fluid.write_boundary_uniform(&queue, None, None);
 
     let base = render_panel_frame(&device, &queue, &mut renderer, &fluid, [64, 64], 0, 0);
     let src = SourceUniform {

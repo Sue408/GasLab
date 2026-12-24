@@ -10,6 +10,42 @@ use crate::ui;
 use crate::ui::state::RightTab;
 use crate::ui::theme::Palette;
 
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn rebuild_fluid_if_dims_changed(
+    device: &wgpu::Device,
+    fluid: &mut GpuFluid,
+    renderer: &mut crate::render::Renderer,
+    target_dims: GridDims,
+    solver_mode: crate::config::SolverMode,
+    pressure_solver: crate::config::PressureSolverKind,
+    viscosity: f32,
+    domain_m: f32,
+    tracer_single_pass: bool,
+    boundary: &crate::fluid::boundary::BoundaryConfig,
+) -> bool {
+    if fluid.dims() == target_dims {
+        return false;
+    }
+    println!(
+        "[GasLab] Rebuilding fluid grid: VEL {} | TRACER {}",
+        target_dims.vel_n, target_dims.tracer_n
+    );
+    *fluid = GpuFluid::new(device, target_dims);
+    fluid.solver_mode = solver_mode;
+    fluid.pressure_solver = pressure_solver;
+    fluid.viscosity = viscosity;
+    fluid.boundary = boundary.clone();
+    fluid.domain_m = domain_m;
+    fluid.tracer_single_pass = tracer_single_pass;
+    renderer.rebind_fields(
+        device,
+        &fluid.buffers,
+        &fluid.solid_uniform_buf,
+        &fluid.boundary_uniform_buf,
+    );
+    true
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum AcquireDecision {
     Present,
@@ -119,18 +155,12 @@ impl App {
                 self.s.canvas_input.pointer_uv = rt.layout.map_pointer_to_sim(pt);
             }
         }
-        self.s
-            .projects
-            .sync_active_highlight(&self.s.sim, &self.s.views, &self.s.scene);
-
         // Apply UI actions before any early surface failure path so they are never dropped.
         let theme_changed = self.s.apply_actions(pending_actions);
         if theme_changed {
             ui::theme::apply_theme(&rt.egui_ctx, self.s.ui.color_scheme);
         }
-        self.s
-            .projects
-            .sync_active_highlight(&self.s.sim, &self.s.views, &self.s.scene);
+        self.s.sync_project_after_actions();
 
         // Texture deltas must survive a failed surface acquisition.
         rt.renderer.apply_textures(
@@ -140,22 +170,18 @@ impl App {
         );
 
         let target_dims = GridDims::new(self.s.sim.vel_grid, self.s.sim.tracer_grid);
-        if rt.fluid.dims() != target_dims {
-            println!(
-                "[GasLab] Rebuilding fluid grid: VEL {} | TRACER {}",
-                target_dims.vel_n, target_dims.tracer_n
-            );
-            rt.fluid = GpuFluid::new(&rt.gpu.device, target_dims);
-            rt.fluid.solver_mode = self.s.sim.solver_mode;
-            rt.fluid.pressure_solver = self.s.sim.pressure_solver;
-            rt.fluid.boundary = self.s.scene.boundary.clone();
-            rt.renderer.rebind_fields(
-                &rt.gpu.device,
-                &rt.fluid.buffers,
-                &rt.fluid.solid_uniform_buf,
-                &rt.fluid.boundary_uniform_buf,
-            );
-        }
+        rebuild_fluid_if_dims_changed(
+            &rt.gpu.device,
+            &mut rt.fluid,
+            &mut rt.renderer,
+            target_dims,
+            self.s.sim.solver_mode,
+            self.s.sim.pressure_solver,
+            self.s.sim.viscosity,
+            self.s.projects.active.domain_length_m,
+            self.s.sim.approx_tracer_single_pass,
+            &self.s.scene.boundary,
+        );
         let mode_changed = rt.fluid.solver_mode != self.s.sim.solver_mode;
         rt.fluid.solver_mode = self.s.sim.solver_mode;
         rt.fluid.pressure_solver = self.s.sim.pressure_solver;

@@ -154,8 +154,7 @@ pub fn draw_selected_boundary(
                         "Total pressure",
                         port.inflow_mode == InflowMode::TotalPressurePlenum,
                         vec2(w, 26.0),
-                    ) && port.inflow_mode != InflowMode::TotalPressurePlenum
-                    {
+                    ) {
                         chosen = Some(InflowMode::TotalPressurePlenum);
                     }
                     if seg_btn(
@@ -164,8 +163,7 @@ pub fn draw_selected_boundary(
                         "Mach freestream",
                         port.inflow_mode == InflowMode::MachFreestream,
                         vec2(w, 26.0),
-                    ) && port.inflow_mode != InflowMode::MachFreestream
-                    {
+                    ) {
                         chosen = Some(InflowMode::MachFreestream);
                     }
                 });

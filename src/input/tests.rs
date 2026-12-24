@@ -1,6 +1,7 @@
 use winit::event::MouseButton;
 
 use super::*;
+use crate::fluid::boundary::InflowMode;
 use crate::fluid::emitter::EmitterGpu;
 use crate::fluid::fields::GridDims;
 use crate::scene::SceneObjects;
@@ -350,6 +351,21 @@ fn boundary_tool_paints_selects_extends_and_erases() {
         false,
     );
 
+    scene
+        .boundary
+        .set_port_inflow_mode(0, InflowMode::MachFreestream);
+    tool.boundary_brush_speed = 0.3;
+    tool.boundary_brush_mode = InflowMode::TotalPressurePlenum;
+    let span_before = |scene: &SceneObjects| -> Vec<(BoundaryEdge, u8, u8)> {
+        scene
+            .boundary
+            .ports
+            .iter()
+            .map(|p| (p.edge, p.b0, p.b1))
+            .collect()
+    };
+    let before_drag = span_before(&scene);
+
     input.pointer_uv = Some([0.01, 0.50]);
     input.handle_mouse_button(
         &mut tool,
@@ -363,6 +379,7 @@ fn boundary_tool_paints_selects_extends_and_erases() {
     assert!(matches!(input.drag, DragMode::SelectBoundary { .. }));
     assert_eq!(scene.selected_boundary_idx(), Some(0));
     assert!((tool.boundary_brush_speed - 0.9).abs() < 1e-4);
+    assert_eq!(tool.boundary_brush_mode, InflowMode::MachFreestream);
     input.pointer_uv = Some([0.01, 0.80]);
     input.handle_cursor_moved(&tool, &mut scene);
     assert!(matches!(input.drag, DragMode::PaintBoundary));
@@ -374,6 +391,11 @@ fn boundary_tool_paints_selects_extends_and_erases() {
         1.2,
         MouseButton::Left,
         false,
+    );
+    let after_drag = span_before(&scene);
+    assert_ne!(
+        before_drag, after_drag,
+        "dragging a boundary port must extend or repaint its span"
     );
 
     input.pointer_uv = Some([0.01, 0.80]);
@@ -398,6 +420,14 @@ fn boundary_tool_paints_selects_extends_and_erases() {
         false,
     );
     assert_eq!(input.drag, DragMode::None);
+    let after_erase = span_before(&scene);
+    let total_bins = |spans: &[(BoundaryEdge, u8, u8)]| -> u32 {
+        spans.iter().map(|(_, b0, b1)| u32::from(*b1 - *b0)).sum()
+    };
+    assert!(
+        total_bins(&after_erase) < total_bins(&after_drag),
+        "right-click erase must remove painted bins: before={after_drag:?} after={after_erase:?}"
+    );
 
     let pct0 = tool.boundary_brush_pct;
     input.handle_mouse_wheel(&mut tool, &mut scene, 1.0, sim_side);

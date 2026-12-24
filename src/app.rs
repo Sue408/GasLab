@@ -20,7 +20,7 @@ use crate::render::Renderer;
 use crate::session::AppSession;
 use crate::ui;
 
-mod frame;
+pub(crate) mod frame;
 
 struct RuntimeState {
     window: Arc<Window>,

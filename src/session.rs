@@ -101,6 +101,14 @@ impl AppSession {
         }
     }
 
+    /// Resyncs the active preset highlight after actions unless a recipe is about to be applied.
+    pub fn sync_project_after_actions(&mut self) {
+        if self.pending_recipe.is_none() {
+            self.projects
+                .sync_active_highlight(&self.sim, &self.views, &self.scene);
+        }
+    }
+
     /// Applies one frame's queued UI actions immediately; returns whether the theme changed.
     pub fn apply_actions(&mut self, actions: Vec<crate::ui::UiAction>) -> bool {
         let mut theme_changed = false;

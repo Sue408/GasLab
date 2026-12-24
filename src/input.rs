@@ -362,6 +362,7 @@ impl CanvasInputState {
                         let port = scene.boundary.ports[idx];
                         if port.kind == BoundaryKind::Inflow {
                             tool.boundary_brush_speed = port.speed;
+                            tool.boundary_brush_mode = port.inflow_mode;
                         }
                         self.drag = DragMode::SelectBoundary {
                             edge: hit.edge,

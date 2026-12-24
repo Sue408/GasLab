@@ -1,9 +1,11 @@
 use winit::keyboard::{KeyCode, ModifiersState};
 
 use super::*;
-use crate::config::{PressureSolverKind, ToneMapKind};
+use crate::config::{PressureSolverKind, SolverMode, ToneMapKind};
+use crate::fluid::GpuFluid;
 use crate::fluid::boundary::{BoundaryConfig, BoundaryEdge, BoundaryKind, InflowMode};
 use crate::fluid::emitter::{EmitterGpu, MatterKind, ThermalMode};
+use crate::fluid::fields::GridDims;
 use crate::fluid::solid::ShapeGpu;
 use crate::presets::PresetId;
 use crate::tool::{SmokeColorConfig, SolidShapeKind, TracerBrushMode};
@@ -298,6 +300,7 @@ fn scene_actions_edit_shapes_boundaries_and_emitters() {
     );
     assert!((session.scene.boundary.ports[0].speed - 1.35).abs() < 1e-4);
     assert!((session.tool.boundary_brush_speed - 1.35).abs() < 1e-4);
+    assert_eq!(session.tool.boundary_brush_mode, InflowMode::MachFreestream);
     apply(
         &mut session,
         SceneAction::SetBoundarySpan {
@@ -309,6 +312,15 @@ fn scene_actions_edit_shapes_boundaries_and_emitters() {
     assert_eq!(session.scene.selected_boundary_idx(), Some(0));
     apply(&mut session, SceneAction::ToggleBoundaryKind(0));
     assert_eq!(session.scene.boundary.ports[0].kind, BoundaryKind::Outflow);
+    apply(&mut session, SceneAction::ToggleBoundaryKind(0));
+    assert_eq!(session.scene.boundary.ports[0].kind, BoundaryKind::Inflow);
+    assert_eq!(
+        session.tool.boundary_brush_mode,
+        session.scene.boundary.ports[0].inflow_mode
+    );
+    assert!(
+        (session.tool.boundary_brush_speed - session.scene.boundary.ports[0].speed).abs() < 1e-4
+    );
     apply(&mut session, SceneAction::DeleteBoundary(0));
     assert!(session.scene.boundary.ports.is_empty());
 
@@ -344,6 +356,9 @@ fn scene_actions_edit_shapes_boundaries_and_emitters() {
         },
     );
     assert!(session.scene.emitters[0].is_rainbow());
+    let expected_rgb = crate::fluid::fields::oklab_to_srgb([0.6, 0.1, -0.1])
+        .map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8);
+    assert_eq!(session.scene.emitters[0].color_rgb_u8(), expected_rgb);
     apply(
         &mut session,
         SceneAction::SetEmitterMatterRate { idx: 0, rate: 1.2 },
@@ -487,4 +502,87 @@ fn keyboard_clears_tools_drawers_and_save_prompt_follow_contract() {
     assert!(session.ui.presets_open && session.ui.save_prompt_open);
     apply(&mut session, UiAction::CloseSavePrompt);
     assert!(!session.ui.save_prompt_open);
+}
+
+#[test]
+fn load_preset_keeps_highlight_through_action_sync_and_recipe_apply() {
+    let mut session = crate::session::AppSession::default();
+    apply_ui_action(
+        UiAction::LoadPreset(PresetId::KarmanVortex),
+        &mut session.action_ctx(),
+    );
+    assert_eq!(session.projects.active_preset, Some(PresetId::KarmanVortex));
+    assert!(session.pending_recipe.is_some());
+
+    // Frame order: sync after actions must skip while a recipe is pending.
+    session.sync_project_after_actions();
+    assert_eq!(session.projects.active_preset, Some(PresetId::KarmanVortex));
+
+    let (device, _queue) = crate::test_support::create_headless_device();
+    let mut fluid = GpuFluid::new(&device, GridDims::new(64, 64));
+    let mut enc = device.create_command_encoder(&Default::default());
+    let recipe = session.pending_recipe.take().expect("queued preset recipe");
+    recipe.apply(
+        &mut session.sim,
+        &mut session.views,
+        &mut fluid,
+        &mut session.scene,
+        &mut enc,
+    );
+    session
+        .projects
+        .capture_live_baseline(&session.sim, &session.views, &session.scene);
+    session.sync_project_after_actions();
+    assert_eq!(session.projects.active_preset, Some(PresetId::KarmanVortex));
+
+    // Ordinary edits after the load still clear the highlight on the next frame sync.
+    apply_ui_action(
+        UiAction::Sim(SimAction::SetBloom(0.33)),
+        &mut session.action_ctx(),
+    );
+    session.sync_project_after_actions();
+    assert_eq!(session.projects.active_preset, None);
+}
+
+#[test]
+fn solver_mode_switch_normalizes_boundary_mode_and_fuel_brushes() {
+    let mut session = crate::session::AppSession::default();
+    let apply = |session: &mut crate::session::AppSession, action: UiAction| {
+        apply_ui_action(action, &mut session.action_ctx())
+    };
+    session
+        .scene
+        .paint_boundary_span(BoundaryEdge::Left, 0, 16, BoundaryKind::Inflow, 0.8);
+    session
+        .scene
+        .boundary
+        .set_port_inflow_mode(0, InflowMode::MachFreestream);
+    session.tool.boundary_brush_mode = InflowMode::MachFreestream;
+    session.tool.tracer_mode = crate::tool::TracerBrushMode::Fuel;
+    session.tool.emitter_matter = MatterKind::Fuel;
+
+    apply(
+        &mut session,
+        UiAction::SetSolverMode(SolverMode::Compressible),
+    );
+    assert_eq!(session.sim.solver_mode, SolverMode::Compressible);
+    assert_eq!(
+        session.tool.tracer_mode,
+        crate::tool::TracerBrushMode::Smoke
+    );
+    assert_eq!(session.tool.emitter_matter, MatterKind::None);
+
+    session.tool.boundary_brush_mode = InflowMode::MachFreestream;
+    apply(
+        &mut session,
+        UiAction::SetSolverMode(SolverMode::Incompressible),
+    );
+    assert_eq!(
+        session.scene.boundary.ports[0].inflow_mode,
+        InflowMode::TotalPressurePlenum
+    );
+    assert_eq!(
+        session.tool.boundary_brush_mode,
+        InflowMode::TotalPressurePlenum
+    );
 }

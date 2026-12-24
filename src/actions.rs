@@ -2,7 +2,7 @@ use winit::keyboard::{KeyCode, ModifiersState};
 
 use crate::config::{SimConfig, SolverMode, ViewLayoutState};
 use crate::fluid::GpuFluid;
-use crate::fluid::boundary::BoundaryConfig;
+use crate::fluid::boundary::{BoundaryConfig, BoundaryKind, InflowMode};
 use crate::history::UndoHistory;
 use crate::input::CanvasInputState;
 use crate::project::{ProjectRecipe, ProjectStore};
@@ -129,6 +129,9 @@ fn apply_scene_action(action: SceneAction, c: &mut ActionCtx<'_>) {
         SceneAction::SetBoundarySpeed { idx, speed } => {
             c.scene.boundary.set_port_speed(idx, speed);
             c.tool.boundary_brush_speed = speed;
+            if c.scene.boundary.ports[idx].kind == BoundaryKind::Inflow {
+                c.tool.boundary_brush_mode = c.scene.boundary.ports[idx].inflow_mode;
+            }
         }
         SceneAction::ToggleBoundaryKind(idx) => {
             let next = c
@@ -136,6 +139,13 @@ fn apply_scene_action(action: SceneAction, c: &mut ActionCtx<'_>) {
                 .boundary
                 .toggle_port_kind(idx, c.tool.boundary_brush_speed);
             c.scene.selection = next.map(Selection::Boundary);
+            if let Some(next_idx) = next {
+                let port = c.scene.boundary.ports[next_idx];
+                if port.kind == BoundaryKind::Inflow {
+                    c.tool.boundary_brush_speed = port.speed;
+                    c.tool.boundary_brush_mode = port.inflow_mode;
+                }
+            }
         }
         SceneAction::DeleteBoundary(idx) => {
             c.scene.remove_boundary(idx);
@@ -266,8 +276,9 @@ pub fn apply_ui_action(action: UiAction, c: &mut ActionCtx<'_>) -> bool {
                 } else {
                     // Mach-freestream bin encoding is compressible-only; normalize against incompressible inflows.
                     c.scene.boundary.ports.iter_mut().for_each(|p| {
-                        p.inflow_mode = crate::fluid::boundary::InflowMode::TotalPressurePlenum;
+                        p.inflow_mode = InflowMode::TotalPressurePlenum;
                     });
+                    c.tool.boundary_brush_mode = InflowMode::TotalPressurePlenum;
                 }
                 let msg = match mode {
                     SolverMode::Compressible => {
