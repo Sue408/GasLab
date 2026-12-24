@@ -181,6 +181,16 @@ impl GpuFluid {
         self.f16_converter.is_some()
     }
 
+    /// Whether the per-step unified source/emitter pass has work in the current solver mode.
+    pub fn sources_pass_active(&self, has_source: bool) -> bool {
+        match self.solver_mode {
+            SolverMode::Incompressible => {
+                has_source || self.emitter_vel || self.emitter_tracer || self.emitter_temp
+            }
+            SolverMode::Compressible => has_source || self.emitter_euler || self.emitter_tracer,
+        }
+    }
+
     /// Switches the passive visual tracer storage between f32 and f16, converting the live field.
     pub fn set_tracer_f16(&mut self, encoder: &mut wgpu::CommandEncoder, enabled: bool) {
         if self.tracer_f16 == enabled {

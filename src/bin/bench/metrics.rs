@@ -83,6 +83,86 @@ fn readback_vec<T: bytemuck::Pod>(
     out
 }
 
+fn f16_to_f32(bits: u16) -> f32 {
+    let sign = if bits & 0x8000 != 0 { -1.0 } else { 1.0 };
+    let exp = (bits >> 10) & 0x1f;
+    let frac = (bits & 0x03ff) as f32;
+    let mag = match exp {
+        0 => frac * 2.0_f32.powi(-24),
+        0x1f => {
+            if frac == 0.0 {
+                f32::INFINITY
+            } else {
+                f32::NAN
+            }
+        }
+        _ => (1.0 + frac / 1024.0) * 2.0_f32.powi(i32::from(exp) - 15),
+    };
+    sign * mag
+}
+
+pub fn read_target_bgra(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    texture: &wgpu::Texture,
+    width: u32,
+    height: u32,
+) -> Vec<u8> {
+    let row = width * 4;
+    let padded_row =
+        row.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+    let staging = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("bench-frame-readback"),
+        size: u64::from(padded_row) * u64::from(height),
+        usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let mut enc = device.create_command_encoder(&Default::default());
+    enc.copy_texture_to_buffer(
+        wgpu::TexelCopyTextureInfo {
+            texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        wgpu::TexelCopyBufferInfo {
+            buffer: &staging,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(padded_row),
+                rows_per_image: Some(height),
+            },
+        },
+        wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+    );
+    queue.submit(std::iter::once(enc.finish()));
+    let slice = staging.slice(..);
+    let (tx, rx) = std::sync::mpsc::channel();
+    slice.map_async(wgpu::MapMode::Read, move |res| {
+        tx.send(res).expect("bench frame readback send failed");
+    });
+    let _ = device.poll(wgpu::PollType::Wait {
+        submission_index: None,
+        timeout: None,
+    });
+    rx.recv()
+        .expect("bench frame readback closed")
+        .expect("bench frame readback map failed");
+    let data = slice.get_mapped_range().expect("bench frame mapped range");
+    let mut out = Vec::with_capacity((row * height) as usize);
+    for y in 0..height as usize {
+        let start = y * padded_row as usize;
+        out.extend_from_slice(&data[start..start + row as usize]);
+    }
+    drop(data);
+    staging.unmap();
+    out
+}
+
 pub fn read_uv(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
@@ -101,6 +181,37 @@ fn comp_prim(u: [f32; 4]) -> [f32; 4] {
     let vy = (u[2] * inv_r).clamp(-8.0, 8.0);
     let p = (GM1 * (u[3] - 0.5 * rho * (vx * vx + vy * vy))).clamp(P_MIN, P_MAX);
     [rho, vx, vy, p]
+}
+
+fn read_tracer_f32(device: &wgpu::Device, queue: &wgpu::Queue, fluid: &GpuFluid) -> Vec<[f32; 4]> {
+    let dims = fluid.dims();
+    if fluid.tracer_f16 {
+        let raw = readback_vec::<u16>(
+            device,
+            queue,
+            fluid.buffers.tracer_f16.read(),
+            dims.tracer_cells() * 4,
+        );
+        raw.as_chunks::<4>()
+            .0
+            .iter()
+            .map(|c| {
+                [
+                    f16_to_f32(c[0]),
+                    f16_to_f32(c[1]),
+                    f16_to_f32(c[2]),
+                    f16_to_f32(c[3]),
+                ]
+            })
+            .collect()
+    } else {
+        readback_vec::<[f32; 4]>(
+            device,
+            queue,
+            fluid.buffers.tracer.read(),
+            dims.tracer_cells(),
+        )
+    }
 }
 
 pub fn snapshot(device: &wgpu::Device, queue: &wgpu::Queue, fluid: &GpuFluid) -> SnapshotMetrics {
@@ -133,12 +244,7 @@ pub fn snapshot(device: &wgpu::Device, queue: &wgpu::Queue, fluid: &GpuFluid) ->
                 fluid.buffers.temperature.read(),
                 dims.vel_cells(),
             );
-            let tracer = readback_vec::<[f32; 4]>(
-                device,
-                queue,
-                fluid.buffers.tracer.read(),
-                dims.tracer_cells(),
-            );
+            let tracer = read_tracer_f32(device, queue, fluid);
 
             out.speed_saturated_faces = u
                 .iter()
@@ -279,6 +385,14 @@ pub fn snapshot(device: &wgpu::Device, queue: &wgpu::Queue, fluid: &GpuFluid) ->
                 cm.p_raw_max = f32::NAN;
             }
             out.max_cell_speed = max_wave;
+            let tracer = read_tracer_f32(device, queue, fluid);
+            let t_dx = 1.0 / dims.tracer_n as f64;
+            let cell_area = t_dx * t_dx;
+            out.tracer_mass = tracer
+                .iter()
+                .filter(|p| p[3].is_finite())
+                .map(|p| f64::from(p[3]) * cell_area)
+                .sum();
             out.comp = Some(cm);
         }
     }

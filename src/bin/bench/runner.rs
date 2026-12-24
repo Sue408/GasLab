@@ -30,6 +30,7 @@ pub enum Scenario {
     IncompressibleSolidEmitters,
     CompressibleBlast,
     CompressibleNozzle,
+    CompressibleNozzleSmoke,
     Paused,
 }
 
@@ -46,6 +47,7 @@ pub struct CaseConfig {
     pub vcycles: Option<u32>,
     pub scenario: Scenario,
     pub frame_override: Option<(usize, usize)>,
+    pub tracer_f16: bool,
 }
 
 pub struct CaseResult {
@@ -64,7 +66,9 @@ pub struct CaseResult {
 
 fn scenario_boundary(scenario: Scenario) -> BoundaryConfig {
     match scenario {
-        Scenario::CompressibleNozzle => BoundaryConfig::wind_tunnel(1.0),
+        Scenario::CompressibleNozzle | Scenario::CompressibleNozzleSmoke => {
+            BoundaryConfig::wind_tunnel(1.0)
+        }
         Scenario::IncompressibleSolidEmitters => BoundaryConfig::closed(),
         _ => BoundaryConfig::closed(),
     }
@@ -72,7 +76,9 @@ fn scenario_boundary(scenario: Scenario) -> BoundaryConfig {
 
 fn scenario_params(scenario: Scenario, sim: &SimConfig) -> (f32, f32, f32) {
     match scenario {
-        Scenario::CompressibleBlast | Scenario::CompressibleNozzle => (0.0, 0.0, 0.0),
+        Scenario::CompressibleBlast
+        | Scenario::CompressibleNozzle
+        | Scenario::CompressibleNozzleSmoke => (0.0, 0.0, 0.0),
         _ => (sim.vorticity, sim.buoyancy, sim.temp_relax),
     }
 }
@@ -160,6 +166,22 @@ fn apply_scenario(
             fluid.write_step_uniforms(queue, FIXED_DT, vort_eps, buoyancy, temp_relax, idle);
             false
         }
+        Scenario::CompressibleNozzleSmoke => {
+            let shapes = [
+                ShapeGpu::rect_from_corners([0.0, 0.0], [0.44, 0.24]),
+                ShapeGpu::rect_from_corners([0.0, 0.76], [0.44, 1.0]),
+                ShapeGpu::capsule([0.14, 0.26], [0.34, 0.40], 0.045),
+                ShapeGpu::capsule([0.14, 0.74], [0.34, 0.60], 0.045),
+                ShapeGpu::capsule([0.34, 0.40], [0.56, 0.30], 0.045),
+                ShapeGpu::capsule([0.34, 0.60], [0.56, 0.70], 0.045),
+            ];
+            let smoke =
+                EmitterGpu::smoke([0.18, 0.50], 0.035, 0.90, srgb_to_oklab([0.45, 0.78, 1.0]));
+            fluid.write_solid_uniform(queue, FIXED_DT, 0.02, &shapes, None);
+            fluid.write_emitter_uniform(queue, FIXED_DT, &[smoke]);
+            fluid.write_step_uniforms(queue, FIXED_DT, vort_eps, buoyancy, temp_relax, idle);
+            false
+        }
         Scenario::Paused => {
             fluid.write_solid_uniform(queue, FIXED_DT, 0.08, &[], None);
             fluid.write_step_uniforms(queue, FIXED_DT, vort_eps, buoyancy, temp_relax, idle);
@@ -188,6 +210,19 @@ pub fn run_case(
     fluid.pressure_solver = case.pressure_solver;
     if let Some(vcycles) = case.vcycles {
         fluid.set_mg_vcycles(vcycles);
+    }
+    if case.tracer_f16 {
+        assert!(
+            fluid.f16_supported(),
+            "bench f16 case requires adapter SHADER_F16 support"
+        );
+        let mut enc = device.create_command_encoder(&Default::default());
+        fluid.set_tracer_f16(&mut enc, true);
+        queue.submit(std::iter::once(enc.finish()));
+        let _ = device.poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: None,
+        });
     }
     fluid.boundary = scenario_boundary(case.scenario);
     fluid.write_boundary_uniform(queue, None, None);
@@ -228,7 +263,7 @@ pub fn run_case(
         sim.refraction_pct / 100.0,
         sim.bloom,
         [0.38, 0.92, 0.83],
-        0,
+        if case.tracer_f16 { 1024 } else { 0 },
     );
     let raw_input = egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(
@@ -338,11 +373,12 @@ pub fn run_case(
             if sampling {
                 fluid.begin_stats_map();
                 let (_, has_buoyancy, _) = scenario_params(case.scenario, &sim);
+                let sources_active = fluid.sources_pass_active(source_active);
                 let t = profiler.read_frame_sync(
                     device,
                     case.substeps,
                     case.solver_mode,
-                    source_active,
+                    sources_active,
                     has_buoyancy > 0.0,
                     bloom_active,
                     case.scenario == Scenario::Paused,

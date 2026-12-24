@@ -35,13 +35,14 @@ fn print_case(res: &CaseResult) {
         SolverMode::Compressible => "Compressible HLLC Euler".to_owned(),
     };
     println!(
-        "Config: VEL {}/TRACER {} | mode={:?} | {} | substeps={} | bloom={:.2} | rounds={} | warmup={} | samples/round={}",
+        "Config: VEL {}/TRACER {} | mode={:?} | {} | substeps={} | bloom={:.2} | f16={} | rounds={} | warmup={} | samples/round={}",
         c.vel_n,
         c.tracer_n,
         c.solver_mode,
         solver_desc,
         c.substeps,
         c.bloom,
+        c.tracer_f16,
         res.rounds,
         warmup,
         sample_frames
@@ -165,6 +166,29 @@ fn rel_diff(a: &(Vec<f32>, Vec<f32>), b: &(Vec<f32>, Vec<f32>)) -> (f64, f64) {
     ((diff_sq / norm_sq.max(1e-12)).sqrt(), max_abs)
 }
 
+fn pixel_diff(a: &[u8], b: &[u8]) -> (f64, u8, f64) {
+    let len = a.len().min(b.len());
+    if len == 0 {
+        return (0.0, 0, 0.0);
+    }
+    let mut sum = 0u64;
+    let mut max = 0u8;
+    let mut changed = 0usize;
+    for (x, y) in a[..len].iter().zip(&b[..len]) {
+        let d = x.abs_diff(*y);
+        sum += u64::from(d);
+        max = max.max(d);
+        if d > 8 {
+            changed += 1;
+        }
+    }
+    (
+        sum as f64 / len as f64,
+        max,
+        100.0 * changed as f64 / len as f64,
+    )
+}
+
 fn main() {
     let rounds = env_usize("GASLAB_BENCH_ROUNDS", 5);
     let warmup = env_usize("GASLAB_BENCH_WARMUP", 30);
@@ -188,10 +212,15 @@ fn main() {
         info.name,
         info.backend
     );
+    let f16_available = adapter.features().contains(wgpu::Features::SHADER_F16);
+    let mut required_features = wgpu::Features::TIMESTAMP_QUERY;
+    if f16_available {
+        required_features |= wgpu::Features::SHADER_F16;
+    }
 
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("gaslab-bench-device"),
-        required_features: wgpu::Features::TIMESTAMP_QUERY,
+        required_features,
         required_limits: wgpu::Limits::default(),
         experimental_features: wgpu::ExperimentalFeatures::disabled(),
         memory_hints: wgpu::MemoryHints::Performance,
@@ -210,7 +239,7 @@ fn main() {
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format: wgpu::TextureFormat::Bgra8Unorm,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
     });
     let target_view = target_tex.create_view(&Default::default());
@@ -228,14 +257,14 @@ fn main() {
         info.backend
     );
     println!(
-        "Surface: {}x{} Bgra8Unorm | rounds={} | warmup={} | samples/round={} | sweep_rounds={} | GPU sync readback per sampled frame",
-        SURFACE_W, SURFACE_H, rounds, warmup, sample_frames, sweep_rounds
+        "Surface: {}x{} Bgra8Unorm | rounds={} | warmup={} | samples/round={} | sweep_rounds={} | SHADER_F16={} | GPU sync readback per sampled frame",
+        SURFACE_W, SURFACE_H, rounds, warmup, sample_frames, sweep_rounds, f16_available
     );
     println!(
         "Note: timestamps are GPU pass durations. Wall ms/frame includes profiler/readback sync and is not an unconstrained present cadence."
     );
 
-    let cases = [
+    let cases = vec![
         CaseConfig {
             id: "C1",
             name: "Default 512/1024 incompressible MG (2 substeps, bloom on)",
@@ -248,6 +277,7 @@ fn main() {
             vcycles: None,
             scenario: Scenario::IncompressiblePaint,
             frame_override: None,
+            tracer_f16: false,
         },
         CaseConfig {
             id: "C1b",
@@ -261,6 +291,7 @@ fn main() {
             vcycles: None,
             scenario: Scenario::IncompressiblePaint,
             frame_override: None,
+            tracer_f16: false,
         },
         CaseConfig {
             id: "C1r",
@@ -274,6 +305,7 @@ fn main() {
             vcycles: None,
             scenario: Scenario::IncompressiblePaint,
             frame_override: None,
+            tracer_f16: false,
         },
         CaseConfig {
             id: "C3",
@@ -287,6 +319,7 @@ fn main() {
             vcycles: None,
             scenario: Scenario::IncompressibleSolidEmitters,
             frame_override: None,
+            tracer_f16: false,
         },
         CaseConfig {
             id: "C2",
@@ -300,6 +333,7 @@ fn main() {
             vcycles: None,
             scenario: Scenario::IncompressiblePaint,
             frame_override: None,
+            tracer_f16: false,
         },
         CaseConfig {
             id: "C4",
@@ -313,6 +347,7 @@ fn main() {
             vcycles: None,
             scenario: Scenario::CompressibleBlast,
             frame_override: Some((60, 840)),
+            tracer_f16: false,
         },
         CaseConfig {
             id: "C5",
@@ -326,6 +361,7 @@ fn main() {
             vcycles: None,
             scenario: Scenario::CompressibleNozzle,
             frame_override: None,
+            tracer_f16: false,
         },
         CaseConfig {
             id: "C6",
@@ -339,6 +375,7 @@ fn main() {
             vcycles: None,
             scenario: Scenario::IncompressiblePaint,
             frame_override: None,
+            tracer_f16: false,
         },
         CaseConfig {
             id: "C7",
@@ -352,6 +389,7 @@ fn main() {
             vcycles: None,
             scenario: Scenario::Paused,
             frame_override: None,
+            tracer_f16: false,
         },
         CaseConfig {
             id: "C0",
@@ -365,10 +403,77 @@ fn main() {
             vcycles: None,
             scenario: Scenario::IncompressiblePaint,
             frame_override: None,
+            tracer_f16: false,
+        },
+        CaseConfig {
+            id: "C1f",
+            name: "Default 512/1024 incompressible MG (2 substeps, bloom on, f16 tracer)",
+            vel_n: 512,
+            tracer_n: 1024,
+            solver_mode: SolverMode::Incompressible,
+            pressure_solver: PressureSolverKind::Multigrid,
+            substeps: 2,
+            bloom: 0.20,
+            vcycles: None,
+            scenario: Scenario::IncompressiblePaint,
+            frame_override: None,
+            tracer_f16: true,
+        },
+        CaseConfig {
+            id: "C3f",
+            name: "512/1024 incompressible solids + emitters (1 substep, f16 tracer)",
+            vel_n: 512,
+            tracer_n: 1024,
+            solver_mode: SolverMode::Incompressible,
+            pressure_solver: PressureSolverKind::Multigrid,
+            substeps: 1,
+            bloom: 0.20,
+            vcycles: None,
+            scenario: Scenario::IncompressibleSolidEmitters,
+            frame_override: None,
+            tracer_f16: true,
+        },
+        CaseConfig {
+            id: "C5s",
+            name: "256/512 compressible nozzle + smoke tracer (1 outer step, f32)",
+            vel_n: 256,
+            tracer_n: 512,
+            solver_mode: SolverMode::Compressible,
+            pressure_solver: PressureSolverKind::Multigrid,
+            substeps: 1,
+            bloom: 0.20,
+            vcycles: None,
+            scenario: Scenario::CompressibleNozzleSmoke,
+            frame_override: None,
+            tracer_f16: false,
+        },
+        CaseConfig {
+            id: "C5sf",
+            name: "256/512 compressible nozzle + smoke tracer (1 outer step, f16)",
+            vel_n: 256,
+            tracer_n: 512,
+            solver_mode: SolverMode::Compressible,
+            pressure_solver: PressureSolverKind::Multigrid,
+            substeps: 1,
+            bloom: 0.20,
+            vcycles: None,
+            scenario: Scenario::CompressibleNozzleSmoke,
+            frame_override: None,
+            tracer_f16: true,
         },
     ];
 
+    if !f16_available {
+        println!("\nNOTE: adapter does not expose SHADER_F16; f16 cases are skipped.");
+    }
+    let mut all_results: Vec<CaseResult> = Vec::new();
+    let mut frame_pixels: std::collections::HashMap<&'static str, Vec<u8>> =
+        std::collections::HashMap::new();
     for case in cases {
+        if case.tracer_f16 && !f16_available {
+            continue;
+        }
+        let case_id = case.id;
         let res = runner::run_case(
             &device,
             &queue,
@@ -380,6 +485,50 @@ fn main() {
             false,
         );
         print_case(&res);
+        frame_pixels.insert(
+            case_id,
+            metrics::read_target_bgra(&device, &queue, &target_tex, SURFACE_W, SURFACE_H),
+        );
+        all_results.push(res);
+    }
+
+    println!("\n=== f16 tracer vs f32 (same scenario; final rendered frame BGRA + end-state) ===");
+    for (base_id, f16_id) in [("C1", "C1f"), ("C3", "C3f"), ("C5s", "C5sf")] {
+        let (Some(base), Some(f16)) = (
+            all_results.iter().find(|r| r.case.id == base_id),
+            all_results.iter().find(|r| r.case.id == f16_id),
+        ) else {
+            continue;
+        };
+        let (Some(px_a), Some(px_b)) = (frame_pixels.get(base_id), frame_pixels.get(f16_id)) else {
+            continue;
+        };
+        let (mean_abs, max_abs, pct_gt8) = pixel_diff(px_a, px_b);
+        let mass_rel = |a: f64, b: f64| {
+            if a.abs() > 1e-12 {
+                (b - a).abs() / a.abs()
+            } else {
+                b.abs()
+            }
+        };
+        let smoke_rel = mass_rel(
+            f64::from(base.stats.max_smoke),
+            f64::from(f16.stats.max_smoke),
+        );
+        println!(
+            "{base_id} vs {f16_id}: pixels mean_abs={:.3}/255 max_abs={}/255 channels>8/255={:.4}% | tracer_mass f32={:.6} f16={:.6} rel={:.4}% | max_smoke f32={:.6} f16={:.6} rel={:.4}% | div_rms f32={:.6} f16={:.6}",
+            mean_abs,
+            max_abs,
+            pct_gt8,
+            base.metrics.tracer_mass,
+            f16.metrics.tracer_mass,
+            100.0 * mass_rel(base.metrics.tracer_mass, f16.metrics.tracer_mass),
+            base.stats.max_smoke,
+            f16.stats.max_smoke,
+            100.0 * smoke_rel,
+            base.metrics.div_rms,
+            f16.metrics.div_rms,
+        );
     }
 
     println!("\n=== Pressure V-cycle sweep: 512/1024 incompressible MG, 1 substep, bloom 0.20 ===");
@@ -401,6 +550,7 @@ fn main() {
             vcycles: Some(cycles),
             scenario: Scenario::IncompressiblePaint,
             frame_override: None,
+            tracer_f16: false,
         };
         let res = runner::run_case(
             &device,

@@ -128,7 +128,7 @@ impl GpuProfiler {
         device: &wgpu::Device,
         substeps: u32,
         solver_mode: SolverMode,
-        has_source: bool,
+        sources_active: bool,
         has_buoyancy: bool,
         bloom_active: bool,
         paused_reduce: bool,
@@ -163,7 +163,7 @@ impl GpuProfiler {
             match solver_mode {
                 SolverMode::Incompressible => {
                     let advance_solid = to_ms(b, 0);
-                    let sources = if has_source { to_ms(b, 1) } else { 0.0 };
+                    let sources = if sources_active { to_ms(b, 1) } else { 0.0 };
                     let advect_vel = to_ms(b, 2);
                     let buoyancy = if has_buoyancy { to_ms(b, 3) } else { 0.0 };
                     let solid_drag = to_ms(b, 4);
@@ -187,7 +187,7 @@ impl GpuProfiler {
                     // Slots 2,3,4,5,8,12 are not written by the compressible path;
                     // they are deliberately skipped instead of subtracting stale timestamps.
                     let advance_solid = to_ms(b, 0);
-                    let sources = if has_source { to_ms(b, 1) } else { 0.0 };
+                    let sources = if sources_active { to_ms(b, 1) } else { 0.0 };
                     let euler_rk2 = to_ms(b, 6);
                     let euler_sync = to_ms(b, 7);
                     let dye_bfecc = to_ms(b, 9);

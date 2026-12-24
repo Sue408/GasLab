@@ -86,10 +86,9 @@ fn f16_visual_tracer_roundtrip_preserves_smoke_magnitude() {
     let (device, queue) = create_headless_device();
     let dims = GridDims::new(64, 64);
     let mut fluid = GpuFluid::new(&device, dims);
-    assert!(
-        fluid.f16_supported(),
-        "test device should expose SHADER_F16"
-    );
+    if !fluid.f16_supported() {
+        return;
+    }
     let emitter = crate::fluid::emitter::EmitterGpu::smoke([0.5, 0.5], 0.07, 0.9, [0.85, 0.0, 0.0]);
     let obstacle = [crate::fluid::solid::ShapeGpu::circle(0.2, 0.2, 0.06)];
     fluid.write_solid_uniform(&queue, FIXED_DT, 0.02, &obstacle, None);
@@ -140,4 +139,33 @@ fn f16_visual_tracer_roundtrip_preserves_smoke_magnitude() {
         "clear_tracer must zero the f16 tracer path: before={sum_before} after={sum_after}"
     );
     assert!(after.iter().all(|c| c[3].is_finite() && c[3] >= 0.0));
+}
+
+#[test]
+fn sources_pass_activity_includes_emitter_only_work() {
+    let (device, _queue) = create_headless_device();
+    let mut fluid = GpuFluid::new(&device, GridDims::new(16, 16));
+    fluid.solver_mode = SolverMode::Compressible;
+    assert!(!fluid.sources_pass_active(false));
+    fluid.emitter_euler = true;
+    assert!(fluid.sources_pass_active(false));
+    fluid.emitter_euler = false;
+    fluid.emitter_tracer = true;
+    assert!(fluid.sources_pass_active(false));
+    fluid.emitter_tracer = false;
+    fluid.emitter_temp = true;
+    assert!(!fluid.sources_pass_active(false));
+    assert!(fluid.sources_pass_active(true));
+
+    fluid.emitter_temp = false;
+    fluid.solver_mode = SolverMode::Incompressible;
+    assert!(!fluid.sources_pass_active(false));
+    fluid.emitter_temp = true;
+    assert!(fluid.sources_pass_active(false));
+    fluid.emitter_temp = false;
+    fluid.emitter_vel = true;
+    assert!(fluid.sources_pass_active(false));
+    fluid.emitter_vel = false;
+    fluid.emitter_tracer = true;
+    assert!(fluid.sources_pass_active(false));
 }

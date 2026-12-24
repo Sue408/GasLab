@@ -3,7 +3,54 @@ use super::solid::ShapeGpu;
 use super::tests::{create_headless_device, readback_vec};
 use super::*;
 use crate::config::{FIXED_DT, SolverMode};
-use crate::fluid::fields::{GridDims, SourceUniform};
+use crate::fluid::fields::{GridDims, SourceUniform, srgb_to_oklab};
+
+#[test]
+fn f16_visual_tracer_tracks_compressible_sources_and_converts_back() {
+    let (device, queue) = create_headless_device();
+    let dims = GridDims::new(64, 64);
+    let mut fluid = GpuFluid::new(&device, dims);
+    if !fluid.f16_supported() {
+        return;
+    }
+    fluid.solver_mode = SolverMode::Compressible;
+    fluid.write_boundary_uniform(&queue, None, None);
+    let mut enc = device.create_command_encoder(&Default::default());
+    fluid.set_tracer_f16(&mut enc, true);
+    queue.submit(std::iter::once(enc.finish()));
+
+    let src = SourceUniform {
+        pos_uv: [0.50, 0.50],
+        prev_uv: [0.47, 0.50],
+        delta_uv: [0.03, 0.0],
+        radius_uv: 0.10,
+        strength: 1.0,
+        color_oklab: srgb_to_oklab([0.90, 0.25, 0.10]),
+        mode: 1,
+        dt: FIXED_DT,
+        ..Default::default()
+    };
+    fluid.write_solid_uniform(&queue, FIXED_DT, 0.02, &[], None);
+    fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.0, 0.0, src);
+    let mut enc = device.create_command_encoder(&Default::default());
+    fluid.encode_step(&mut enc, 0.0, 0.0, true);
+    fluid.set_tracer_f16(&mut enc, false);
+    queue.submit(std::iter::once(enc.finish()));
+
+    let tracer: Vec<[f32; 4]> = readback_vec(
+        &device,
+        &queue,
+        fluid.buffers.tracer.read(),
+        dims.tracer_cells(),
+    );
+    let smoke: f64 = tracer.iter().map(|c| f64::from(c[3])).sum();
+    assert_eq!(tracer.len(), dims.tracer_cells());
+    assert!(
+        smoke.is_finite() && smoke > 1e-4,
+        "compressible f16 smoke={smoke}"
+    );
+    assert!(tracer.iter().all(|c| c.iter().all(|v| v.is_finite())));
+}
 
 #[test]
 fn compressible_blast_wave_propagates_symmetrically_and_reflects() {
