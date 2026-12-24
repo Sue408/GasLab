@@ -4,8 +4,12 @@ pub struct FluidPipelines {
     pub apply_vel_sources: wgpu::ComputePipeline,
     pub apply_tracer_sources: wgpu::ComputePipeline,
     pub apply_temp_sources: wgpu::ComputePipeline,
-    pub advect_u: wgpu::ComputePipeline,
-    pub advect_v: wgpu::ComputePipeline,
+    pub advect_u_forward: wgpu::ComputePipeline,
+    pub advect_v_forward: wgpu::ComputePipeline,
+    pub advect_u_backward: wgpu::ComputePipeline,
+    pub advect_v_backward: wgpu::ComputePipeline,
+    pub advect_u_combine: wgpu::ComputePipeline,
+    pub advect_v_combine: wgpu::ComputePipeline,
     pub enforce_boundaries: wgpu::ComputePipeline,
     pub compute_divergence: wgpu::ComputePipeline,
     pub subtract_gradient: wgpu::ComputePipeline,
@@ -208,7 +212,7 @@ impl FluidPipelines {
             })
         });
 
-        // 2. Advect velocity
+        // 2. Advect velocity (symmetric 2nd-order MacCormack; u_out/v_out hold forward hat in-place)
         let advect_bgl = make_bgl(
             device,
             "advect-vel-bgl",
@@ -218,16 +222,58 @@ impl FluidPipelines {
                 storage_entry(2, true),
                 storage_entry(3, false),
                 storage_entry(4, false),
-                storage_entry(5, true),
-                uniform_entry(6),
+                storage_entry(5, false),
+                storage_entry(6, false),
+                storage_entry(7, true),
+                uniform_entry(8),
             ],
         );
         let advect_src =
             crate::fluid::with_sym_sample(include_str!("shaders/advect_velocity.wgsl"));
         let advect_mod = make_wgsl(device, "advect-vel-shader", &advect_src);
         let advect_pl = make_pl(device, "advect-vel-pl", &[Some(&advect_bgl)]);
-        let advect_u = make_compute(device, "advect-u", &advect_pl, &advect_mod, "advect_u");
-        let advect_v = make_compute(device, "advect-v", &advect_pl, &advect_mod, "advect_v");
+        let advect_u_forward = make_compute(
+            device,
+            "advect-u-fwd",
+            &advect_pl,
+            &advect_mod,
+            "advect_u_forward",
+        );
+        let advect_v_forward = make_compute(
+            device,
+            "advect-v-fwd",
+            &advect_pl,
+            &advect_mod,
+            "advect_v_forward",
+        );
+        let advect_u_backward = make_compute(
+            device,
+            "advect-u-bwd",
+            &advect_pl,
+            &advect_mod,
+            "advect_u_backward",
+        );
+        let advect_v_backward = make_compute(
+            device,
+            "advect-v-bwd",
+            &advect_pl,
+            &advect_mod,
+            "advect_v_backward",
+        );
+        let advect_u_combine = make_compute(
+            device,
+            "advect-u-combine",
+            &advect_pl,
+            &advect_mod,
+            "maccormack_combine_u",
+        );
+        let advect_v_combine = make_compute(
+            device,
+            "advect-v-combine",
+            &advect_pl,
+            &advect_mod,
+            "maccormack_combine_v",
+        );
         let advect_vel_bgs = std::array::from_fn(|vs| {
             let dst = 1 - vs;
             make_bg(
@@ -240,8 +286,10 @@ impl FluidPipelines {
                     buf_entry(2, v_pair[vs]),
                     buf_entry(3, u_pair[dst]),
                     buf_entry(4, v_pair[dst]),
-                    buf_entry(5, solid),
-                    buf_entry(6, bc_buf),
+                    buf_entry(5, &buffers.u_back),
+                    buf_entry(6, &buffers.v_back),
+                    buf_entry(7, solid),
+                    buf_entry(8, bc_buf),
                 ],
             )
         });
@@ -536,8 +584,12 @@ impl FluidPipelines {
             apply_vel_sources,
             apply_tracer_sources,
             apply_temp_sources,
-            advect_u,
-            advect_v,
+            advect_u_forward,
+            advect_v_forward,
+            advect_u_backward,
+            advect_v_backward,
+            advect_u_combine,
+            advect_v_combine,
             enforce_boundaries,
             compute_divergence,
             subtract_gradient,

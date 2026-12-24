@@ -138,6 +138,8 @@ pub struct FluidBuffers {
     pub dims: GridDims,
     pub u: PingPongBuffer,
     pub v: PingPongBuffer,
+    pub u_back: wgpu::Buffer,
+    pub v_back: wgpu::Buffer,
     pub p: wgpu::Buffer,
     pub div: wgpu::Buffer,
     pub omega: wgpu::Buffer,
@@ -183,6 +185,8 @@ impl FluidBuffers {
             dims,
             u: PingPongBuffer::new(device, "mac-u", u_bytes, empty),
             v: PingPongBuffer::new(device, "mac-v", v_bytes, empty),
+            u_back: create_zeroed_storage_buffer(device, "mac-u-back", u_bytes, empty),
+            v_back: create_zeroed_storage_buffer(device, "mac-v-back", v_bytes, empty),
             p: create_zeroed_storage_buffer(device, "pressure", cell_bytes, empty),
             div: create_zeroed_storage_buffer(device, "divergence", cell_bytes, empty),
             omega: create_zeroed_storage_buffer(device, "vorticity", cell_bytes, empty),
@@ -237,6 +241,8 @@ impl FluidBuffers {
     pub fn clear_all(&self, encoder: &mut wgpu::CommandEncoder) {
         self.u.clear(encoder);
         self.v.clear(encoder);
+        encoder.clear_buffer(&self.u_back, 0, None);
+        encoder.clear_buffer(&self.v_back, 0, None);
         encoder.clear_buffer(&self.p, 0, None);
         encoder.clear_buffer(&self.div, 0, None);
         encoder.clear_buffer(&self.omega, 0, None);
@@ -260,6 +266,8 @@ impl FluidBuffers {
     pub fn clear_flow(&self, encoder: &mut wgpu::CommandEncoder) {
         self.u.clear(encoder);
         self.v.clear(encoder);
+        encoder.clear_buffer(&self.u_back, 0, None);
+        encoder.clear_buffer(&self.v_back, 0, None);
         encoder.clear_buffer(&self.p, 0, None);
         encoder.clear_buffer(&self.div, 0, None);
         encoder.clear_buffer(&self.omega, 0, None);

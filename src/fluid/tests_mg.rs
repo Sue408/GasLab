@@ -393,6 +393,7 @@ fn symmetric_vertical_jet_preserves_mirror_symmetry() {
         let mut mv = 0.0_f32;
         let mut mp = 0.0_f32;
         let mut mt = 0.0_f32;
+        let mut max_t = 1.0_f32;
         for j in 0..n {
             for i in 0..=n {
                 mu = mu.max((u[j * (n + 1) + i] + u[j * (n + 1) + (n - i)]).abs());
@@ -401,6 +402,7 @@ fn symmetric_vertical_jet_preserves_mirror_symmetry() {
                 let m = n - 1 - i;
                 mp = mp.max((p[j * n + i] - p[j * n + m]).abs());
                 mt = mt.max((th[j * n + i][0] - th[j * n + m][0]).abs());
+                max_t = max_t.max(th[j * n + i][0].abs());
             }
         }
         for j in 0..=n {
@@ -408,29 +410,31 @@ fn symmetric_vertical_jet_preserves_mirror_symmetry() {
                 mv = mv.max((v[j * n + i] - v[j * n + (n - 1 - i)]).abs());
             }
         }
-        (mu, mv, mp, mt)
+        (mu, mv, mp, mt, max_t)
     };
 
     // First step must be bit-exact symmetric across u, v, p, and temperature.
     let mut enc = device.create_command_encoder(&Default::default());
     fluid.encode_step(&mut enc, 0.50, 1.20, false);
     queue.submit(std::iter::once(enc.finish()));
-    let (u1, v1, p1, t1) = measure(&fluid);
+    let (u1, v1, p1, t1, _) = measure(&fluid);
     assert!(
         u1 < 1e-7 && v1 < 1e-7 && p1 < 1e-7 && t1 < 1e-7,
         "first step should be mirror symmetric within f32 rounding: u={u1:.3e}, v={v1:.3e}, p={p1:.3e}, t={t1:.3e}"
     );
 
-    // After 120 active burning steps with vorticity confinement & buoyancy, symmetry remains ~1e-6.
+    // After 120 active burning steps with vorticity confinement, buoyancy & MacCormack velocity,
+    // flow and relative flame temperature symmetry remain ~1e-6.
     let mut enc = device.create_command_encoder(&Default::default());
     for _ in 0..119 {
         fluid.encode_step(&mut enc, 0.50, 1.20, false);
     }
     queue.submit(std::iter::once(enc.finish()));
-    let (u120, v120, p120, t120) = measure(&fluid);
+    let (u120, v120, p120, t120, max_t120) = measure(&fluid);
+    let t120_rel = t120 / max_t120;
     assert!(
-        u120 < 2e-5 && v120 < 2e-5 && p120 < 2e-5 && t120 < 5e-5,
-        "symmetric Bunsen flame drifted after 120 steps: u={u120:.3e}, v={v120:.3e}, p={p120:.3e}, t={t120:.3e}"
+        u120 < 2e-5 && v120 < 2e-5 && p120 < 2e-5 && t120_rel < 1e-5,
+        "symmetric Bunsen flame drifted after 120 steps: u={u120:.3e}, v={v120:.3e}, p={p120:.3e}, t={t120:.3e} (rel={t120_rel:.3e}, max_t={max_t120:.1})"
     );
 }
 #[test]

@@ -203,3 +203,184 @@ fn tracer_and_solid_steps_do_not_require_shader_f16() {
     );
     assert!(solid.iter().any(|&s| s >= 0.98));
 }
+
+#[test]
+fn maccormack_velocity_retains_vortex_energy_and_mirror_symmetry() {
+    let (device, queue) = create_headless_device();
+    let dims = GridDims::new(64, 64);
+    let mut fluid = GpuFluid::new(&device, dims);
+    fluid.pressure_solver = crate::config::PressureSolverKind::Multigrid;
+    fluid.write_solid_uniform(&queue, FIXED_DT, 0.02, &[], None);
+
+    // Drive a clean symmetric moderate-speed vortex dipole along the horizontal centerline
+    // so it stays in the chamber interior over 60 free-coasting steps.
+    let stir = SourceUniform {
+        pos_uv: [0.34, 0.50],
+        prev_uv: [0.33, 0.50],
+        delta_uv: [0.006, 0.0],
+        radius_uv: 0.08,
+        strength: 1.0,
+        mode: 3,
+        dt: FIXED_DT,
+        ..Default::default()
+    };
+    fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.0, 0.0, stir);
+    let mut enc = device.create_command_encoder(&Default::default());
+    for _ in 0..4 {
+        fluid.encode_step(&mut enc, 0.0, 0.0, true);
+    }
+    queue.submit(std::iter::once(enc.finish()));
+
+    let ke_of = |fluid: &GpuFluid| -> (f64, f32) {
+        let u: Vec<f32> = readback_vec(&device, &queue, fluid.buffers.u.read(), dims.u_faces());
+        let v: Vec<f32> = readback_vec(&device, &queue, fluid.buffers.v.read(), dims.v_faces());
+        let omega: Vec<f32> = readback_vec(&device, &queue, &fluid.buffers.omega, dims.vel_cells());
+        let ke: f64 = u
+            .iter()
+            .chain(v.iter())
+            .map(|&val| f64::from(val) * f64::from(val))
+            .sum::<f64>()
+            * 0.5;
+        let peak_w = omega.iter().fold(0.0_f32, |m, &w| m.max(w.abs()));
+        (ke, peak_w)
+    };
+    let (ke0, w0) = ke_of(&fluid);
+    assert!(
+        ke0 > 1.0 && w0 > 2.0,
+        "initial vortex dipole should be energetic: ke0={ke0}, w0={w0}"
+    );
+
+    // Coast freely for 60 steps with zero viscosity and zero vorticity confinement.
+    fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.0, 0.0, SourceUniform::default());
+    let mut enc = device.create_command_encoder(&Default::default());
+    for _ in 0..60 {
+        fluid.encode_step(&mut enc, 0.0, 0.0, false);
+    }
+    queue.submit(std::iter::once(enc.finish()));
+
+    let (ke60, w60) = ke_of(&fluid);
+    let u: Vec<f32> = readback_vec(&device, &queue, fluid.buffers.u.read(), dims.u_faces());
+    let v: Vec<f32> = readback_vec(&device, &queue, fluid.buffers.v.read(), dims.v_faces());
+    let n = dims.vel_n as usize;
+    let mut max_u_asym = 0.0_f32;
+    let mut max_v_asym = 0.0_f32;
+    for j in 0..n {
+        let mj = n - 1 - j;
+        for i in 0..=n {
+            max_u_asym = max_u_asym.max((u[j * (n + 1) + i] - u[mj * (n + 1) + i]).abs());
+        }
+    }
+    for j in 0..=n {
+        let mj = n - j;
+        for i in 0..n {
+            max_v_asym = max_v_asym.max((v[j * n + i] + v[mj * n + i]).abs());
+        }
+    }
+
+    assert!(
+        ke60.is_finite() && ke60 <= ke0 * 1.05 && ke60 >= ke0 * 0.70,
+        "2nd-order MacCormack velocity should stay energy-stable and retain vortex KE: ke0={ke0:.3}, ke60={ke60:.3}"
+    );
+    assert!(
+        w60.is_finite() && w60 >= w0 * 0.45,
+        "vortex peak vorticity should stay sharp without vorticity confinement: w0={w0:.2}, w60={w60:.2}"
+    );
+    assert!(
+        max_u_asym < 1e-5 && max_v_asym < 1e-5,
+        "MacCormack velocity must preserve exact Y-mirror symmetry: u_asym={max_u_asym:.3e}, v_asym={max_v_asym:.3e}"
+    );
+}
+
+#[test]
+fn cubic_maccormack_tracer_preserves_sharp_filament_and_monotonicity() {
+    let (device, queue) = create_headless_device();
+    let dims = GridDims::new(64, 128);
+    let color = crate::fluid::fields::srgb_to_oklab([0.98, 0.44, 0.52]);
+
+    let run_advect = |single_pass: bool| -> (f32, f32, f32, f32) {
+        let mut fluid = GpuFluid::new(&device, dims);
+        fluid.pressure_solver = crate::config::PressureSolverKind::Multigrid;
+        fluid.boundary = crate::fluid::boundary::BoundaryConfig::wind_tunnel(0.55);
+        fluid.write_boundary_uniform(&queue, None, None);
+        fluid.write_solid_uniform(&queue, FIXED_DT, 0.02, &[], None);
+        fluid.tracer_single_pass = single_pass;
+
+        // Warm up uniform rightward wind tunnel flow first.
+        fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.0, 0.0, SourceUniform::default());
+        let mut enc = device.create_command_encoder(&Default::default());
+        for _ in 0..16 {
+            fluid.encode_step(&mut enc, 0.0, 0.0, false);
+        }
+        queue.submit(std::iter::once(enc.finish()));
+
+        // Deposit a compact high-contrast colored smoke spot on the centerline.
+        let puff = SourceUniform {
+            pos_uv: [0.22, 0.50],
+            prev_uv: [0.22, 0.50],
+            delta_uv: [0.0, 0.0],
+            radius_uv: 0.032,
+            strength: 1.0,
+            color_oklab: color,
+            mode: 1,
+            dt: FIXED_DT,
+            ..Default::default()
+        };
+        fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.0, 0.0, puff);
+        let mut enc = device.create_command_encoder(&Default::default());
+        fluid.encode_step(&mut enc, 0.0, 0.0, true);
+        queue.submit(std::iter::once(enc.finish()));
+
+        let initial: Vec<[f32; 4]> = readback_vec(
+            &device,
+            &queue,
+            fluid.buffers.tracer.read(),
+            dims.tracer_cells(),
+        );
+        let peak0 = initial.iter().fold(0.0_f32, |m, c| m.max(c[3]));
+
+        // Advect the filament across ~0.35 of the chamber width.
+        fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.0, 0.0, SourceUniform::default());
+        let mut enc = device.create_command_encoder(&Default::default());
+        for _ in 0..75 {
+            fluid.encode_step(&mut enc, 0.0, 0.0, false);
+        }
+        queue.submit(std::iter::once(enc.finish()));
+
+        let after: Vec<[f32; 4]> = readback_vec(
+            &device,
+            &queue,
+            fluid.buffers.tracer.read(),
+            dims.tracer_cells(),
+        );
+        let mut min_smoke = f32::INFINITY;
+        let mut peak = 0.0_f32;
+        let mut max_asym = 0.0_f32;
+        let tn = dims.tracer_n as usize;
+        for j in 0..tn {
+            let mj = tn - 1 - j;
+            for i in 0..tn {
+                let s = after[j * tn + i][3];
+                min_smoke = min_smoke.min(s);
+                peak = peak.max(s);
+                max_asym = max_asym.max((s - after[mj * tn + i][3]).abs());
+            }
+        }
+        (peak0, peak, min_smoke, max_asym)
+    };
+
+    let (peak0_cubic, peak_cubic, min_cubic, asym_cubic) = run_advect(false);
+    let (_peak0_lin, peak_lin, _min_lin, _asym_lin) = run_advect(true);
+
+    assert!(
+        min_cubic >= 0.0 && peak_cubic <= peak0_cubic + 1e-4,
+        "monotonic cubic MacCormack must not undershoot or overshoot: peak0={peak0_cubic}, peak={peak_cubic}, min={min_cubic}"
+    );
+    assert!(
+        peak_cubic > peak_lin * 1.15,
+        "cubic MacCormack should keep filaments much sharper than single-pass bilinear: cubic={peak_cubic:.4}, bilinear={peak_lin:.4}"
+    );
+    assert!(
+        asym_cubic < 2e-5,
+        "symmetric cubic tracer advection must preserve exact Y-mirror symmetry: asym={asym_cubic:.3e}"
+    );
+}

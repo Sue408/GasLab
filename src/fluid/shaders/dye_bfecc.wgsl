@@ -40,7 +40,18 @@ struct BoundaryUniform {
 
 // __SYM_SAMPLE__
 
-fn sample_tracer_in_rel(rel: vec2<f32>) -> vec4<f32> {
+fn cubic_mono_4(
+    c0: vec4<f32>,
+    c1: vec4<f32>,
+    c2: vec4<f32>,
+    c3: vec4<f32>,
+    s: SymSpan4,
+) -> vec4<f32> {
+    let raw = (c0 * s.w0 + c3 * s.w3) + (c1 * s.w1 + c2 * s.w2);
+    return clamp(raw, min(c1, c2), max(c1, c2));
+}
+
+fn sample_tracer_in_bilinear_rel(rel: vec2<f32>) -> vec4<f32> {
     let tn = params.tracer_n;
     let sx = sym_cell_span(rel.x * f32(tn), tn);
     let sy = sym_cell_span(rel.y * f32(tn), tn);
@@ -49,13 +60,82 @@ fn sample_tracer_in_rel(rel: vec2<f32>) -> vec4<f32> {
     return r0 * sy.w0 + r1 * sy.w1;
 }
 
-fn sample_tracer_hat_rel(rel: vec2<f32>) -> vec4<f32> {
+fn sample_tracer_in_cubic_rel(rel: vec2<f32>) -> vec4<f32> {
     let tn = params.tracer_n;
-    let sx = sym_cell_span(rel.x * f32(tn), tn);
-    let sy = sym_cell_span(rel.y * f32(tn), tn);
-    let r0 = tr_hat_load(sy.i0 * tn + sx.i0) * sx.w0 + tr_hat_load(sy.i0 * tn + sx.i1) * sx.w1;
-    let r1 = tr_hat_load(sy.i1 * tn + sx.i0) * sx.w0 + tr_hat_load(sy.i1 * tn + sx.i1) * sx.w1;
-    return r0 * sy.w0 + r1 * sy.w1;
+    let sx = sym_cell_span4(rel.x * f32(tn), tn);
+    let sy = sym_cell_span4(rel.y * f32(tn), tn);
+    let y0 = sy.i0 * tn;
+    let y1 = sy.i1 * tn;
+    let y2 = sy.i2 * tn;
+    let y3 = sy.i3 * tn;
+    let r0 = cubic_mono_4(
+        tr_in_load(y0 + sx.i0),
+        tr_in_load(y0 + sx.i1),
+        tr_in_load(y0 + sx.i2),
+        tr_in_load(y0 + sx.i3),
+        sx,
+    );
+    let r1 = cubic_mono_4(
+        tr_in_load(y1 + sx.i0),
+        tr_in_load(y1 + sx.i1),
+        tr_in_load(y1 + sx.i2),
+        tr_in_load(y1 + sx.i3),
+        sx,
+    );
+    let r2 = cubic_mono_4(
+        tr_in_load(y2 + sx.i0),
+        tr_in_load(y2 + sx.i1),
+        tr_in_load(y2 + sx.i2),
+        tr_in_load(y2 + sx.i3),
+        sx,
+    );
+    let r3 = cubic_mono_4(
+        tr_in_load(y3 + sx.i0),
+        tr_in_load(y3 + sx.i1),
+        tr_in_load(y3 + sx.i2),
+        tr_in_load(y3 + sx.i3),
+        sx,
+    );
+    return cubic_mono_4(r0, r1, r2, r3, sy);
+}
+
+fn sample_tracer_hat_cubic_rel(rel: vec2<f32>) -> vec4<f32> {
+    let tn = params.tracer_n;
+    let sx = sym_cell_span4(rel.x * f32(tn), tn);
+    let sy = sym_cell_span4(rel.y * f32(tn), tn);
+    let y0 = sy.i0 * tn;
+    let y1 = sy.i1 * tn;
+    let y2 = sy.i2 * tn;
+    let y3 = sy.i3 * tn;
+    let r0 = cubic_mono_4(
+        tr_hat_load(y0 + sx.i0),
+        tr_hat_load(y0 + sx.i1),
+        tr_hat_load(y0 + sx.i2),
+        tr_hat_load(y0 + sx.i3),
+        sx,
+    );
+    let r1 = cubic_mono_4(
+        tr_hat_load(y1 + sx.i0),
+        tr_hat_load(y1 + sx.i1),
+        tr_hat_load(y1 + sx.i2),
+        tr_hat_load(y1 + sx.i3),
+        sx,
+    );
+    let r2 = cubic_mono_4(
+        tr_hat_load(y2 + sx.i0),
+        tr_hat_load(y2 + sx.i1),
+        tr_hat_load(y2 + sx.i2),
+        tr_hat_load(y2 + sx.i3),
+        sx,
+    );
+    let r3 = cubic_mono_4(
+        tr_hat_load(y3 + sx.i0),
+        tr_hat_load(y3 + sx.i1),
+        tr_hat_load(y3 + sx.i2),
+        tr_hat_load(y3 + sx.i3),
+        sx,
+    );
+    return cubic_mono_4(r0, r1, r2, r3, sy);
 }
 
 @compute @workgroup_size(16, 16)
@@ -71,7 +151,7 @@ fn advect_forward(@builtin(global_invocation_id) gid: vec3<u32>) {
     if crossed_open_edge_rel(raw_back) {
         tr_hat_store(gid.y * tn + gid.x, vec4<f32>(0.0));
     } else {
-        tr_hat_store(gid.y * tn + gid.x, sample_tracer_in_rel(clamp(raw_back, vec2<f32>(-0.5), vec2<f32>(0.5))));
+        tr_hat_store(gid.y * tn + gid.x, sample_tracer_in_cubic_rel(clamp(raw_back, vec2<f32>(-0.5), vec2<f32>(0.5))));
     }
 }
 
@@ -88,7 +168,7 @@ fn advect_backward(@builtin(global_invocation_id) gid: vec3<u32>) {
     if crossed_open_edge_rel(raw_fwd) {
         tr_back_store(gid.y * tn + gid.x, tr_in_load(gid.y * tn + gid.x));
     } else {
-        tr_back_store(gid.y * tn + gid.x, sample_tracer_hat_rel(clamp(raw_fwd, vec2<f32>(-0.5), vec2<f32>(0.5))));
+        tr_back_store(gid.y * tn + gid.x, sample_tracer_hat_cubic_rel(clamp(raw_fwd, vec2<f32>(-0.5), vec2<f32>(0.5))));
     }
 }
 
@@ -171,7 +251,7 @@ fn advect_single_pass(@builtin(global_invocation_id) gid: vec3<u32>) {
         tr_out_store(idx, vec4<f32>(0.0));
         return;
     }
-    let sampled = sample_tracer_in_rel(clamp(raw_back, vec2<f32>(-0.5), vec2<f32>(0.5)));
+    let sampled = sample_tracer_in_bilinear_rel(clamp(raw_back, vec2<f32>(-0.5), vec2<f32>(0.5)));
     var smoke = max(0.0, sampled.w);
     var l_pre = clamp(sampled.x, 0.0, smoke);
     let max_ab = 0.45 * smoke;

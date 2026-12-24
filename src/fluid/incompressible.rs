@@ -30,9 +30,9 @@ pub struct IncompressibleStepArgs {
     pub tracer_f16: bool,
 }
 
-/// Complete incompressible MAC-grid solver (RK2 semi-Lagrangian advection, implicit symmetric
-/// viscous diffusion, Boussinesq buoyancy, vorticity confinement, symmetric Multigrid/RBGS
-/// projection, Low-Mach fuel combustion).
+/// Complete incompressible MAC-grid solver (2nd-order symmetric MacCormack velocity advection,
+/// implicit symmetric viscous diffusion, Boussinesq/ideal-gas buoyancy, vorticity confinement,
+/// symmetric Multigrid/RBGS projection, Low-Mach fuel combustion).
 pub struct IncompressibleSolver {
     multigrid: MultigridSolver,
     thermal: ThermalPipelines,
@@ -246,7 +246,7 @@ impl IncompressibleSolver {
             }
         }
 
-        // 2. MAC velocity semi-Lagrangian RK2 self-advection -> swap u, v
+        // 2. MAC velocity 2nd-order symmetric MacCormack self-advection -> swap u, v
         {
             let vs = usize::from(buffers.u.is_swapped());
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -254,9 +254,17 @@ impl IncompressibleSolver {
                 timestamp_writes: ts_w(2),
             });
             pass.set_bind_group(0, &pipelines.advect_vel_bgs[vs], &[]);
-            pass.set_pipeline(&pipelines.advect_u);
+            pass.set_pipeline(&pipelines.advect_u_forward);
             pass.dispatch_workgroups(wg_vel_faces, wg_vel, 1);
-            pass.set_pipeline(&pipelines.advect_v);
+            pass.set_pipeline(&pipelines.advect_v_forward);
+            pass.dispatch_workgroups(wg_vel, wg_vel_faces, 1);
+            pass.set_pipeline(&pipelines.advect_u_backward);
+            pass.dispatch_workgroups(wg_vel_faces, wg_vel, 1);
+            pass.set_pipeline(&pipelines.advect_v_backward);
+            pass.dispatch_workgroups(wg_vel, wg_vel_faces, 1);
+            pass.set_pipeline(&pipelines.advect_u_combine);
+            pass.dispatch_workgroups(wg_vel_faces, wg_vel, 1);
+            pass.set_pipeline(&pipelines.advect_v_combine);
             pass.dispatch_workgroups(wg_vel, wg_vel_faces, 1);
         }
         buffers.u.swap();

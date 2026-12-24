@@ -8,6 +8,55 @@ struct SymSpan {
     w1: f32,
 };
 
+struct SymSpan4 {
+    i0: u32,
+    i1: u32,
+    i2: u32,
+    i3: u32,
+    w0: f32,
+    w1: f32,
+    w2: f32,
+    w3: f32,
+};
+
+fn catmull_rom_weights_pair(om: f32, t: f32) -> vec4<f32> {
+    let t2 = t * t;
+    let om2 = om * om;
+    return vec4<f32>(
+        -0.5 * t * om2,
+        om * (1.0 + t - 1.5 * t2),
+        t * (1.0 + om - 1.5 * om2),
+        -0.5 * om * t2,
+    );
+}
+
+fn sym_cell_span4(off: f32, n: u32) -> SymSpan4 {
+    let h = n >> 1u;
+    let abs_off = abs(off);
+    if abs_off <= 0.5 {
+        let i0 = select(0u, h - 2u, h >= 2u);
+        let i3 = min(h + 1u, n - 1u);
+        let w = catmull_rom_weights_pair(0.5 - off, 0.5 + off);
+        return SymSpan4(i0, h - 1u, h, i3, w.x, w.y, w.z, w.w);
+    }
+    let a = clamp(abs_off - 0.5, 0.0, f32(h - 1u));
+    let k = min(u32(floor(a)), h - 1u);
+    let frac = a - f32(k);
+    let w = catmull_rom_weights_pair(1.0 - frac, frac);
+    if off >= 0.0 {
+        let i0 = h + k - 1u;
+        let i1 = h + k;
+        let i2 = min(h + k + 1u, n - 1u);
+        let i3 = min(h + k + 2u, n - 1u);
+        return SymSpan4(i0, i1, i2, i3, w.x, w.y, w.z, w.w);
+    }
+    let i0 = h - k;
+    let i1 = (h - 1u) - k;
+    let i2 = (h - 1u) - min(k + 1u, h - 1u);
+    let i3 = (h - 1u) - min(k + 2u, h - 1u);
+    return SymSpan4(i0, i1, i2, i3, w.x, w.y, w.z, w.w);
+}
+
 fn sym_cell_idx(rel: f32, n: u32) -> u32 {
     let h = n >> 1u;
     let a = min(u32(floor(abs(rel) * f32(n))), h - 1u);
