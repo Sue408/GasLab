@@ -5,18 +5,27 @@ use super::{GpuFluid, compressible::euler_cfl_schedule};
 use crate::config::{FIXED_DT, SolverMode};
 use crate::fluid::fields::{GridDims, SimStats, SourceUniform};
 
-fn setup_compressible() -> (wgpu::Device, wgpu::Queue, GpuFluid) {
+fn setup_compressible_with(boundary: BoundaryConfig) -> (wgpu::Device, wgpu::Queue, GpuFluid) {
     let (device, queue) = create_headless_device();
     let dims = GridDims::new(64, 64);
     let mut fluid = GpuFluid::new(&device, dims);
     fluid.solver_mode = SolverMode::Compressible;
-    fluid.boundary = BoundaryConfig::closed();
+    fluid.boundary = boundary;
     fluid.write_boundary_uniform(&queue, None, None);
     fluid.write_solid_uniform(&queue, FIXED_DT, 0.02, &[], None);
     let mut enc = device.create_command_encoder(&Default::default());
     fluid.reset(&mut enc);
     queue.submit(std::iter::once(enc.finish()));
+    fluid.write_boundary_uniform(&queue, None, None);
     (device, queue, fluid)
+}
+
+fn setup_compressible() -> (wgpu::Device, wgpu::Queue, GpuFluid) {
+    setup_compressible_with(BoundaryConfig::closed())
+}
+
+fn read_stats(device: &wgpu::Device, queue: &wgpu::Queue, fluid: &GpuFluid) -> SimStats {
+    readback_vec::<SimStats>(device, queue, &fluid.buffers.stats, 1)[0]
 }
 
 #[test]
@@ -108,4 +117,61 @@ fn velocity_clamps_are_counted() {
 
     let stats: Vec<SimStats> = readback_vec(&device, &queue, &fluid.buffers.stats, 1);
     assert!(stats[0].euler_velocity_clamps > 0.0, "{:?}", stats[0]);
+}
+
+#[test]
+fn exact_bound_state_does_not_spuriously_count_or_double_count() {
+    let (device, queue, mut fluid) = setup_compressible();
+    let dims = GridDims::new(64, 64);
+    let n = dims.vel_n as usize;
+    let rho = bounds::RHO_MIN;
+    let p = bounds::max_pressure_at(rho);
+    let e = p / bounds::GM1;
+    let visible = vec![[rho, 0.0, 0.0, e]; n * n];
+    let packed = fluid.pack_compressible_conserved(&visible);
+    let buf = fluid
+        .compressible_conserved()
+        .expect("compressible conserved buffer");
+    queue.write_buffer(buf, 0, bytemuck::cast_slice(&packed));
+    fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.0, 0.0, SourceUniform::default());
+    let mut enc = device.create_command_encoder(&Default::default());
+    fluid.encode_step(&mut enc, 0.0, 0.0, false);
+    queue.submit(std::iter::once(enc.finish()));
+    let st = read_stats(&device, &queue, &fluid);
+    assert_eq!(st.euler_rho_clamps, 0.0, "{st:?}");
+    assert_eq!(st.euler_pressure_clamps, 0.0, "{st:?}");
+    assert_eq!(st.euler_velocity_clamps, 0.0, "{st:?}");
+}
+
+#[test]
+fn velocity_only_clamp_is_not_counted_as_pressure_clamp() {
+    let (device, queue, mut fluid) = setup_compressible();
+    let dims = GridDims::new(64, 64);
+    let n = dims.vel_n as usize;
+    // rho=1, rho*u=5, E=11: raw p would be negative, but after clamping u to 4 the repaired p=1.2.
+    let visible = vec![[1.0, 5.0, 0.0, 11.0]; n * n];
+    let packed = fluid.pack_compressible_conserved(&visible);
+    let buf = fluid
+        .compressible_conserved()
+        .expect("compressible conserved buffer");
+    queue.write_buffer(buf, 0, bytemuck::cast_slice(&packed));
+    fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.0, 0.0, SourceUniform::default());
+    let mut enc = device.create_command_encoder(&Default::default());
+    fluid.encode_step(&mut enc, 0.0, 0.0, false);
+    queue.submit(std::iter::once(enc.finish()));
+    let st = read_stats(&device, &queue, &fluid);
+    assert!(st.euler_velocity_clamps > 0.0, "{st:?}");
+    assert_eq!(st.euler_pressure_clamps, 0.0, "{st:?}");
+    assert_eq!(st.euler_rho_clamps, 0.0, "{st:?}");
+}
+
+#[test]
+fn high_throttle_plenum_density_cap_is_counted() {
+    let (device, queue, mut fluid) = setup_compressible_with(BoundaryConfig::wind_tunnel(2.5));
+    fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.0, 0.0, SourceUniform::default());
+    let mut enc = device.create_command_encoder(&Default::default());
+    fluid.encode_step(&mut enc, 0.0, 0.0, false);
+    queue.submit(std::iter::once(enc.finish()));
+    let st = read_stats(&device, &queue, &fluid);
+    assert!(st.euler_rho_clamps > 0.0, "{st:?}");
 }

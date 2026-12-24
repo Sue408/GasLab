@@ -70,6 +70,11 @@ const CLAMP_RHO: u32 = 1u;
 const CLAMP_PRESSURE: u32 = 2u;
 const CLAMP_VELOCITY: u32 = 4u;
 
+// Roundoff tolerance: exact-bound states must not re-trigger clamp counters every stage.
+const RHO_TOL: f32 = 1e-5;
+const P_TOL: f32 = 1e-4;
+const VEL_TOL: f32 = 1e-4;
+
 fn clean_finite(v: f32, fallback: f32) -> f32 {
     return select(fallback, v, v == v && abs(v) < 1e20);
 }
@@ -124,19 +129,31 @@ fn count_clamp_mask(mask: u32) {
     }
 }
 
+fn rho_out_of_bounds(rho: f32) -> bool {
+    return rho < RHO_MIN - RHO_TOL || rho > RHO_MAX + RHO_TOL;
+}
+
+fn velocity_out_of_bounds(vx: f32, vy: f32) -> bool {
+    return abs(vx) > VEL_MAX + VEL_TOL || abs(vy) > VEL_MAX + VEL_TOL;
+}
+
+fn pressure_out_of_bounds(p: f32, rho_safe: f32) -> bool {
+    return p < P_MIN - P_TOL || p > max_pressure_at(rho_safe) + P_TOL;
+}
+
 fn prim_state_mask(w: vec4<f32>) -> u32 {
     if !all_finite4(w) {
         return 7u;
     }
     var mask = 0u;
-    if w.x < RHO_MIN || w.x > RHO_MAX {
+    if rho_out_of_bounds(w.x) {
         mask |= CLAMP_RHO;
     }
     let rho_safe = clamp(w.x, RHO_MIN, RHO_MAX);
-    if w.y < -VEL_MAX || w.y > VEL_MAX || w.z < -VEL_MAX || w.z > VEL_MAX {
+    if velocity_out_of_bounds(w.y, w.z) {
         mask |= CLAMP_VELOCITY;
     }
-    if w.w < P_MIN || w.w > max_pressure_at(rho_safe) {
+    if pressure_out_of_bounds(w.w, rho_safe) {
         mask |= CLAMP_PRESSURE;
     }
     return mask;
@@ -147,7 +164,7 @@ fn raw_state_mask(u: vec4<f32>) -> u32 {
         return 7u;
     }
     var mask = 0u;
-    if u.x < RHO_MIN || u.x > RHO_MAX {
+    if rho_out_of_bounds(u.x) {
         mask |= CLAMP_RHO;
     }
     let rho_safe = clamp(u.x, RHO_MIN, RHO_MAX);
@@ -157,11 +174,14 @@ fn raw_state_mask(u: vec4<f32>) -> u32 {
     if vx != vx || vy != vy || abs(vx) > 1e20 || abs(vy) > 1e20 {
         return 7u;
     }
-    if vx < -VEL_MAX || vx > VEL_MAX || vy < -VEL_MAX || vy > VEL_MAX {
+    if velocity_out_of_bounds(vx, vy) {
         mask |= CLAMP_VELOCITY;
     }
-    let p = GM1 * (u.w - 0.5 * rho_safe * (vx * vx + vy * vy));
-    if p != p || abs(p) > 1e20 || p < P_MIN || p > max_pressure_at(rho_safe) {
+    // Match cons_to_prim repair order: velocity is clamped before pressure is evaluated.
+    let vx_c = clamp(vx, -VEL_MAX, VEL_MAX);
+    let vy_c = clamp(vy, -VEL_MAX, VEL_MAX);
+    let p = GM1 * (u.w - 0.5 * rho_safe * (vx_c * vx_c + vy_c * vy_c));
+    if p != p || abs(p) > 1e20 || pressure_out_of_bounds(p, rho_safe) {
         mask |= CLAMP_PRESSURE;
     }
     return mask;
@@ -393,15 +413,15 @@ fn boundary_ghost(w_in: vec4<f32>, bv: f32, is_x: bool, outward: f32) -> vec4<f3
             gn = un;
         } else if u_out >= 0.0 {
             let sigma = 0.06;
-            gp = clamp(mix(w_in.w, P_AMB, sigma), P_MIN, P_MAX);
+            gp = mix(w_in.w, P_AMB, sigma);
             let dp = gp - w_in.w;
-            gr = clamp(w_in.x + dp / max(c * c, 1e-4), RHO_MIN, RHO_MAX);
+            gr = w_in.x + dp / max(c * c, 1e-4);
             gn = un;
         } else {
             // Strictly damp inward backflow at an outflow boundary so it can never self-amplify
             // into a supersonic reverse jet.
-            gp = clamp(mix(w_in.w, P_AMB, 0.25), P_MIN, P_MAX);
-            gr = clamp(mix(w_in.x, RHO_AMB, 0.25), RHO_MIN, RHO_MAX);
+            gp = mix(w_in.w, P_AMB, 0.25);
+            gr = mix(w_in.x, RHO_AMB, 0.25);
             gn = un * 0.20;
             gt = ut * 0.50;
         }
@@ -423,8 +443,9 @@ fn boundary_ghost(w_in: vec4<f32>, bv: f32, is_x: bool, outward: f32) -> vec4<f3
             let pr_ratio = max(p0 / p_eff, 1.0);
             let m2 = max((pow(pr_ratio, GM1 / GAMMA) - 1.0) * (2.0 / GM1), 0.0);
             let t_rel = 1.0 / (1.0 + 0.5 * GM1 * m2);
-            let rho_in = clamp((p_eff / P_AMB) / max(t_rel, 0.25), RHO_MIN, RHO_MAX);
-            let a_in = sqrt(GAMMA * p_eff / rho_in);
+            let rho_in = (p_eff / P_AMB) / max(t_rel, 0.25);
+            let rho_safe = clamp(rho_in, RHO_MIN, RHO_MAX);
+            let a_in = sqrt(GAMMA * p_eff / rho_safe);
             gr = rho_in;
             gp = p_eff;
             gn = inward * sqrt(m2) * a_in;
@@ -432,7 +453,11 @@ fn boundary_ghost(w_in: vec4<f32>, bv: f32, is_x: bool, outward: f32) -> vec4<f3
         }
     }
 
-    return select(vec4<f32>(gr, gt, gn, gp), vec4<f32>(gr, gn, gt, gp), is_x);
+    return enforce_prim_bounds(select(
+        vec4<f32>(gr, gt, gn, gp),
+        vec4<f32>(gr, gn, gt, gp),
+        is_x,
+    ));
 }
 
 fn solid_ghost(w_in: vec4<f32>, p_face: vec2<f32>, is_x: bool) -> vec4<f32> {
@@ -449,7 +474,7 @@ fn fetch_prim(i: i32, j: i32, n: i32, pad: i32, ref_w: vec4<f32>, is_x: bool, ou
     }
     if i >= 0 && i < n && j >= 0 && j < n {
         let p = vec2<f32>((f32(i) + 0.5) * ep.dx, (f32(j) + 0.5) * ep.dx);
-        return solid_ghost(ref_w, p, is_x);
+        return enforce_prim_bounds(solid_ghost(ref_w, p, is_x));
     }
     // Far outer rim of an active sponge pad -> non-reflecting outflow ghost.
     if i < -pad || i >= n + pad || j < -pad || j >= n + pad {

@@ -444,6 +444,16 @@ mod tests {
         let p = bounds::P_AMB;
         let e = p / bounds::GM1 + 0.5 * rho * vx * vx;
         visible[0] = [rho, rho * vx, 0.0, e];
+        // A visible solid mask cell with out-of-range-looking density must be skipped, not counted
+        // against the first n*n cells of the padded buffer.
+        visible[1] = [6.0, 0.0, 0.0, bounds::E_AMB];
+        let mut solid = vec![0.0_f32; n * n];
+        solid[1] = 1.0;
+        queue.write_buffer(
+            &fluid.buffers.solid_fraction,
+            0,
+            bytemuck::cast_slice(&solid),
+        );
         let padded = fluid.pack_compressible_conserved(&visible);
         let buf = fluid
             .compressible_conserved()
@@ -454,9 +464,9 @@ mod tests {
         let cm = m.comp.expect("compressible metrics");
 
         let expected_mass =
-            ((n * n - 1) as f64 * f64::from(bounds::RHO_AMB) + f64::from(rho)) * cell_area;
+            ((n * n - 2) as f64 * f64::from(bounds::RHO_AMB) + f64::from(rho)) * cell_area;
         let expected_energy =
-            ((n * n - 1) as f64 * f64::from(bounds::E_AMB) + f64::from(e)) * cell_area;
+            ((n * n - 2) as f64 * f64::from(bounds::E_AMB) + f64::from(e)) * cell_area;
         assert!(
             (cm.mass - expected_mass).abs() <= expected_mass * 1e-5,
             "mass={} expected={expected_mass}",

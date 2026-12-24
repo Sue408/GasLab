@@ -35,8 +35,8 @@
 - **完成（2026-12-25，`fix/p0-trust-debt`）**：
   - 状态上界收敛到 `src/fluid/bounds.rs`：`RHO∈[0.04,12]`、`p∈[0.015,16]`、温度比 `θ≤24`（耦合 `p≤ρ·P_AMB·θ_max`）、`|u|≤4`；最大声速 `√24`，最大波速 `|u|+c≤4+√24≈8.90`。
   - `euler_cfl_schedule` 按 `CFL≤0.40` 重算 `dt_sub=0.40·dx/MAX_WAVE_SPEED`，substeps 改为偶数 `6/10/12/16`；所有允许状态都满足 CFL 上界。
-  - `compressible.wgsl` 在守恒写入/源项/发射器边界做显式盒约束并 atomic 计数，`reduce.wgsl` 归约进 `SimStats.euler_{rho,pressure,velocity}_clamps`；UI 状态栏/Physics 卡显示 clamps 警告与边界说明；辐射冷却（θ>1.85）、sponge/outflow 吸收和夹断作为具名非守恒项在 UI 与 `docs/design.md` 标注。
-  - 回归测试：`src/fluid/tests_bounds.rs`（CFL 上界、压力/密度夹断计数且场仍满足盒约束、速度夹断计数）。
+  - `compressible.wgsl` 在守恒写入/源项/发射器及边界 ghost（含高节流 plenum 密度上界、固壁 ghost）做显式盒约束并 atomic 计数，`reduce.wgsl` 归约进 `SimStats.euler_{rho,pressure,velocity}_clamps`；`1e-5/1e-4` 舍入容差避免边界态与速度修复的跨类/重复计数；通量重构的 MUSCL/正性限幅为内部通量保护不计入。UI 状态栏/Physics 卡显示 clamps 警告与边界说明；辐射冷却（θ>1.85）、sponge/outflow 吸收和夹断作为具名非守恒项在 UI 与 `docs/design.md` 标注。
+  - 回归测试：`src/fluid/tests_bounds.rs`（CFL 上界、压力/密度夹断计数且场仍满足盒约束、速度夹断计数、精确边界态零误计、仅速度越界不虚增压力计数、高节流 plenum 密度夹断计数）。
 
 ### [x] P0-02 `P_MAX` 三处真源不一致（32 vs 25）
 
@@ -150,7 +150,7 @@
 - [ ] **P1-10 高节流 plenum 入口密度被静默夹到 `RHO_MAX=12`**  
   位置：`compressible.wgsl:329-334`；`boundary.rs:156, 346, 472`。  
   现象：port speed 允许到 2.50，`speed ≳ 2.38` 时 `rho_in > 12` 被夹，节流上限突然不再增长。  
-  方向：下调 port speed 上限并在 UI 提示，或标记为夹断（随 P0-01 计数）。
+  方向：下调 port speed 上限并在 UI 提示，或标记为夹断（随 P0-01 计数）。**现状（2026-12-25）**：plenum 入口密度上界夹断已纳入 `euler_rho_clamps` 并在 UI 显示。
 
 ### 状态与交互
 
