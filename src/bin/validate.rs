@@ -444,7 +444,7 @@ fn main() {
         );
         let res = run_hinge_balance(&device, &queue, FSI_GRID);
         println!(
-            "N={} (fixed) | frames={} blade={} dt={:.5} | omega mean={:.4} range=[{:.4},{:.4}] | mean_torque_gpu={:+.5e} required={:+.5e} rel_err={:.4}% | total_angle={:+.2} deg",
+            "N={} (fixed) | frames={} blade={} dt={:.5} | omega mean={:.4} range=[{:.4},{:.4}] | torque_gpu={:+.6e} readback_torque={:+.6e} rel_err={:.5}% | total_angle={:+.2} deg",
             res.n,
             res.frames,
             res.blade_idx,
@@ -452,8 +452,8 @@ fn main() {
             res.mean_omega,
             res.omega_min,
             res.omega_max,
-            res.mean_torque_gpu,
-            res.mean_required_torque,
+            res.final_torque_gpu,
+            res.readback_torque,
             res.torque_rel_err * 100.0,
             res.total_angle_deg
         );

@@ -176,15 +176,20 @@ fn pinned_rotor_gpu_torque_and_damping_balance() {
         res.omega_max
     );
     assert!(
-        res.torque_rel_err < 0.01,
-        "pinned rotor torque balance mismatch: rel_err={:.4}% gpu={:+.5e} required={:+.5e}",
-        res.torque_rel_err * 100.0,
-        res.mean_torque_gpu,
-        res.mean_required_torque
+        res.final_torque_gpu.abs() > 1e-3,
+        "pinned rotor GPU torque too small: {:+.5e}",
+        res.final_torque_gpu
     );
     assert!(
-        res.total_angle_deg.abs() > 20.0,
-        "pinned rotor did not rotate: angle={}",
+        res.torque_rel_err < 0.005,
+        "pinned rotor GPU torque does not match readback pressure integral: rel_err={:.4}% gpu={:+.5e} readback={:+.5e}",
+        res.torque_rel_err * 100.0,
+        res.final_torque_gpu,
+        res.readback_torque
+    );
+    assert!(
+        res.total_angle_deg > 300.0,
+        "pinned rotor did not rotate enough: unwrapped angle={} deg",
         res.total_angle_deg
     );
 }
