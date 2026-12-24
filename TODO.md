@@ -1,76 +1,293 @@
-# GasLab 待完成与暂缓实施清单
+# GasLab 待办与技术债清单
 
 更新日期：2026-12-25  
-分支状态：本地 `feat/realtime-accuracy`，M0–M3 第一批、M4-1 数值验证已完成；M4 其余部分未闭环。
+基线：`main` @ `a095db4`（2026-12-25 00:31）；P0-01/02/03 已完成于分支 `fix/p0-trust-debt`（2026-12-25）。  
+验证基线：本轮本地 `cargo test --release` **150/150 通过**（19.99s）；修复 P0-01–03 后 `cargo test` 增加 6 项回归测试并通过。四份只读子代理审查（求解器物理 / 应用交互 / 渲染性能 / 测试验证文档）均为静态审查，未运行 `validate` / `bench`，也未做实时交互视觉验收。
 
-说明：本文件替代原根目录 `BUGS.md` 与 `ADJUSTMENT_PLAN.md`。已完成且已验收的事项不再逐项保留，只列仍待做、已阻塞或明确暂缓的内容；实现细节以当前 HEAD 代码为准，验证原始数据保存在本地 `bench-results/`（gitignored）。
+## 当前方针
 
-## 一、待完成实施清单
+1. **先修 P0 信任债**：会让物理结果错误、读数误导、控件静默失效或状态损坏的问题。
+2. **结构债遇到顺手拆**：拆超长文件、补文档等碰到再做，不做全面卫生检查。
+3. **新功能开发推迟**：本阶段只修 bug 和收口，不新增玩法/物理/渲染功能。
+4. **暂缓项保留原因**：明确搁置的内容见最后一节，不混进本轮。
 
-### 1. 数值与物理
+分档：
+- **P0**：信任债，优先集中处理；
+- **P1**：重要正确性 / UX，清完 P0 后下一批或顺手修；
+- **P2**：清理、小读数偏差、低优先项；
+- **结构 / 文档 / 流程**：机会式处理；
+- **暂缓 / 已搁置**：本轮不做。
 
-- **可压缩 CFL 上界与状态夹断（原 BUG-18）**
-  - 现状：`dt_sub = 0.08*dx` 只在最大波速 ≤5 时满足 CFL≤0.40；`safe_prim/prim_to_cons` 对 `p∈[0.015,25]`、`rho∈[0.03,12]`、`|u|≤8` 做无条件夹断。Stir、Cool 后再加热等操作可越界并静默破坏质量/能量守恒。
-  - 待做：按实际允许状态收紧上界并重算 `dt_sub/substeps`；越界时显式失效/告警，而不是每步静默非守恒夹断。
-  - 暂缓原因：涉及状态上界、CFL 调度与失效语义的联动设计，复杂度高；列为当前最高优先级数值债务，需要单独评审。
-- **标准双 Mach 反射（Mach 10，60° 激波）**
-  - 现状：M4-1 只输出了理论越界检查；波后 `p2≈62.38`，超过求解器 `P_MAX=25`，且当前只有正方形 `[0,1]^2` 域，与经典 `[0,4]×[0,1]` 域不匹配；`validate --cases dmr` 目前明确跳过。
-  - 暂缓原因：阻塞于上面的可压缩状态夹断与域宽高比支持，工作量大。
-- **喷管准一维激波位置解析对照**
-  - 现状：M4-1 已用 Mach 2、10° 楔形斜激波验证激波角与位置收敛；喷管未做。现有 De Laval 预设是胶囊形固体通道，不是标准面积律喷管。
-  - 暂缓原因：需新建标准准一维面积律喷管几何和算例，工作量中等偏大；楔形已覆盖斜激波几何验证，当前无明确喷管定量验收需求。
-- **楔形尖点部分固体格边界处理**
-  - 现状：可压缩求解器只把 `s≥FULL_SOLID(0.98)` 的格子当作固体，尖点附近存在部分填充格/阶梯钝前缘，产生局部强压缩；M4-1 楔形激波角误差 `+2.30°/+1.52°/+0.63°` 随网格收敛，但尖点误差仍是主因。
-  - 暂缓原因：需要改可压缩 solid ghost/部分体积边界模型，影响面大；当前误差随 N 收敛，暂缓。
-- **f32 精度地板（热扩散 / 墙面投影 / 等熵涡）**
-  - 现状：热扩散显式累加舍入使 `diff_substeps` 随 N 约按 N² 增长；墙面投影的 f32 压力值经 `dt/dx` 梯度与 `1/dx` 散度放大，post-div 随 N 增大；等熵涡在 512→1024 落到 `rho~9e-6、vel~6e-5` 舍入平台。M4-1 已定位根因并在报告与本地日志中记录。
-  - 暂缓原因：需要隐式扩散、double-single 压力/梯度或混合/双精度守恒量，属于精度模型级改动，工作量大；当前绝对误差满足实时与可视化需求，无高精度研究需求，暂缓。
-- **末态饱和统计覆盖不足**
-  - 现状：`validate` 的 `saturation_count` 只检查最终态原始守恒量，不能排除子步内的瞬态夹断；楔形 1024 的 `raw_rho_min=0.051` 已接近下界 0.03。
-  - 暂缓原因：工作量小，但依赖运行时诊断回读扩展，建议与上面的 CFL/状态上界改造一起处理，暂缓。
-- **真实粘度模型与 Kármán 预设标定**
-  - 现状：已有可选粘性扩散，但缺收敛的隐式粘性扩散模型、固体/软固体无滑移或明确 free-slip 语义，以及 Kármán 等预设的真实非零粘度标定；当前预设不改动。
-  - 暂缓原因：属于新物理功能，模型设计与验证工作量大，需求尚未明确；作为已知功能债务保留。
-- **Supersonic 下缺失物理控件**
-  - 现状：Supersonic 模式下的 Fuel/Ignite、部分物理滑条目前只做禁用/提示，不实现对应真实物理模型。
-  - 暂缓原因：需要化学/热力学或可压源项模型设计，工作量大且当前没有实现需求。
+---
 
-### 2. M4 剩余闭环
+## 一、P0 · 信任债（最优先）
 
-- **M4-2 显示与近似开关收口**
-  - 待做：四个近似开关（被动 tracer 单遍、视觉 f16、每帧一次 tracer、HDR 半分辨率）的组合渲染/性能回归；光学模式与主要视图的像素回归；2048 上限策略明确化；f16 视觉对齐由用户本人确认后处理差异。
-  - 原因：需要补渲染基线/像素对比设施；2048 策略需产品确认；f16 视觉确认依赖用户反馈。工作量中等，当前不阻塞核心功能。
-- **M4-3 模型与 UI 科学表达收口**
-  - 待做：全量 UI 读数回溯 `Scales`；诊断展开（CFL、substeps/frame、模拟倍率、压力残差/散度、clamp 计数、质量/能量漂移、Ma/Re/Ri 定义与限制）；未达标项显式标红；模型边界说明写入应用说明/文档（2D、Low-Mach 风格化热膨胀/燃烧、2D 理想气体 Euler、时间语义、粘度/预设现状）。
-  - 原因：工作量中等，需要扩展运行时统计/回读字段并做 UI 信息层级设计；无紧急正确性阻塞，暂缓。
-- **M4-4 测试与文档闭环**
-  - 待做：
-    - 尺度不变性测试（改变 L 并同步换算输入时无量纲场不变，物理诊断按正确幂次缩放）；
-    - 探针/UI 读数与场一致性测试；
-    - bench case matrix 全量复现记录与原始日志归档口径；
-    - `docs/design.md` 按 HEAD 重写（原 DOC-01：仍含“不做可压缩”、工具/形状表缺项、旧步序和旧 benchmark 表）；
-    - `docs/ui-demo.html` 处理（原 DOC-02：更新或明确只作历史原型；目前仅在 design.md 标历史原型）；
-    - benchmark 表与原始记录更新（原 DOC-03：补测量日期、HEAD、命令和原始日志路径，`bench-results/` 保持 gitignored）；
-    - 超 500 行文件拆分（原 CLEAN-02，当前实际超过 500 行的文件：`src/fluid/tests_extra.rs` 745、`src/render/tests.rs` 608、`src/actions/tests.rs` 607、`src/bin/bench/main.rs` 599、`src/render/panels.rs` 596、`src/fluid/solid.rs` 570、`src/fluid/emitter.rs` 563、`src/fluid/pipelines.rs` 562、`src/ui/inspector.rs` 557、`src/ui/mod.rs` 555、`src/project.rs` 545、`src/input/tests.rs` 528、`src/actions.rs` 523、`src/app/frame.rs` 509）；
-    - 提交规范与里程碑 tag（原 PROC-01：后续按单一能力拆分提交并写 body，补 M1–M4 里程碑 tag）。
-  - 原因：文档与拆分属于中低风险但工作量较大的收口工作；`design.md` 重写需要跟随 M4-2/M4-3 最终字段定稿；文件拆分收益主要是可维护性，建议触碰对应文件时顺带拆分，不单独排期。
-- **低优先级测试缺口**
-  - 待做：`LoadSavedProject` 独立回归用例；UI 截图级像素回归；WGSL OKLab 公式与 CPU 实现数值颜色对照；`GASLAB_TEST_ADAPTER=fallback` 软件适配器下的 f16/渲染测试矩阵。
-  - 原因：部分依赖特定适配器或截图基线，投入产出比低；当前已有对应核心路径测试，暂缓。
+### [x] P0-01 可压缩 CFL 上界与状态夹断仍是静默非守恒（原 BUG-18 本体）
 
-## 二、明确暂不做 / 已搁置（原因）
+- **位置**：`src/fluid/shaders/compressible.wgsl:62-65, 74-90, 468-470, 534-538, 543, 574, 689, 856`；`src/fluid/compressible.rs:46-51, 55-65`
+- **现状**：
+  - 夹断盒为 `RHO_MIN=0.03 / RHO_MAX=12 / P_MIN=0.015 / P_MAX=32 / |u|<=8`，`cons_to_prim` / `prim_to_cons` 无条件夹断，每步静默破坏质量与能量守恒；
+  - `dt_sub = 0.068*dx`、substeps 固定 4/6/8/10，注释称最大波速 ≤6.2 时 CFL≤0.42；按夹断盒允许范围 `|u|+c` 可达约 46.6，实际 CFL 可到 ~3.17；
+  - **没有任何运行时夹断计数或告警**；`reduce.wgsl` 只统计末帧原始值饱和格，看不到子步内夹断；
+  - `compressible.wgsl:593-600` 的辐射冷却每帧从内能扣能量，是第二个未记录的静默能量汇。
+- **修复方向**：按实际允许状态收紧上界并重算 `dt_sub/substeps`（或按实测波速减子步）；越界时显式失效/告警并累加夹断计数进 `SimStats`，而不是每步静默夹回；将辐射冷却等非守恒源项具名并在 UI/说明中标注。
+- **备注**：`P_MAX` 单一来源随本条一起做（见 P0-02）。
+- **完成（2026-12-25，`fix/p0-trust-debt`）**：
+  - 状态上界收敛到 `src/fluid/bounds.rs`：`RHO∈[0.04,12]`、`p∈[0.015,16]`、温度比 `θ≤24`（耦合 `p≤ρ·P_AMB·θ_max`）、`|u|≤4`；最大声速 `√24`，最大波速 `|u|+c≤4+√24≈8.90`。
+  - `euler_cfl_schedule` 按 `CFL≤0.40` 重算 `dt_sub=0.40·dx/MAX_WAVE_SPEED`，substeps 改为偶数 `6/10/12/16`；所有允许状态都满足 CFL 上界。
+  - `compressible.wgsl` 在守恒写入/源项/发射器边界做显式盒约束并 atomic 计数，`reduce.wgsl` 归约进 `SimStats.euler_{rho,pressure,velocity}_clamps`；UI 状态栏/Physics 卡显示 clamps 警告与边界说明；辐射冷却（θ>1.85）、sponge/outflow 吸收和夹断作为具名非守恒项在 UI 与 `docs/design.md` 标注。
+  - 回归测试：`src/fluid/tests_bounds.rs`（CFL 上界、压力/密度夹断计数且场仍满足盒约束、速度夹断计数）。
 
-- **其余 M3 求解器优化**：MG faces 缓存、divergence/rhs 融合、标量 BFECC 回溯复用/归约融合、HLLC 瓦片化。
-  - 原因：复杂度高、回归风险大；当前默认性能与实时目标已达成，且已接受 4 V-cycle 的精度—性能折中；需重新授权才做。
-- **自适应 CFL 调度**
-  - 原因：依赖已搁置的分帧/慢放呈现语义，涉及时间与守恒语义调整，复杂；暂缓。
-- **分帧/稳帧器、`Max FPS`、`Quality` 档位、慢放调度、速度倍率控制**
-  - 原因：产品决策暂缓，当前单一实时模式、不提供速度倍率；没有实现需求。旧文档中的速度控制/sim Hz 承诺随 `design.md` 重写删除，不再实现。
-- **AMR、局部时间步、双 2048 高分辨率默认档/实时指标**
-  - 原因：高分辨率研究需求未重新提出；实现复杂度和工作量很大；2048 仅作为可选诊断（`validate --grids 2048` 支持），2048 默认档/实时指标不纳入当前验收。
-- **Sandbox/Scientific 双模式、异步 CFD 求解/渲染、CPU 回退、旧项目/旧字段兼容代码**
-  - 原因：产品与架构明确不做；没有需求，且会显著增加复杂度与状态语义。
-- **Kármán 等预设改成真实粘度模型**
-  - 原因：依赖尚未立项的粘度模型；当前仅记录债务，不修改预设。
-- **旧设计文档/UI Demo 中的速度控制等过期承诺**
-  - 原因：不实现；待 `docs/design.md` 重写时清理，`ui-demo.html` 保持历史原型定位。
+### [x] P0-02 `P_MAX` 三处真源不一致（32 vs 25）
+
+- **位置**：`src/fluid/shaders/compressible.wgsl:65`（32）；`src/validation/cases_compressible.rs:18-22`、`src/bin/bench/metrics.rs:6-9`（25）；`src/bin/validate.rs:383-385`
+- **现象**：validate/bench 按 25 夹断后再算波速/CFL/饱和格，会把 `25 < p <= 32` 的真实状态误报为饱和、低估 `max_wave_speed/max_cfl`（最高约 12%）；DMR 的 SKIPPED 文案仍打印 `P_MAX=25.0`。
+- **修复方向**：把上界常量收敛到库层单一来源（如 `fluid::compressible` 导出，WGSL 用字符串拼接注入或用 const 注入），validate/bench/文案全部引用；DMR 结论仍成立（`p2≈62.38 > 32`，约 1.95×，且受方形域限制），只需更新数字。
+- **完成（2026-12-25，`fix/p0-trust-debt`）**：新增 `src/fluid/bounds.rs` 作为唯一常量源并通过 `// __EULER_BOUNDS__` 注入 `compressible.wgsl`；`validation/analytic.rs`、`cases_compressible.rs`、`bench/metrics.rs`、`validate.rs` DMR 文案全部引用同一来源；按新 `P_MAX=16`，DMR `p2≈62.38` 为 3.90×，阻塞结论仍在。
+
+### [x] P0-03 bench 可压缩指标从带 pad 的守恒缓冲区按可见 n² 错位读取
+
+- **位置**：`src/bin/bench/metrics.rs:311-319, 222-228, 336`；对照 `src/validation/fields.rs:123-133`、`src/fluid/mod.rs:241-251`
+- **现象**：`compressible_conserved()` 实际布局是 `(n+2·pad)²`，bench 只读 `dims.vel_cells()`（n²），把左上角（含 pad 区）当可见场，又用可见 n×n 的 solid 掩码按同一 `idx` 过滤。`mass/total_energy/rho/p/max_wave_speed/max_cfl/saturated_cells` 全部错位，这是目前“夹断可观测性”的唯一入口。
+- **修复方向**：改读 `compressible_total_cells()` + `unpack_compressible_visible`（或给 `GpuFluid` 加可见解包只读接口），solid 掩码用解包后的可见数组。
+- **完成（2026-12-25，`fix/p0-trust-debt`）**：bench 按 `compressible_total_cells()` 读回 padded 缓冲区后 `unpack_compressible_visible`，与可见 solid 掩码对齐；bench 输出加入 `SimStats` clamp 计数；新增 `src/bin/bench/metrics.rs` 回归测试验证 mass/energy/wave/CFL/saturation 与可见解包一致。
+
+### [ ] P0-04 Supersonic FSI 硬编码 `force_gain = 10`，与显示气动力差 10 倍
+
+- **位置**：`src/fluid/rigid_body.rs:32-36, 44-45`；`src/scales.rs:284-313`、`src/fluid/forces.rs:27-39`
+- **现象**：Supersonic 下刚体积分用 `inv_m = 10 / mass`、`inv_i = 10 / I`，而 UI 气动力天平和 Aero 读数展示的是未乘 10 的 `raw.fx/fy/torque` 换算值；同一组力/质量/惯量的加速度与读数不一致，用户无法复核 $F=ma$，且该增益不随网格或 `domain_m` 变化，是纯魔法数。
+- **修复方向**：去掉该增益（必要时用正确质量/冲量尺度解决声学时间），或把它显式化为按模式配置的耦合系数并进入读数/说明；确保刚体实际受力与 UI 显示使用同一份有效力。
+
+### [ ] P0-05 彩虹发射器每帧改写场景颜色，把 Undo 历史冲掉
+
+- **位置**：`src/app/frame.rs:295, 326-328`；`src/scene.rs:263-271`；`src/history.rs:16-35`；对照 `src/project.rs:213-221`
+- **触发**：加载 `Vortex Ring Cannon` 预设（带 `.with_rainbow(true)`），或在 Inspector 把任意 smoke emitter 切为 Rainbow，运行约 1 秒后 Ctrl+Z。
+- **现象**：`tick_rainbow_emitters` 每帧改写 `color_rate[0..3]` → `sim_time` 推进 → `commit_if_changed` 每帧压入新快照，50 步栈不到 1 秒被冲满；Ctrl+Z 只回到上一帧的肉眼不可见颜色变化，之前的所有编辑不可撤销。
+- **修复方向**：`SceneSnapshot::capture` 对 `is_rainbow()` 的 emitter 清零 `color_rate[0..3]`（与 `LiveBaseline::capture` 一致），或把 rainbow 颜色改为上传 uniform 时即时计算，不写入长期 `scene` 状态；补对应测试。
+
+### [ ] P0-06 体制切换边界归一化单向，Reset / Undo 绕过
+
+- **位置**：`src/actions.rs:340-362, 301-305`；`src/project.rs:132-173`；`src/fluid/boundary.rs:512-515`；`src/fluid/shaders/project.wgsl:98-103, 171-175`
+- **触发**：
+  1. 加载 `Supersonic Wedge / Scramjet Combustor / Transonic Airfoil`（`MachFreestream`）→ 顶栏切 Low-Mach → 按 `R`（Reset）；
+  2. 同上切 Low-Mach 后 Ctrl+Z；
+  3. 切 Low-Mach 再切回 Supersonic。
+- **现象**：`MachFreestream` 编码为 `10 + speed`；切 Low-Mach 时只把模式改成 Plenum，不清 `speed`、不回写 `projects.active.boundary`；Reset/Undo 恢复为 Mach 后，Low-Mach 投影 shader 直接把 `12.02` 当入口速度用（滑块范围仅 0.10–2.50），产生极端射流；再切回 Supersonic 时端口变成 Plenum，`speed=2.02` 变成约 14× 压比入口。
+- **修复方向**：把“按 `solver_mode` 归一化 boundary”下沉到唯一入口（载入校验 / `ProjectRecipe::apply`），Mach 与 Plenum 参数分开存或按模式换算；`SetSolverMode` 同步更新 `projects.active.boundary`；历史快照要么包含 `solver_mode`，要么 undo 后按当前模式重新归一化；补切换→Reset、切换→Undo、往返切换三条回归测试。
+
+### [ ] P0-07 切 Low-Mach 时未归一化 Acoustic 发射器与工具模式
+
+- **位置**：`src/actions.rs:345-351`；`src/fluid/shaders/emitters.wgsl:62-65`；`src/ui/inspector.rs:818-835`；`src/tool.rs:346-356`
+- **触发**：加载 `Acoustic Double-Slit / Phased Array` → 切 Low-Mach → 选中该发射器，或直接用 Emitter 工具新建。
+- **现象**：发射器实际仍在做 ±热量正弦调制（`signed_heat` 被 sin 乘），但 Inspector 把 Acoustic 伪装成“Continuous”且按钮是空操作；Frequency/Phase 不显示；工具侧 `emitter_mod_mode` 残留 Acoustic，新建发射器继续继承。
+- **修复方向**：`SetSolverMode(Incompressible)` 同时把已有 Acoustic 发射器和 `tool.emitter_mod_mode` 归一到 Continuous（或明确在 Low-Mach 下禁用并置灰，同时 `trig_active` 不掩盖真实 mode）；补回归测试。
+
+### [ ] P0-08 M4-1 验证基线全部早于 HEAD 的物理改动，需重跑
+
+- **位置**：`bench-results/m4-1-convergence.md:4`（基于 `6a4c610`）；`src/validation/tests.rs:99-110`；`src/bin/validate.rs:12-14`
+- **现象**：其后 `fcfafda`（速度/示踪剂/温度改 MacCormack）、`1c3c8ec`（反应 Euler、非反射出流）、`6edfd6a`（sponge，`dt_sub` 改 0.068·dx）都会改变数值结果；TG 阶数、楔形 `+2.30/+1.52/+0.63°`、f32 地板等结论均过期。楔形断言 `beta_err_deg < 3.0` 对旧 256 网格实测 2.30° 余量仅 0.7°，且对测量窗口敏感（`m4-1-probe-tracer-wedge.log:14-16` 在 x=0.55 测得 `-7.47/-7.00/-6.34°`）。
+- **修复方向**：在 HEAD 重跑 `validate --cases tg,tracer,thermal,wall,plume,sod,vortex,wedge`，更新 `m4-1-convergence.md` 与 TODO 引用；楔形输出多个测量窗口的 β，避免单窗口定论。
+
+### [ ] P0-09 `validate` 套件未覆盖任何 HEAD 新物理
+
+- **位置**：`src/bin/validate.rs:12-14`（仍只有 9 个老算例）；`src/validation/mod.rs:1-32`
+- **现象**：反应爆轰、RDE、脉冲/声波发射器、sponge 吸收、FSI 刚体、气动力都只有 64² 的定性 GPU 单测；部分对外宣称定量结论（“Ma 3.5+”“CJ detonation pressure”）缺少解析/收敛对照。
+- **修复方向**：至少补四类定量验证：1D 含化学起爆速度/峰值压力 vs CJ 理论、sponge 入射激波反射系数、Pinned 叶片稳态转速或力矩平衡、气动力与动量通量守恒对照；纳入 `validate` 清单。
+
+---
+
+## 二、P1 · 重要正确性与 UX
+
+### FSI / 刚体
+
+- [ ] **P1-01 Supersonic 运动固体非守恒，且壁面位置滞后于刚体姿态**  
+  位置：`compressible.wgsl:483-487, 181-186`；`solid.wgsl:24-36`；`tool.rs:326`（`tau_land` 默认 0.08）；`app/frame.rs:334-337`。  
+  现象：非活动流体格每个 RK 子步写回静止环境（质量/能量被凭空产生/吸收且不记账）；`is_solid_cell` 用滞后的 `solid_fraction >= 0.98`，一阶滞后 τ=80ms，高速旋转时壁面与 SDF 力积分错位。  
+  方向：至少在文档标注这是非守恒的 cut-cell-less 模型；中期让 `solid.dt` 按模式换算、壳体更新与刚体同频或对刚体运动关闭软化；长期做部分体积通量。
+
+- [ ] **P1-02 刚体无扫掠接触（隧道）+ `dt.min(0.05)` 静默截断追帧时间**  
+  位置：`rigid_body.rs:6-12, 26, 68-94, 86-88, 117-170, 172-267`；`solid.rs:326-328`。  
+  现象：Free 体速度上限 3.5，Low-Mach 追帧 `rigid_dt` 可达 8/120≈0.0667，单帧位移可达 0.175，大于薄板厚度（可到 0.016）与墙余量；`dt.min(0.05)` 把 0.0667 截成 0.05，刚体时间比 `sim_time` 少 25% 且无提示。  
+  方向：对 Free 体做子步/扫掠线段接触（按 `max_speed·dt` 细分子步）；不要截断 dt，改为按匀速切子步或把上限提高到 ≥ `FIXED_DT·MAX_SUBSTEPS`；补 `MAX_SUBSTEPS` 路径测试。
+
+- [ ] **P1-03 Undo/Redo 丢弃刚体 ω 与线速度；拖拽/改角度被 `sync_dynamic_poses` 吞进基线**  
+  位置：`history.rs:20-28, 37-42, 90-105`；`app/frame.rs:312, 326-328`；`input.rs:180-194`；`actions.rs:147-149`。  
+  现象：快照清零 `meta[2]`（ω）与 `xform[2..4]`（速度），Undo/Redo 后所有刚体停转/停速；`sync_dynamic_poses` 在拖拽/改角度时先把新位姿写进当前游标快照，导致编辑不可撤销。  
+  方向：明确 ω/速度是否属于 undo（属于则同步进快照，不属于则改成非 undo 运行时字段）；拖拽/存在非动态差异时跳过 `sync_dynamic_poses`；统一 `ProjectRecipe::capture_from`、`copy_selected`、历史快照三处 ω 语义。
+
+- [ ] **P1-04 带 Pinned/Free 刚体的预设/存档高亮立刻被清掉**  
+  位置：`src/project.rs:199-209, 233-251, 423-427`。  
+  现象：`LiveBaseline::capture` 只清速度与选中位，没归一化动态体的位姿、角度与 ω；一帧后 `matches_live` 不匹配，`active_preset=None`、`active_saved_idx` 清空（影响存档行高亮与删除/另存分支）。  
+  方向：`LiveBaseline::capture`/`matches_live` 对 `is_dynamic()` 的形状忽略位姿、角度与 ω。
+
+- [ ] **P1-05 `ForceBalance` 回读无 NaN/Inf 检查、无单测、旧力可重复施加**  
+  位置：`src/fluid/forces.rs:167-173, 191-218, 220-222`；`src/fluid/mod.rs:339-346`。  
+  现象：`poll` 直接 `copy_from_slice` 不做 `is_finite`，一次 NaN 进入 `step_rigid_bodies` 后 `clamp` 仍返回 NaN，刚体 pose 永久 NaN；mapping 慢于 1 帧时同一份旧力重复积分；删除刚体后 `cached` 尾部仍有旧值。  
+  方向：`poll` 检查有限性并记可见失效标志（不静默）；标记 stale；shape_count 变化清零尾部；搬一份与 `StatsReadback` 同风格的状态机测试。
+
+- [ ] **P1-06 拖拽刚体分支无测试，拖拽期间 Free 体 ω 未冻结**  
+  位置：`rigid_body.rs:40, 43, 64`；`app/frame.rs:310`。  
+  现象：`dragged_idx` 全仓库只有一处调用、零测试；被拖 Free 体仍保留拖拽前残留转速，松手瞬间飞出；`forces.get(i).unwrap_or_default()` 为死防御。  
+  方向：拖拽期间冻结/清零 ω 或按指针速度给角速度；补拖拽-松手测试；`forces` 直接用索引。
+
+### 边界 / 发射器 / 双模式
+
+- [ ] **P1-07 `BoundaryConfig::paint_span` 静默重置 `InflowMode`**  
+  位置：`boundary.rs:466-477, 385-395, 366-383`；`scene.rs:98`。  
+  现象：改 Inflow port 的 Center/Width、切换 kind 再切回、或边界刷同位置再涂一下，`inflow_mode` 被重置为 `TotalPressurePlenum`；Ma 2.0 风洞入口变成约 13.8× 总压入口，无提示。  
+  方向：`paint_span` 合并/重建时继承参与合并 port 的 `inflow_mode`（明确冲突规则）；`update_port_span`/`toggle_port_kind` 传入原 mode；补保留 `MachFreestream` 回归测试。
+
+- [ ] **P1-08 One-Shot 发射器窗口写死且过期后永久静默无效**  
+  位置：`compressible.wgsl:718`（0.13）、`emitters.wgsl:55`（0.25）、`emitter.rs:17`（`ONE_SHOT_IGNITE_WINDOW=0.13` 无引用）；UI `inspector.rs:520` 附近。  
+  现象：运行超过窗口后新建或改为 1-Shot 的发射器两个 shader 都直接跳过，UI 仍显示 active；`sim_time` 加发射器不归零；同一“1-Shot”双模式窗口与物理语义不同（Low-Mach 恒强度发射 vs Supersonic 定向爆燃+尾部吹扫）。  
+  方向：窗口做成每发射器字段或记录起始 `sim_time`（或注入 uniform 共享常量），双模式统一；超窗后在 UI 标灰/提示。
+
+- [ ] **P1-09 Low-Mach 下 Acoustic 发射器是半成品语义**  
+  位置：`emitters.wgsl:49-67, 105, 156, 230`；`inspector.rs:818-835`。  
+  现象：mode 3 直接返回有符号 sin；tracer 只取正半周；`alpha = 1 - exp(-rate·gain·w·dt)` 在 gain<0 时 `alpha<0`，`mix` 反向且幅度更大，温度通道产生净降温漂移；与 Supersonic 等熵单极子不是同一物理；没有 Low-Mach Acoustic 测试。  
+  方向：Low-Mach 下禁用 Acoustic 并注明仅 Supersonic 可用，或改为对称小量源项（`alpha≈rate·gain·w·dt`、tracer 用 `abs(gain)`）并补测试。
+
+- [ ] **P1-10 高节流 plenum 入口密度被静默夹到 `RHO_MAX=12`**  
+  位置：`compressible.wgsl:329-334`；`boundary.rs:156, 346, 472`。  
+  现象：port speed 允许到 2.50，`speed ≳ 2.38` 时 `rho_in > 12` 被夹，节流上限突然不再增长。  
+  方向：下调 port speed 上限并在 UI 提示，或标记为夹断（随 P0-01 计数）。
+
+### 状态与交互
+
+- [ ] **P1-11 拖动 Inspector/Tune 滑块逐帧提交 Undo 快照**  
+  位置：`app/frame.rs:326-328`；`input.rs:97-99`；`app.rs:186-188`；`ui/inspector.rs:42-55`。  
+  现象：`commit_if_changed` 只看画布 `is_dragging`，拖任意滑条约 1 秒就压满 50 步历史，Ctrl+Z 只退一格。  
+  方向：滑条手势期间不提交（egui `is_using_pointer` / pointer release 判定），或对连续同字段编辑做合并。
+
+- [ ] **P1-12 跨工具保留异类选择，滚轮/Delete/Inspector 作用到上一个工具的对象**  
+  位置：`actions.rs:42-50, 569-572`；`scene.rs:206-218`；`input.rs:276-288`；`ui/panels.rs:259-285`。  
+  现象：工具 4 选中圆 → 按 5 进 Vent（或按 6 进 Emitter）→ 滚轮改的是圆大小、Delete 删的是圆、左面板显示圆的 Inspector，Vent/Emitter 创建卡被隐藏。  
+  方向：`retain_selection_for_tool` 按工具类型过滤（Select 全保留；Solid/Boundary/Emitter 只留同类型），滚轮/删除/面板共用同一匹配规则。
+
+- [ ] **P1-13 保存框每帧抢占焦点，Esc 关不掉**  
+  位置：`ui/presets_ui.rs:110-112`；`app.rs:223-231`。  
+  现象：`if !resp.has_focus() { request_focus() }` 每帧抢回焦点，egui 的 Esc 放焦后下一帧又被抢回，`handle_key_code` 收不到 Esc；只能点 Cancel/Check，且抢焦点期间点其它 UI 也被夺走。  
+  方向：只在打开 prompt 的那一帧 `request_focus()`；在保存框内处理 Esc/Enter。
+
+- [ ] **P1-14 连续 Ctrl+V 全叠在同一点；复制 Boundary 完全静默**  
+  位置：`actions.rs:452-458, 459-476`；`scene.rs:162-174`。  
+  现象：光标在画布内时 `pointer_uv` 恒为 Some，偏移 cascade 永不生效，连按 3 次粘贴完全重叠；Boundary 不可复制但无 toast。  
+  方向：相对上次粘贴位置递增偏移或对相同 target 微调；Boundary 复制给出明确提示。
+
+- [ ] **P1-15 Clean View 隐藏对象仍可命中，着色器残留选中 rim/画笔环**  
+  位置：`ui/overlays.rs:239, 347-350`；`ui/mod.rs:73-110`；`input.rs:325-359, 178-205`；`display.wgsl:578-587, 303-307, 564-576`。  
+  现象：按 O 进 Clean View 后，点击空白处仍会选中/拖走不可见发射器，原始旋转手柄位置优先抢命中；shader 的选中轮廓与画笔环也未受 clean_view 门控。  
+  方向：clean_view 下禁用发射器/手柄命中，或保留必要手柄可见；把 clean_view 传入 shader 两处。
+
+- [ ] **P1-16 `delete_saved` 未修正 `active_saved_idx` 位移**  
+  位置：`src/project.rs:332-342`。  
+  现象：3 个存档加载第 3 个后删第 1 个，`refresh_saved` 重排导致高亮指向错误行或消失。  
+  方向：刷新后按路径重新定位 `active_saved_idx`。
+
+- [ ] **P1-17 `.gaslab` 损坏/旧版静默丢弃，`schema_version` 从不校验**  
+  位置：`src/project.rs:13, 293-311, 467-490`；`boundary.rs:66-74`。  
+  现象：`refresh_saved` 对解析失败直接 `if let Ok` 跳过；`PROJECT_SCHEMA_VERSION` 只写不读；旧 schema 缺 `inflow_mode` 等字段会整文件消失且无提示；round-trip 用例只断言 title/solver_mode/数量/ports，未覆盖 `mod_ctrl`、`SolidMotion`、density、ω 等新字段。  
+  方向：记录解析失败文件并 toast/报错，校验 `schema_version`；补覆盖 `RotatingDetonation`/`AutorotatingRotor`/`AcousticPhasedArray` 全字段往返测试。
+
+### 渲染 / 性能 / 读数
+
+- [ ] **P1-18 GI 默认开启且固定 7 个 compute pass，没有 Tracer 消费点时照样全跑**  
+  位置：`config.rs:295`；`app/frame.rs:436-437, 100`；`render/radiance.rs:620-673`；`radiance.wgsl:162-163, 170-199, 234-241`；`display.wgsl:210, 431, 531`；`layout.rs:110`。  
+  现象：主视图切到 Velocity/Pressure/Vorticity/Temperature 或右栏不可见/不在 Lenses 页时，没有任何像素消费 GI，仍每帧执行 bake+4 级 cascade+resolve+smooth（约 2700 万次采样上限）；这些 pass 无 profiler 槽位、不进 bench。  
+  方向：`GiFrameConfig.enabled = sim.gi_enabled && (main==Tracer || (右栏可见且 Lenses 且有 Tracer 诊断卡))`；GI/PIV 纳入 profiler 或提供质量档。
+
+- [ ] **P1-19 bench 对 Supersonic 显示路径与新渲染 pass 失明**  
+  位置：`src/bin/bench/runner.rs:256-270, 351-368`；`src/gpu/profiler.rs:5-7, 213-226`；`bench-results/` 全部停在 12-24/25 凌晨。  
+  现象：bench 的 panel flags 不带 `bit7=compressible` 和 tone 位，Supersonic case 实际走 Low-Mach 显示分支；调 `encode_frame_profiled(..., None, None, ..)`，GI/PIV 不执行、LIC 关闭，默认 app 每帧执行的 GI 未计入 `frame_total`；场景矩阵缺 FSI/力读数/反应/RDE/sponge；TODO 旧“默认性能已达成”数字不再代表 HEAD。  
+  方向：bench 补 compressible/tone flags、gi/piv/lic 开关与 FSI/反应 case；profiler 加 GI/PIV 槽位；在 HEAD 重跑 baseline 并记录命令/HEAD/日志路径。
+
+- [ ] **P1-20 PIV 时间步用 `substeps.max(1)`，与流场脱节**  
+  位置：`app/frame.rs:422-426, 286-294`；`particles.wgsl:146`。  
+  现象：>120Hz（144/165/240）或 0 子步帧物理未推进，PIV 仍按一个完整步推进；144Hz 下粒子比流场快约 20%，轨迹与烟不一致。  
+  方向：传入实际消费的模拟时间 `frame_step_dt * substeps`，substeps=0 时 dt=0。
+
+- [ ] **P1-21 Supersonic PIV 寿命/拖尾按声学时间，LIC 动画也慢约 6 倍**  
+  位置：`app/frame.rs:293, 422-426`；`compressible.rs:55-65, 417-419`；`particles.wgsl:95-96, 146`；`particles.rs:427-428`；`display.wgsl:175-176`；`ui/mod.rs:66`。  
+  现象：n=512 每帧仅约 2.7e-3 声学秒，PIV 寿命 1.6–4.8 变成 10–30 真实秒，trail 纹理长时间累积覆盖全屏；`sim_time` 驱动 LIC 波动和顶部 τ 显示也只有 Low-Mach 的 ~1/6。  
+  方向：PIV age/life 与 LIC 动画改用墙钟时间，或单独换算；至少在 UI/文档明确 Supersonic 时间语义。
+
+- [ ] **P1-22 Supersonic Schlieren 色标与着色映射相反/不符**  
+  位置：`display_optics.wgsl:235-244`；`colorbar.rs:115-117, 306-313`。  
+  现象：着色器里 ∇ρ=0 最亮（Publication 0.925 / 其余 0.68），大 |∇ρ| 两端变暗；色标却把 0 画在中间色、亮端标成 +∇ρ，按色标会读反。  
+  方向：Schlieren 改定性灰度图例（|∇ρ| 越大越暗、刀口方向略不对称），或改着色器与色标一致；补 CPU 色标表 ↔ WGSL 归一化一致性测试。
+
+- [ ] **P1-23 Supersonic PIV/LIC 速度归一化错把 Mach 当速度**  
+  位置：`display.wgsl:160`；`particles.wgsl:220`；`compressible.wgsl:74-94`；`reduce.wgsl:98`。  
+  现象：`stats.max_speed` 在可压缩下是 Mach，而 `sample_vel` 返回以 c0 归一的速度 u；高温区 `|u|=M·sqrt(T/T0)` 可达 2.4×，速度着色/遮罩饱和或错位。  
+  方向：Supersonic 时单独归约 `max|u|` 传给 PIV/LIC，或还原 `Ma·c`。
+
+- [ ] **P1-24 可压缩 Pressure 诊断卡 “peak” 可能是镜像压力**  
+  位置：`ui/diag.rs:26-29`；`reduce.wgsl:280-284`。  
+  现象：`max_pressure = max(|max_p|, |min_p|)`，膨胀/吸力主导时卡片显示场里不存在的正高压（如真实 142/30 kPa 显示成 172 kPa）。  
+  方向：stats 保留有符号 max/min 分别显示，或把 key 改成 `peak |Δp|` 并给换算后的绝对值。
+
+---
+
+## 三、P2 · 清理与小问题（顺手修）
+
+- [ ] **P2-01 色标与着色器归一化下限不一致**：可压温度 shader `max(...,0.5)`（`display.wgsl:634`）vs 色标 `0.25`（`colorbar.rs:119`）；Low-Mach 速度/压力色标钳到 `0.25/0.05`（`colorbar.rs:128,137`），`diag.rs:39-43` 用未钳制值。统一共用 norm 函数。
+- [ ] **P2-02 滑块/Prompt 焦点小问题**：`Focused(false)` 不清 `ModifiersState`（`app.rs:171-173, 222`）；`PendingClears::reset_all` 全仓无位置 true（`actions.rs:607, 617-624`）；`actions.rs:647-655` boundaries/emitters 分支不置 `any`。
+- [ ] **P2-03 profiler `paused_reduce` 未跳过子步循环**：`profiler.rs:157-164, 205-211` 会把陈旧槽位累加进 `sim_total`。
+- [ ] **P2-04 静默上限/硬编码**：`MEDIA_DIM=256`（`radiance.rs:5`，薄壁 <1/256 在 GI 里消失）、`TRAIL_RES=1024`（`particles.rs:8`）、bloom 2048 只 stdout 一次（`bloom.rs:253-264`）；`force_gain` 与 `MAX_LIN_ACCEL 240 / MAX_ANG_ACCEL 480 / CONTACT_RESTITUTION 0.58 / 阻尼 / WALL_MARGIN 0.012 / CONTOUR_SAMPLES 24 / CONTACT_ITERS 3` 都没有 UI/说明。
+- [ ] **P2-05 死字段/注释与实现不符**：`PanelUniform.flags` bit8 `chamber_light` 未读（`input.rs:94`、`display.wgsl:11-13`）；`GiFrameConfig.is_light` 只打包未消费（`radiance.rs:17, 600`、`radiance_bake.wgsl:86`）；`emitters.wgsl`/`compressible.wgsl` 默认频率 0.15/duty 与 Rust `mod_freq=2.0/mod_duty=0.30` 分叉（`emitter.rs:315-334`、`emitters.wgsl:58-59`、`compressible.wgsl:722-723`）；`euler_apply_sources` 对非改动格也回写夹断（`compressible.wgsl:689-690`）；One-Shot 延迟注释与实现不符（`compressible.wgsl:770-771`）。
+- [ ] **P2-06 静默采样丢弃/夹断**：`forces.wgsl:219-224` 轮廓采样落域外/墙抗锯齿带直接 return 0 不归一，贴墙/尖前缘会缺一段积分产生净伪力；`emitter.rs:197, 242` 的 `signed_heat` / `cold_fuel_jet` 下限 0.1、`set_mod_freq` 下限 0.15 静默抬高；`presets.rs:476, 503, 515, 533, 561` 的 `PresetScene::incomp` 命名与 Supersonic 预设混用。
+- [ ] **P2-07 Publication 风格下 Bloom 滑杆无效但仍可拖**：`ui/mod.rs:171`、`display.wgsl:506-538` 早退，`display_tab.rs:229-239` 滑杆未禁用/说明。
+- [ ] **P2-08 读数/字段语义重载**：`reduce.wgsl:98, 113, 179, 280-307` 的 `max_speed←Mach`、`max_vort←|∇ρ|` 等按模式变；`scales.rs:141, 170` 的 `FlowDiagnostics` 仍把 `max_speed` 当速度算 Re/Ri（当前 UI 在 Supersonic 隐藏）；`diag.rs` 的 smoke / |∇ρ| 无量纲卡片缺 `(sim)` 标注。
+- [ ] **P2-09 LIC 成本高且无档位**：`display.wgsl:157-197, 650-653` 每像素 9×2 次 `sample_vel`；默认关闭（`config.rs:288`），开启后无 profiler 槽位/半分辨率档。
+- [ ] **P2-10 验证工具小项**：`validate.rs:346` 重复定义 `probe_x = 0.36` 与 `cases_wedge.rs:38` 双真源；`validate --cases dmr`（`validate.rs:369-389`）是退出码 0 的纯打印 no-op，应在输出/help 标明“未运行阻塞项”；`.gitignore` 只有 `/target`、`/bench-results/`、`*.log`，`projects/*.gaslab` 未忽略；仓库无 `README.md`。
+- [ ] **P2-11 f16 测试静默跳过**：`render/tests.rs:400-402` 在无 `SHADER_F16` 适配器上直接 `return` 记为通过，没有 skip 报告。
+
+---
+
+## 四、结构 / 文档 / 测试 / 流程（机会式，不做全面卫生检查）
+
+### 文件拆分（超过 500 行的共 30 个，按 HEAD 实测；碰到对应文件时顺手拆）
+
+- `src/fluid/tests_compressible.rs` 1074、`src/ui/inspector.rs` 961、`src/fluid/shaders/compressible.wgsl` 916、`src/fluid/solid.rs` 813、`src/fluid/emitter.rs` 792、`src/presets.rs` 787、`src/actions/tests.rs` 763、`src/fluid/tests_extra.rs` 749、`src/render/shaders/display.wgsl` 714、`src/render/radiance.rs` 675、`src/fluid/pipelines.rs` 664、`src/actions.rs` 664、`src/ui/panels.rs` 655、`src/ui/overlays.rs` 630、`src/render/tests.rs` 625、`src/fluid/boundary.rs` 620、`src/render/panels.rs` 619、`src/ui/mod.rs` 613、`src/app/frame.rs` 609、`src/fluid/rigid_body.rs` 599、`src/bin/bench/main.rs` 599、`src/fluid/compressible.rs` 552、`src/project.rs` 545、`src/scales.rs` 543、`src/input/tests.rs` 534、`src/render/particles.rs` 519、`src/tool.rs` 511、`src/ui/display_tab.rs` 508、`src/fluid/incompressible.rs` 502、`src/fluid/tests_mg.rs` 501
+
+### 文档
+
+- [ ] **DOC-01 `docs/design.md` 按 HEAD 重写**：仍写“不做可压缩/声波/激波/爆炸、真实粘度、场景存档撤销”，工具表只有 1–4、缺 S/O/V/H/X/B/E/P/F/Ctrl+C/V/D 等键位，模块树含不存在文件（`fluid/sources.rs`、`pressure.rs`、`advect.rs`），无反应 Euler/sponge/FSI/力天平/GI/LIC/PIV/CanvasStyle/Select/剪贴板/RDE；`design.md:121-123` 仍写“以 ui-demo.html 为准”，与文件头“历史原型”矛盾。
+- [ ] **DOC-02 `UI_UX_PLAN.md` 归档或并入设计文档**：U1–U4 已全部落地，但文档仍以“计划”状态挂着，验收条（52 项单测、<500 行、11 预设）过期；U4 要求的“正弦剪切波 $e^{-\nu k^2 t}$ 解析衰减精度测试”实际 `tests_u4.rs:17-69` 只断言 `viscous_peak < inviscid_peak*0.72`，需补进测试缺口。
+- [ ] **DOC-03 测试/验证文档**：`bench-results/` 报告无统一索引/HEAD；`docs/ui-demo.html` 已标历史原型，保持即可；补 `README.md` 入口命令（`cargo run --release`、validate/bench、`GASLAB_TEST_ADAPTER`）。
+- [ ] **DOC-04 提交规范与里程碑 tag**：后续按单一能力拆分提交并写 body；当前只有 `baseline-2026-12-24`（`ba636d9`），补 M1–M4 里程碑 tag；`TODO.md` 分支状态不再是 `feat/realtime-accuracy`，用户将另开分支。
+
+### 测试与验证基础设施
+
+- [ ] **TEST-01 测试覆盖缺口（对应上面 P1）**：FSI `dragged_idx`/Pinned-Pinned/Pinned-Free 接触/Supersonic 运动固体守恒与滞后/`dt>0.05` 追帧；`ForceBalance` 状态机/NaN/stale；Low-Mach Acoustic/OneShot 调制；`paint_span` 保留 `InflowMode`；`euler_cfl_schedule` 不同 `vel_n` 的 CFL 上界与 `outer_dt` 关系；Slider 手势合并、跨工具选择、Clean View 命中；渲染色标↔WGSL 一致性、Supersonic + Darkroom/HDR/Bloom 组合、GI+f16/GI 关闭/非 Tracer 跳过、PIV 0 子步与 Supersonic 时间语义；`colorbar` 单测。
+- [ ] **TEST-02 验证/bench 适配 fallback**：`src/bin/validate.rs:16-37`、`src/bin/bench/main.rs:198-229` 各自重复建 adapter，写死 `HighPerformance + force_fallback_adapter:false`，bench 还 `assert!(TIMESTAMP_QUERY)`；应像 `src/test_support.rs` 那样支持 `GASLAB_TEST_ADAPTER`；无 f16 适配器时 f16 测试给出显式跳过报告而非静默 return。
+- [ ] **TEST-03 CI 与重型 GPU 测试治理**：仓库无 CI；150 个测试中大量各自创建 headless wgpu device，重型用例（RDE 360 步+约 30 次回读、260 步、19 预设全跑、validate 128/256 网格）无 `#[ignore]`/串行保护，低配或 CI 上有超时风险。
+- [ ] **TEST-04 像素/基线回归**：`render/tests_visual.rs` 与 `render/tests.rs` 目前只是“两帧差异 > 阈值”的判别式断言，不是基线；M4-2 要求的四个近似开关组合回归与光学/主要视图像素回归（含 Supersonic 显示路径）仍缺。
+
+---
+
+## 五、暂缓 / 已搁置（本轮不做，保留原因）
+
+- **新功能开发整体推迟**：引导式实验/任务卡、测量与导出（CSV/FFT/GIF/录屏）、新物理（真实湍流/多相/自由表面等）、时间轴/参数扫描、新渲染特性等，本轮不立项；先恢复可信基线。
+- **其余 M3 求解器优化**：MG faces 缓存、divergence/rhs 融合、标量 BFECC 回溯复用/归约融合、HLLC 瓦片化。原因：复杂度高、回归风险大；默认性能目标已达成，需重新授权。
+- **自适应 CFL 调度 / 分帧 / 稳帧器 / Max FPS / Quality 档位 / 慢放调度 / 速度倍率控制**：原因：产品决策暂缓，当前单一实时模式、不提供速度倍率；注意：为消除 P0-01 静默夹断所需的子步/上界收口不在暂缓范围内。
+- **标准双 Mach 反射（Mach 10，60°）**：当前 `p2≈62.38` 超过 `P_MAX=16`（约 3.90×，结论仍是阻塞），且只有正方形 `[0,1]^2` 域，与经典 `[0,4]×[0,1]` 不匹配；`validate --cases dmr` 仍跳过。阻塞于域宽高比与更高状态上界支持。
+- **喷管准一维激波位置解析对照**：现有 De Laval 预设是胶囊形固体通道，非标准面积律喷管；需要新建几何与算例，工作量中等偏大；楔形已覆盖斜激波几何验证。
+- **楔形尖点部分固体格边界处理**：可压缩求解器只把 `s≥0.98` 的格子当固体，尖点阶梯误差是主因；需改 ghost/部分体积边界模型，影响面大，暂缓。
+- **f32 精度地板**：热扩散显式累加舍入、墙面投影 f32 压力经 `dt/dx` 与 `1/dx` 放大、等熵涡在 512→1024 落到舍入平台；需隐式扩散/双精度守恒量，属精度模型级改动，绝对误差满足实时可视化需求。
+- **真实粘度模型与 Kármán 等预设标定**：已有可选粘性扩散，但缺收敛隐式粘性、固体无滑移/free-slip 明确语义与真实非零粘度标定；属新物理功能，工作量大且需求未明确。
+- **Supersonic 下剩余未实现物理控件**：Fuel/Ignite、Fuel 发射器、反应源项已实现；剩余 Buoyancy / Vorticity / Temperature relax 等滑条当前只做禁用/提示，不实现对应真实物理模型；需化学/热力学或可压源项设计，工作量大且无实现需求。
+- **AMR、局部时间步、双 2048 高分辨率默认档/实时指标**：高分辨率研究需求未重新提出，实现复杂度大；2048 仅作为可选诊断（`validate --grids 2048`）。
+- **Sandbox/Scientific 双模式、异步 CFD 求解/渲染、CPU 回退、旧项目/旧字段兼容代码**：产品与架构明确不做；`EmitterGpu.mod_ctrl` 的 `#[serde(default)]` 等旧字段兼容与项目约定有冲突，待重写持久化时统一清理。
+- **旧设计文档/UI Demo 中的速度控制等过期承诺**：不实现；随 DOC-01 重写 `docs/design.md` 清理，`ui-demo.html` 保持历史原型定位。
+
+---
+
+## 附：本次审查已确认无问题 / 基线记录
+
+- 本地 `cargo test --release`：150 passed / 0 failed / 0 ignored，19.99s。
+- 应用 UI 已不直接写领域状态：`ui::build_ui` 只读 `sim/views/tool/scene/projects/sim_time`，编辑统一发 `UiAction` 并在帧边界 apply；只有 `UiState` 的文本输入可写。
+- 渲染无阻断问题：探针 `reduce.wgsl` 打包与 `SimStats`/`format_live_probe` 逐位对齐；Radiance cascade 乒乓/索引/越界检查、f16 门控、Uniform ABI 偏移、Bloom/HDR mip 索引、`clean_view` 的 UI 层隐藏、NaN/除零防护、力矢量量纲与正交基均核对无误。
+- 求解器结构无阻断：RK2/HLLC/MUSCL 绑定与交换、有限体积守恒形式、ghost 边界、sponge pad、声学源等熵性、WGSL↔Rust 布局、5 种 Solid SDF 与 CPU 实现一致。
+- 测试辅助 `src/test_support.rs` 已统一测试侧 adapter 并支持 `GASLAB_TEST_ADAPTER=fallback|software|cpu`。
+- 新功能已有带断言的单测：刚体/FSI、气动力、剪贴板/Select、Clean View、19 预设步进、可压 14 项、5 种 CanvasStyle/LIC/PIV/GI 区分度、f16 等；无残留 `#[ignore]`/`#[should_panic]`。
