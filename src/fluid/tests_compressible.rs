@@ -248,3 +248,87 @@ fn compressible_supersonic_wedge_forms_oblique_shock_cleanly() {
         "Mach 2.0 flow over wedge should sustain supersonic stream and crisp shock compression: max_mach={max_mach}, max_dp={max_p_shock}"
     );
 }
+
+#[test]
+fn compressible_emitter_and_source_smoke_stay_bounded_with_outflow_boundary() {
+    let (device, queue) = create_headless_device();
+    let dims = GridDims::new(64, 64);
+    let mut fluid = GpuFluid::new(&device, dims);
+    fluid.solver_mode = SolverMode::Compressible;
+    fluid.boundary = BoundaryConfig::wind_tunnel(1.0);
+    fluid.write_boundary_uniform(&queue, None, None);
+    fluid.write_solid_uniform(&queue, FIXED_DT, 0.02, &[], None);
+
+    let em = super::emitter::EmitterGpu::smoke(
+        [0.25, 0.50],
+        0.035,
+        0.9,
+        srgb_to_oklab([0.35, 0.72, 0.95]),
+    );
+    fluid.write_emitter_uniform(&queue, FIXED_DT, &[em]);
+    fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.0, 0.0, SourceUniform::default());
+    let mut enc = device.create_command_encoder(&Default::default());
+    for _ in 0..30 {
+        fluid.encode_step(&mut enc, 0.0, 0.0, false);
+    }
+    queue.submit(std::iter::once(enc.finish()));
+    let tracer: Vec<[f32; 4]> = readback_vec(
+        &device,
+        &queue,
+        fluid.buffers.tracer.read(),
+        dims.tracer_cells(),
+    );
+    let smoke_emitter: f64 = tracer.iter().map(|c| f64::from(c[3])).sum();
+    assert!(
+        tracer
+            .iter()
+            .all(|c| c.iter().all(|v| v.is_finite()) && c[3] >= 0.0),
+        "emitter tracer produced non-finite or negative values"
+    );
+    assert!(
+        smoke_emitter > 1e-3,
+        "compressible emitter smoke missing: {smoke_emitter}"
+    );
+
+    let src = SourceUniform {
+        pos_uv: [0.45, 0.50],
+        prev_uv: [0.42, 0.50],
+        delta_uv: [0.03, 0.0],
+        radius_uv: 0.10,
+        strength: 1.0,
+        color_oklab: srgb_to_oklab([0.9, 0.3, 0.1]),
+        mode: 1,
+        dt: FIXED_DT,
+        ..Default::default()
+    };
+    fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.0, 0.0, src);
+    let mut enc = device.create_command_encoder(&Default::default());
+    for _ in 0..5 {
+        fluid.encode_step(&mut enc, 0.0, 0.0, true);
+    }
+    fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.0, 0.0, SourceUniform::default());
+    for _ in 0..10 {
+        fluid.encode_step(&mut enc, 0.0, 0.0, false);
+    }
+    queue.submit(std::iter::once(enc.finish()));
+
+    let tracer: Vec<[f32; 4]> = readback_vec(
+        &device,
+        &queue,
+        fluid.buffers.tracer.read(),
+        dims.tracer_cells(),
+    );
+    let smoke_after: f64 = tracer.iter().map(|c| f64::from(c[3])).sum();
+    assert!(
+        tracer
+            .iter()
+            .all(|c| c.iter().all(|v| v.is_finite()) && c[3] >= 0.0 && c[3] <= 1.5 + 1e-3),
+        "source tracer out of bounds after outflow advection"
+    );
+    assert!(
+        smoke_after > smoke_emitter * 1.05,
+        "compressible source smoke did not accumulate: before={smoke_emitter} after={smoke_after}"
+    );
+    let stats: Vec<SimStats> = readback_vec(&device, &queue, &fluid.buffers.stats, 1);
+    assert!(stats[0].max_speed.is_finite() && stats[0].max_speed > 0.0);
+}

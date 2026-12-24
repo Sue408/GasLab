@@ -274,3 +274,94 @@ impl DiagnosticsPipelines {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::create_headless_device;
+
+    fn stats_buffer(device: &wgpu::Device) -> wgpu::Buffer {
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("stats-state-test"),
+            size: std::mem::size_of::<SimStats>() as u64,
+            usage: wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::COPY_DST
+                | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        })
+    }
+
+    fn wait_until_idle(rb: &mut StatsReadback, device: &wgpu::Device) {
+        for _ in 0..200 {
+            let _ = device.poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: None,
+            });
+            rb.poll(device);
+            if matches!(rb.state, ReadbackState::Idle) {
+                return;
+            }
+        }
+        panic!("stats readback did not return to Idle");
+    }
+
+    #[test]
+    fn stats_readback_cycles_states_and_ignores_overlapping_schedule() {
+        let (device, queue) = create_headless_device();
+        let mut rb = StatsReadback::new(&device);
+        let buf = stats_buffer(&device);
+
+        // begin_map in Idle is a no-op.
+        rb.begin_map();
+        assert!(matches!(rb.state, ReadbackState::Idle));
+
+        let first = SimStats {
+            max_speed: 1.25,
+            ..Default::default()
+        };
+        queue.write_buffer(&buf, 0, bytemuck::bytes_of(&first));
+        let mut enc = device.create_command_encoder(&Default::default());
+        rb.schedule_copy(&mut enc, &buf);
+        assert!(matches!(rb.state, ReadbackState::Copied));
+        queue.submit(std::iter::once(enc.finish()));
+        rb.begin_map();
+        assert!(matches!(rb.state, ReadbackState::Mapping(_)));
+
+        // A copy scheduled while mapping is already pending must be ignored.
+        let mut enc = device.create_command_encoder(&Default::default());
+        rb.schedule_copy(&mut enc, &buf);
+        assert!(matches!(rb.state, ReadbackState::Mapping(_)));
+        wait_until_idle(&mut rb, &device);
+        assert!((rb.cached.max_speed - 1.25).abs() < 1e-6);
+
+        // Next cycle picks up the updated buffer and returns to Idle again.
+        let second = SimStats {
+            max_speed: 2.5,
+            ..Default::default()
+        };
+        queue.write_buffer(&buf, 0, bytemuck::bytes_of(&second));
+        let mut enc = device.create_command_encoder(&Default::default());
+        rb.schedule_copy(&mut enc, &buf);
+        queue.submit(std::iter::once(enc.finish()));
+        rb.begin_map();
+        wait_until_idle(&mut rb, &device);
+        assert!((rb.cached.max_speed - 2.5).abs() < 1e-6);
+
+        // Polling while Idle keeps the cached value.
+        rb.poll(&device);
+        assert!(matches!(rb.state, ReadbackState::Idle));
+        assert!((rb.cached.max_speed - 2.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn stats_readback_map_failure_resets_state_and_panics() {
+        let (device, _queue) = create_headless_device();
+        let mut rb = StatsReadback::new(&device);
+        rb.state = ReadbackState::Mapping(Arc::new(AtomicU8::new(MAP_ERR)));
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            rb.poll(&device);
+        }));
+        assert!(result.is_err());
+        assert!(matches!(rb.state, ReadbackState::Idle));
+    }
+}

@@ -106,3 +106,393 @@ fn wheel_emitter_radius_reaches_uv_endpoints() {
     input.handle_mouse_wheel(&mut tool, &mut scene, -100.0, 400.0);
     assert_eq!(scene.emitters[0].radius_uv(), EMITTER_RADIUS_UV_MIN);
 }
+
+#[test]
+fn solid_tool_drags_select_move_rotate_and_delete() {
+    let mut tool = ToolState {
+        active: ToolKind::Solid,
+        ..Default::default()
+    };
+    let mut scene = SceneObjects::default();
+    let mut prev = None;
+    let mut input = CanvasInputState::default();
+    let sim_side = 400.0;
+
+    input.pointer_uv = Some([0.30, 0.50]);
+    input.handle_mouse_button(
+        &mut tool,
+        &mut scene,
+        &mut prev,
+        sim_side,
+        0.0,
+        MouseButton::Left,
+        true,
+    );
+    assert!(matches!(input.drag, DragMode::CreateSolid { .. }));
+    input.pointer_uv = Some([0.38, 0.50]);
+    input.handle_mouse_button(
+        &mut tool,
+        &mut scene,
+        &mut prev,
+        sim_side,
+        1.0,
+        MouseButton::Left,
+        false,
+    );
+    assert_eq!(scene.shapes.len(), 1);
+    assert!(matches!(scene.selection, Some(Selection::Solid(0))));
+
+    let center = scene.shapes[0].center();
+    input.pointer_uv = Some(center);
+    input.handle_mouse_button(
+        &mut tool,
+        &mut scene,
+        &mut prev,
+        sim_side,
+        2.0,
+        MouseButton::Left,
+        true,
+    );
+    assert!(matches!(input.drag, DragMode::MoveSolid { idx: 0, .. }));
+    input.pointer_uv = Some([center[0] + 0.1, center[1]]);
+    input.handle_cursor_moved(&tool, &mut scene);
+    assert!((scene.shapes[0].center()[0] - (center[0] + 0.1)).abs() < 1e-5);
+    input.handle_mouse_button(
+        &mut tool,
+        &mut scene,
+        &mut prev,
+        sim_side,
+        2.1,
+        MouseButton::Left,
+        false,
+    );
+
+    scene.shapes[0] = ShapeGpu::rect_from_corners([0.3, 0.45], [0.6, 0.55]);
+    scene.selection = Some(Selection::Solid(0));
+    let handle = super::solid_rot_handle_uv(&scene.shapes[0], sim_side).expect("rot handle");
+    input.pointer_uv = Some(handle);
+    input.handle_mouse_button(
+        &mut tool,
+        &mut scene,
+        &mut prev,
+        sim_side,
+        3.0,
+        MouseButton::Left,
+        true,
+    );
+    assert!(matches!(input.drag, DragMode::RotateSolid { idx: 0 }));
+    input.pointer_uv = Some([0.45, 0.80]);
+    input.handle_cursor_moved(&tool, &mut scene);
+    assert!((scene.shapes[0].angle_deg() - 90.0).abs() < 1e-3);
+    input.handle_mouse_button(
+        &mut tool,
+        &mut scene,
+        &mut prev,
+        sim_side,
+        3.1,
+        MouseButton::Left,
+        false,
+    );
+
+    input.pointer_uv = Some(scene.shapes[0].center());
+    input.handle_mouse_button(
+        &mut tool,
+        &mut scene,
+        &mut prev,
+        sim_side,
+        4.0,
+        MouseButton::Right,
+        true,
+    );
+    assert!(scene.shapes.is_empty());
+}
+
+#[test]
+fn emitter_tool_creates_moves_aims_and_wheel_resizes() {
+    let mut tool = ToolState {
+        active: ToolKind::Emitter,
+        emitter_jet_power: 0.8,
+        emitter_matter: crate::fluid::emitter::MatterKind::Smoke,
+        ..Default::default()
+    };
+    let mut scene = SceneObjects::default();
+    let mut prev = None;
+    let mut input = CanvasInputState::default();
+    let sim_side = 400.0;
+
+    input.pointer_uv = Some([0.30, 0.50]);
+    input.handle_mouse_button(
+        &mut tool,
+        &mut scene,
+        &mut prev,
+        sim_side,
+        0.0,
+        MouseButton::Left,
+        true,
+    );
+    assert!(matches!(input.drag, DragMode::CreateEmitter { .. }));
+    input.pointer_uv = Some([0.40, 0.50]);
+    input.handle_mouse_button(
+        &mut tool,
+        &mut scene,
+        &mut prev,
+        sim_side,
+        1.0,
+        MouseButton::Left,
+        false,
+    );
+    assert_eq!(scene.emitters.len(), 1);
+    scene.selection = Some(Selection::Emitter(0));
+    assert!(scene.emitters[0].is_directional());
+
+    let handle = scene.emitters[0]
+        .aim_handle_uv(sim_side)
+        .expect("emitter aim handle");
+    input.pointer_uv = Some(handle);
+    input.handle_mouse_button(
+        &mut tool,
+        &mut scene,
+        &mut prev,
+        sim_side,
+        2.0,
+        MouseButton::Left,
+        true,
+    );
+    assert!(matches!(input.drag, DragMode::AimEmitter { idx: 0 }));
+    input.pointer_uv = Some([0.50, 0.80]);
+    input.handle_cursor_moved(&tool, &mut scene);
+    assert!(scene.emitters[0].dir_unit()[1] > 0.5);
+    input.handle_mouse_button(
+        &mut tool,
+        &mut scene,
+        &mut prev,
+        sim_side,
+        2.1,
+        MouseButton::Left,
+        false,
+    );
+
+    let center = scene.emitters[0].pos();
+    input.pointer_uv = Some(center);
+    input.handle_mouse_button(
+        &mut tool,
+        &mut scene,
+        &mut prev,
+        sim_side,
+        3.0,
+        MouseButton::Left,
+        true,
+    );
+    assert!(matches!(input.drag, DragMode::MoveEmitter { idx: 0, .. }));
+    input.pointer_uv = Some([center[0] + 0.05, center[1] - 0.03]);
+    input.handle_cursor_moved(&tool, &mut scene);
+    assert!((scene.emitters[0].pos()[0] - (center[0] + 0.05)).abs() < 1e-5);
+    input.handle_mouse_button(
+        &mut tool,
+        &mut scene,
+        &mut prev,
+        sim_side,
+        3.1,
+        MouseButton::Left,
+        false,
+    );
+
+    let r0 = scene.emitters[0].radius_uv();
+    input.handle_mouse_wheel(&mut tool, &mut scene, 1.0, sim_side);
+    assert!(scene.emitters[0].radius_uv() > r0);
+
+    input.pointer_uv = Some(scene.emitters[0].pos());
+    input.handle_mouse_button(
+        &mut tool,
+        &mut scene,
+        &mut prev,
+        sim_side,
+        4.0,
+        MouseButton::Right,
+        true,
+    );
+    assert!(scene.emitters.is_empty());
+}
+
+#[test]
+fn boundary_tool_paints_selects_extends_and_erases() {
+    let mut tool = ToolState {
+        active: ToolKind::Boundary,
+        boundary_brush_kind: BoundaryKind::Inflow,
+        boundary_brush_pct: 25.0,
+        boundary_brush_speed: 0.9,
+        ..Default::default()
+    };
+    let mut scene = SceneObjects::default();
+    let mut prev = None;
+    let mut input = CanvasInputState::default();
+    let sim_side = 400.0;
+
+    input.pointer_uv = Some([0.01, 0.50]);
+    input.handle_mouse_button(
+        &mut tool,
+        &mut scene,
+        &mut prev,
+        sim_side,
+        0.0,
+        MouseButton::Left,
+        true,
+    );
+    assert!(matches!(input.drag, DragMode::PaintBoundary));
+    assert_eq!(scene.boundary.ports.len(), 1);
+    input.handle_mouse_button(
+        &mut tool,
+        &mut scene,
+        &mut prev,
+        sim_side,
+        0.2,
+        MouseButton::Left,
+        false,
+    );
+
+    input.pointer_uv = Some([0.01, 0.50]);
+    input.handle_mouse_button(
+        &mut tool,
+        &mut scene,
+        &mut prev,
+        sim_side,
+        1.0,
+        MouseButton::Left,
+        true,
+    );
+    assert!(matches!(input.drag, DragMode::SelectBoundary { .. }));
+    assert_eq!(scene.selected_boundary_idx(), Some(0));
+    assert!((tool.boundary_brush_speed - 0.9).abs() < 1e-4);
+    input.pointer_uv = Some([0.01, 0.80]);
+    input.handle_cursor_moved(&tool, &mut scene);
+    assert!(matches!(input.drag, DragMode::PaintBoundary));
+    input.handle_mouse_button(
+        &mut tool,
+        &mut scene,
+        &mut prev,
+        sim_side,
+        1.2,
+        MouseButton::Left,
+        false,
+    );
+
+    input.pointer_uv = Some([0.01, 0.80]);
+    input.handle_mouse_button(
+        &mut tool,
+        &mut scene,
+        &mut prev,
+        sim_side,
+        2.0,
+        MouseButton::Right,
+        true,
+    );
+    assert!(matches!(input.drag, DragMode::EraseBoundary));
+    input.handle_cursor_moved(&tool, &mut scene);
+    input.handle_mouse_button(
+        &mut tool,
+        &mut scene,
+        &mut prev,
+        sim_side,
+        2.1,
+        MouseButton::Right,
+        false,
+    );
+    assert_eq!(input.drag, DragMode::None);
+
+    let pct0 = tool.boundary_brush_pct;
+    input.handle_mouse_wheel(&mut tool, &mut scene, 1.0, sim_side);
+    assert!(tool.boundary_brush_pct > pct0);
+}
+
+#[test]
+fn source_modes_cover_tracer_fuel_stir_heat_and_erase() {
+    let dims = GridDims::new(64, 64);
+    let mut input = CanvasInputState {
+        pointer_uv: Some([0.45, 0.50]),
+        ..Default::default()
+    };
+    let run =
+        |input: &mut CanvasInputState, tool: &ToolState, mode: SolverMode, lmb: bool, rmb: bool| {
+            input.lmb_down = lmb;
+            input.rmb_down = rmb;
+            let mut prev = Some([0.40, 0.50]);
+            input.build_source_uniform(tool, &mut prev, dims, 400.0, 2, 1.0, mode)
+        };
+
+    let smoke = ToolState::default();
+    let (src, on) = run(&mut input, &smoke, SolverMode::Incompressible, true, false);
+    assert!(on && src.mode == 1 && src.strength == smoke.tracer_release);
+    assert!((src.delta_uv[0] - 0.025).abs() < 1e-5);
+    let (src, on) = run(&mut input, &smoke, SolverMode::Incompressible, false, true);
+    assert!(on && src.mode == 2);
+
+    let fuel = ToolState {
+        tracer_mode: crate::tool::TracerBrushMode::Fuel,
+        ..Default::default()
+    };
+    let (src, on) = run(&mut input, &fuel, SolverMode::Incompressible, true, false);
+    assert!(on && src.mode == 7 && src.strength == fuel.tracer_release);
+    let (src, on) = run(&mut input, &fuel, SolverMode::Incompressible, false, true);
+    assert!(on && src.mode == 8 && src.strength == 1.0);
+    let (_, on) = run(&mut input, &fuel, SolverMode::Compressible, true, false);
+    assert!(!on, "fuel brush is disabled in Supersonic mode");
+    let (_, on) = run(&mut input, &fuel, SolverMode::Compressible, false, true);
+    assert!(!on, "fuel ignite is disabled in Supersonic mode");
+
+    let stir = ToolState {
+        active: ToolKind::Stir,
+        ..Default::default()
+    };
+    let (src, on) = run(&mut input, &stir, SolverMode::Incompressible, true, false);
+    assert!(on && src.mode == 3 && src.strength == stir.stir_strength);
+    let (src, on) = run(&mut input, &stir, SolverMode::Incompressible, false, true);
+    assert!(on && src.mode == 6);
+
+    let temp = ToolState {
+        active: ToolKind::Temperature,
+        ..Default::default()
+    };
+    let (src, on) = run(&mut input, &temp, SolverMode::Incompressible, true, false);
+    assert!(on && src.mode == 4 && src.strength == temp.temp_power);
+    let (src, on) = run(&mut input, &temp, SolverMode::Incompressible, false, true);
+    assert!(on && src.mode == 5);
+
+    let (_, on) = run(&mut input, &smoke, SolverMode::Incompressible, false, false);
+    assert!(!on);
+}
+
+#[test]
+fn panel_flags_encode_pointer_tone_tool_and_regime_bits() {
+    let tool = ToolState {
+        active: ToolKind::Boundary,
+        ..Default::default()
+    };
+    let input = CanvasInputState {
+        lmb_down: true,
+        rmb_down: true,
+        ..Default::default()
+    };
+    let flags = input.panel_flags(
+        &tool,
+        crate::config::ToneMapKind::Filmic,
+        SolverMode::Compressible,
+        true,
+    );
+    assert_ne!(flags & 1, 0);
+    assert_ne!(flags & 2, 0);
+    assert_eq!((flags >> 3) & 3, 1);
+    assert_ne!(flags & 32, 0);
+    assert_ne!(flags & 64, 0);
+    assert_ne!(flags & 128, 0);
+    assert_ne!(flags & 256, 0);
+
+    let tracer = ToolState::default();
+    let flags = input.panel_flags(
+        &tracer,
+        crate::config::ToneMapKind::Linear,
+        SolverMode::Incompressible,
+        false,
+    );
+    assert_eq!((flags >> 3) & 3, 2);
+    assert_eq!(flags & (32 | 64 | 128 | 256), 0);
+}

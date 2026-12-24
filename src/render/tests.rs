@@ -317,11 +317,13 @@ fn read_texture_rgba(
     out
 }
 
-fn render_flags_frame(
+fn render_panel_frame(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     renderer: &mut crate::render::Renderer,
     fluid: &GpuFluid,
+    grid_dims: [u32; 2],
+    view_mode: u32,
     flags: u32,
 ) -> Vec<u8> {
     let target = device.create_texture(&wgpu::TextureDescriptor {
@@ -344,9 +346,9 @@ fn render_flags_frame(
     renderer.apply_textures(device, queue, &mut full_output.textures_delta);
     let panel = PanelUniform {
         rect_px: [0.0, 0.0, 64.0, 64.0],
-        grid_dims: [64, 64],
+        grid_dims,
         corner_radius_px: 0.0,
-        view_mode: 0,
+        view_mode,
         pointer_uv: [-1.0, -1.0],
         brush_radius_uv: 0.05,
         refraction: 0.0,
@@ -418,8 +420,8 @@ fn f16_panel_flag_routes_display_to_live_f16_tracer() {
             .map(|p| u64::from(p[0]) + u64::from(p[1]) + u64::from(p[2]))
             .sum()
     };
-    let f32_px = render_flags_frame(&device, &queue, &mut renderer, &fluid, 0);
-    let f16_px = render_flags_frame(&device, &queue, &mut renderer, &fluid, 1024);
+    let f32_px = render_panel_frame(&device, &queue, &mut renderer, &fluid, [64, 64], 0, 0);
+    let f16_px = render_panel_frame(&device, &queue, &mut renderer, &fluid, [64, 64], 0, 1024);
     let l32 = luma(&f32_px);
     let l16 = luma(&f16_px);
     let delta: u64 = f16_px
@@ -431,4 +433,152 @@ fn f16_panel_flag_routes_display_to_live_f16_tracer() {
         l16 > l32 + 50_000 && delta > 50_000,
         "flags bit10 failed to route display to live f16 tracer: f32_luma={l32}, f16_luma={l16}, delta={delta}"
     );
+}
+
+fn frame_luma(px: &[u8]) -> u64 {
+    px.as_chunks::<4>()
+        .0
+        .iter()
+        .map(|p| u64::from(p[0]) + u64::from(p[1]) + u64::from(p[2]))
+        .sum()
+}
+
+#[test]
+fn grid_rebuild_rebinds_renderer_to_new_fluid_buffers() {
+    let (device, queue) = create_headless_device();
+    let mut fluid = GpuFluid::new(&device, GridDims::new(32, 32));
+    let mut renderer = crate::render::Renderer::new(
+        &device,
+        wgpu::TextureFormat::Rgba8Unorm,
+        &fluid.buffers,
+        &fluid.solid_uniform_buf,
+        &fluid.boundary_uniform_buf,
+    );
+    let first = render_panel_frame(&device, &queue, &mut renderer, &fluid, [32, 32], 0, 0);
+    assert!(frame_luma(&first) > 0);
+
+    // App::render rebuilds the fluid and rebinds renderer field buffers when grid size changes.
+    let mut rebuilt = GpuFluid::new(&device, GridDims::new(64, 64));
+    rebuilt.solver_mode = fluid.solver_mode;
+    rebuilt.pressure_solver = fluid.pressure_solver;
+    rebuilt.boundary = fluid.boundary.clone();
+    rebuilt.write_boundary_uniform(&queue, None, None);
+    renderer.rebind_fields(
+        &device,
+        &rebuilt.buffers,
+        &rebuilt.solid_uniform_buf,
+        &rebuilt.boundary_uniform_buf,
+    );
+    fluid = rebuilt;
+
+    let base = render_panel_frame(&device, &queue, &mut renderer, &fluid, [64, 64], 0, 0);
+    let src = SourceUniform {
+        pos_uv: [0.50, 0.50],
+        prev_uv: [0.50, 0.50],
+        radius_uv: 0.24,
+        strength: 1.0,
+        color_oklab: srgb_to_oklab([1.0, 0.45, 0.15]),
+        mode: 1,
+        dt: 1.0 / 120.0,
+        ..Default::default()
+    };
+    fluid.write_solid_uniform(&queue, 1.0 / 120.0, 0.02, &[], None);
+    fluid.write_step_uniforms(&queue, 1.0 / 120.0, 0.0, 0.0, 0.0, src);
+    let mut enc = device.create_command_encoder(&Default::default());
+    fluid.encode_step(&mut enc, 0.0, 0.0, true);
+    queue.submit(std::iter::once(enc.finish()));
+    assert_eq!(fluid.dims(), GridDims::new(64, 64));
+
+    let lit = render_panel_frame(&device, &queue, &mut renderer, &fluid, [64, 64], 0, 0);
+    assert!(
+        frame_luma(&lit) > frame_luma(&base) + 20_000,
+        "renderer still reads stale pre-rebuild buffers: base={}, lit={}",
+        frame_luma(&base),
+        frame_luma(&lit)
+    );
+}
+
+#[test]
+fn shader_view_modes_render_distinct_nonempty_frames() {
+    let (device, queue) = create_headless_device();
+    let dims = GridDims::new(64, 64);
+    let mut fluid = GpuFluid::new(&device, dims);
+    fluid.write_boundary_uniform(&queue, None, None);
+    let sources = [
+        SourceUniform {
+            pos_uv: [0.52, 0.50],
+            prev_uv: [0.40, 0.50],
+            delta_uv: [0.12, 0.0],
+            radius_uv: 0.12,
+            strength: 1.0,
+            mode: 3,
+            dt: 1.0 / 120.0,
+            ..Default::default()
+        },
+        SourceUniform {
+            pos_uv: [0.50, 0.50],
+            prev_uv: [0.50, 0.50],
+            radius_uv: 0.16,
+            strength: 1.0,
+            color_oklab: srgb_to_oklab([1.0, 0.45, 0.15]),
+            mode: 1,
+            dt: 1.0 / 120.0,
+            ..Default::default()
+        },
+        SourceUniform {
+            pos_uv: [0.45, 0.55],
+            prev_uv: [0.45, 0.55],
+            radius_uv: 0.12,
+            strength: 1.5,
+            mode: 4,
+            dt: 1.0 / 120.0,
+            ..Default::default()
+        },
+    ];
+    for src in sources {
+        fluid.write_solid_uniform(&queue, 1.0 / 120.0, 0.02, &[], None);
+        fluid.write_step_uniforms(&queue, 1.0 / 120.0, 0.0, 0.0, 0.0, src);
+        let mut enc = device.create_command_encoder(&Default::default());
+        fluid.encode_step(&mut enc, 0.0, 0.0, true);
+        queue.submit(std::iter::once(enc.finish()));
+    }
+
+    let mut renderer = crate::render::Renderer::new(
+        &device,
+        wgpu::TextureFormat::Rgba8Unorm,
+        &fluid.buffers,
+        &fluid.solid_uniform_buf,
+        &fluid.boundary_uniform_buf,
+    );
+    let mut frames = Vec::new();
+    for view_mode in 0..=4 {
+        let pixels = render_panel_frame(
+            &device,
+            &queue,
+            &mut renderer,
+            &fluid,
+            [64, 64],
+            view_mode,
+            0,
+        );
+        let luma = frame_luma(&pixels);
+        assert!(
+            luma > 10_000,
+            "view mode {view_mode} rendered essentially empty: luma={luma}"
+        );
+        frames.push(pixels);
+    }
+    for a in 0..frames.len() {
+        for b in (a + 1)..frames.len() {
+            let diff: u64 = frames[a]
+                .iter()
+                .zip(&frames[b])
+                .map(|(x, y)| u64::from(x.abs_diff(*y)))
+                .sum();
+            assert!(
+                diff > 10_000,
+                "view modes {a} and {b} rendered indistinguishable frames (diff={diff})"
+            );
+        }
+    }
 }

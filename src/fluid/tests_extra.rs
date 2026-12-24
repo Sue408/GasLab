@@ -440,3 +440,202 @@ fn clear_temperature_and_reset_boundaries_are_independent() {
         "reset boundaries must restore closed walls"
     );
 }
+
+fn inject_incompressible(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    fluid: &mut GpuFluid,
+    mode: u32,
+) {
+    let src = SourceUniform {
+        pos_uv: [0.5, 0.5],
+        prev_uv: [0.5, 0.5],
+        radius_uv: 0.12,
+        strength: 1.0,
+        mode,
+        dt: FIXED_DT * 4.0,
+        ..Default::default()
+    };
+    fluid.write_solid_uniform(queue, FIXED_DT, 0.02, &[], None);
+    fluid.write_step_uniforms(queue, FIXED_DT, 0.0, 0.0, 0.0, src);
+    let mut enc = device.create_command_encoder(&Default::default());
+    fluid.encode_step(&mut enc, 0.0, 0.0, true);
+    queue.submit(std::iter::once(enc.finish()));
+}
+
+fn incompressible_clear_sums(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    fluid: &GpuFluid,
+    dims: GridDims,
+) -> (f64, f64, f64) {
+    let tracer: Vec<[f32; 4]> = readback_vec(
+        device,
+        queue,
+        fluid.buffers.tracer.read(),
+        dims.tracer_cells(),
+    );
+    let temp: Vec<[f32; 4]> = readback_vec(
+        device,
+        queue,
+        fluid.buffers.temperature.read(),
+        dims.vel_cells(),
+    );
+    let smoke = tracer.iter().map(|c| f64::from(c[3])).sum();
+    let heat = temp.iter().map(|c| f64::from(c[0].abs())).sum();
+    let fuel = temp.iter().map(|c| f64::from(c[1])).sum();
+    (smoke, heat, fuel)
+}
+
+#[test]
+fn incompressible_clear_temperature_and_clear_tracer_keep_their_own_channels() {
+    let (device, queue) = create_headless_device();
+    let dims = GridDims::new(64, 64);
+    let mut fluid = GpuFluid::new(&device, dims);
+    fluid.write_boundary_uniform(&queue, None, None);
+
+    inject_incompressible(&device, &queue, &mut fluid, 1);
+    inject_incompressible(&device, &queue, &mut fluid, 7);
+    inject_incompressible(&device, &queue, &mut fluid, 4);
+    let (smoke, heat, fuel) = incompressible_clear_sums(&device, &queue, &fluid, dims);
+    assert!(
+        smoke > 1e-3 && heat > 1e-2 && fuel > 1e-2,
+        "fixture missing: smoke={smoke} heat={heat} fuel={fuel}"
+    );
+
+    let mut enc = device.create_command_encoder(&Default::default());
+    fluid.clear_temperature(&mut enc);
+    queue.submit(std::iter::once(enc.finish()));
+    let (smoke, heat, fuel) = incompressible_clear_sums(&device, &queue, &fluid, dims);
+    assert!(
+        heat <= 1e-5,
+        "clear_temperature must zero temperature, got {heat}"
+    );
+    assert!(
+        fuel > 1e-2,
+        "clear_temperature must preserve fuel, got {fuel}"
+    );
+    assert!(
+        smoke > 1e-3,
+        "clear_temperature must preserve smoke, got {smoke}"
+    );
+
+    inject_incompressible(&device, &queue, &mut fluid, 4);
+    inject_incompressible(&device, &queue, &mut fluid, 7);
+    let mut enc = device.create_command_encoder(&Default::default());
+    fluid.clear_tracer(&mut enc);
+    queue.submit(std::iter::once(enc.finish()));
+    let (smoke, heat, fuel) = incompressible_clear_sums(&device, &queue, &fluid, dims);
+    assert!(smoke <= 1e-6, "clear_tracer must zero smoke, got {smoke}");
+    assert!(
+        fuel <= 1e-5,
+        "clear_tracer must clear the incompressible fuel channel, got {fuel}"
+    );
+    assert!(
+        heat > 1e-2,
+        "clear_tracer must preserve temperature, got {heat}"
+    );
+}
+
+#[test]
+fn compressible_clear_temperature_resets_flow_but_preserves_smoke_tracer() {
+    let (device, queue) = create_headless_device();
+    let dims = GridDims::new(64, 64);
+    let mut fluid = GpuFluid::new(&device, dims);
+    fluid.solver_mode = SolverMode::Compressible;
+    fluid.write_boundary_uniform(&queue, None, None);
+
+    let smoke_src = SourceUniform {
+        pos_uv: [0.5, 0.5],
+        prev_uv: [0.5, 0.5],
+        radius_uv: 0.12,
+        strength: 1.0,
+        mode: 1,
+        dt: FIXED_DT * 4.0,
+        color_oklab: srgb_to_oklab([0.8, 0.2, 0.1]),
+        ..Default::default()
+    };
+    fluid.write_solid_uniform(&queue, FIXED_DT, 0.02, &[], None);
+    fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.0, 0.0, smoke_src);
+    let mut enc = device.create_command_encoder(&Default::default());
+    fluid.encode_step(&mut enc, 0.0, 0.0, true);
+    queue.submit(std::iter::once(enc.finish()));
+
+    let blast_src = SourceUniform {
+        pos_uv: [0.5, 0.5],
+        prev_uv: [0.5, 0.5],
+        radius_uv: 0.08,
+        strength: 9.0,
+        mode: 4,
+        dt: FIXED_DT * 4.0,
+        ..Default::default()
+    };
+    fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.0, 0.0, blast_src);
+    let mut enc = device.create_command_encoder(&Default::default());
+    fluid.encode_step(&mut enc, 0.0, 0.0, true);
+    queue.submit(std::iter::once(enc.finish()));
+
+    let tracer_before: Vec<[f32; 4]> = readback_vec(
+        &device,
+        &queue,
+        fluid.buffers.tracer.read(),
+        dims.tracer_cells(),
+    );
+    let smoke_before: f64 = tracer_before.iter().map(|c| f64::from(c[3])).sum();
+    let conserved_before: Vec<[f32; 4]> = readback_vec(
+        &device,
+        &queue,
+        fluid.compressible_conserved().expect("conserved buffer"),
+        dims.vel_cells(),
+    );
+    let hot_rho = conserved_before
+        .iter()
+        .map(|c| c[0])
+        .fold(0.0_f32, f32::max);
+    assert!(smoke_before > 1e-3, "fixture smoke missing: {smoke_before}");
+    assert!(hot_rho > 1.01, "fixture blast missing: max rho={hot_rho}");
+
+    let mut enc = device.create_command_encoder(&Default::default());
+    fluid.clear_temperature(&mut enc);
+    queue.submit(std::iter::once(enc.finish()));
+
+    let tracer_after: Vec<[f32; 4]> = readback_vec(
+        &device,
+        &queue,
+        fluid.buffers.tracer.read(),
+        dims.tracer_cells(),
+    );
+    let smoke_after: f64 = tracer_after.iter().map(|c| f64::from(c[3])).sum();
+    let temp_after: Vec<[f32; 4]> = readback_vec(
+        &device,
+        &queue,
+        fluid.buffers.temperature.read(),
+        dims.vel_cells(),
+    );
+    let conserved_after: Vec<[f32; 4]> = readback_vec(
+        &device,
+        &queue,
+        fluid.compressible_conserved().expect("conserved buffer"),
+        dims.vel_cells(),
+    );
+    assert!(
+        (smoke_after - smoke_before).abs() < smoke_before * 0.05,
+        "clear_temperature in Supersonic must preserve smoke tracer: before={smoke_before} after={smoke_after}"
+    );
+    assert!(
+        temp_after.iter().all(|c| c.iter().all(|v| v.abs() <= 1e-6)),
+        "clear_temperature in Supersonic must zero shared temperature/fuel fields"
+    );
+    let max_mom = conserved_after
+        .iter()
+        .map(|c| c[1].abs().max(c[2].abs()))
+        .fold(0.0_f32, f32::max);
+    let rho_dev = conserved_after
+        .iter()
+        .map(|c| (c[0] - 1.0).abs())
+        .fold(0.0_f32, f32::max);
+    assert!(
+        max_mom < 1e-4 && rho_dev < 1e-4,
+        "clear_temperature in Supersonic must reset conserved flow to ambient: max_mom={max_mom} rho_dev={rho_dev}"
+    );
+}

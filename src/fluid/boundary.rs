@@ -353,10 +353,6 @@ impl BoundaryConfig {
         }
     }
 
-    pub fn set_whole_edge(&mut self, edge: BoundaryEdge, kind: BoundaryKind, speed: f32) {
-        self.paint_span(edge, 0, EDGE_BINS_U8, kind, speed, None);
-    }
-
     pub fn to_uniform(
         &self,
         hover: Option<(BoundaryEdge, u8, u8, BoundaryKind)>,

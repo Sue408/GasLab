@@ -85,14 +85,6 @@ pub enum SolidShapeKind {
 }
 
 impl SolidShapeKind {
-    pub const ALL: [Self; 5] = [
-        Self::Circle,
-        Self::Rect,
-        Self::Capsule,
-        Self::Wedge,
-        Self::Airfoil,
-    ];
-
     pub const fn label(self) -> &'static str {
         match self {
             Self::Circle => "Circle",
@@ -195,6 +187,22 @@ pub fn rainbow_rgb_f32(time_sec: f32) -> [f32; 3] {
         _ => (c, 0.0, x),
     };
     [r + m, g + m, b + m]
+}
+
+/// Shared emitter overlay / brush accent palette (smoke keeps its configured color).
+pub const fn emitter_rgb_u8(
+    matter: MatterKind,
+    thermal: ThermalMode,
+    smoke_rgb: [u8; 3],
+) -> [u8; 3] {
+    match (matter, thermal) {
+        (MatterKind::Smoke, _) => smoke_rgb,
+        (MatterKind::Fuel, ThermalMode::Heat) => [255, 175, 68],
+        (MatterKind::Fuel, _) => [110, 200, 255],
+        (MatterKind::None, ThermalMode::Heat) => [251, 113, 133],
+        (MatterKind::None, ThermalMode::Cool) => [125, 211, 252],
+        (MatterKind::None, ThermalMode::Off) => [98, 234, 211],
+    }
 }
 
 pub fn rainbow_rgb_u8(time_sec: f32) -> [u8; 3] {
@@ -375,15 +383,8 @@ impl ToolState {
             ToolKind::Boundary => [45.0 / 255.0, 212.0 / 255.0, 191.0 / 255.0],
             ToolKind::Emitter => match (self.emitter_matter, self.emitter_thermal) {
                 (MatterKind::Smoke, _) => self.emitter_color.resolve_rgb_f32(time_sec),
-                (MatterKind::Fuel, _) => [110.0 / 255.0, 200.0 / 255.0, 1.0],
-                (MatterKind::None, ThermalMode::Heat) => {
-                    [251.0 / 255.0, 113.0 / 255.0, 133.0 / 255.0]
-                }
-                (MatterKind::None, ThermalMode::Cool) => {
-                    [125.0 / 255.0, 211.0 / 255.0, 252.0 / 255.0]
-                }
-                (MatterKind::None, ThermalMode::Off) => {
-                    [45.0 / 255.0, 212.0 / 255.0, 191.0 / 255.0]
+                (matter, thermal) => {
+                    rgb_u8_to_f32(emitter_rgb_u8(matter, thermal, self.emitter_color.rgb))
                 }
             },
         }

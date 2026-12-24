@@ -1,7 +1,7 @@
 use super::tests::{create_headless_device, readback_vec};
 use super::*;
 use crate::config::FIXED_DT;
-use crate::fluid::fields::{GridDims, SourceUniform, srgb_to_oklab};
+use crate::fluid::fields::{FULL_SOLID, GridDims, SourceUniform, srgb_to_oklab};
 use crate::fluid::solid::ShapeGpu;
 
 #[test]
@@ -242,4 +242,79 @@ fn moving_soft_solid_stirs_surrounding_gas_and_stays_divergence_free() {
         max_div < 0.05,
         "moving soft solid must remain divergence-free: max_div={max_div}"
     );
+}
+
+#[test]
+fn rotated_capsule_wedge_and_airfoil_gpu_sdf_matches_cpu() {
+    let (device, queue) = create_headless_device();
+    let dims = GridDims::new(64, 64);
+    let dx = dims.dx();
+    let shapes = [
+        ShapeGpu::capsule([0.30, 0.30], [0.70, 0.60], 0.045),
+        ShapeGpu::wedge(0.50, 0.50, 0.24, 0.11, 0.60),
+        ShapeGpu::airfoil(0.50, 0.50, 0.24, 0.055, -0.45),
+    ];
+    let idle = SourceUniform::default();
+    for shape in shapes {
+        assert!(
+            shape.angle_deg().abs() > 15.0,
+            "fixture must exercise non-zero rotation, got {}",
+            shape.angle_deg()
+        );
+        let mut fluid = GpuFluid::new(&device, dims);
+        for _ in 0..8 {
+            fluid.write_solid_uniform(&queue, FIXED_DT, 0.02, &[shape], None);
+            fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.0, 0.0, idle);
+            let mut enc = device.create_command_encoder(&Default::default());
+            fluid.encode_step(&mut enc, 0.0, 0.0, false);
+            queue.submit(std::iter::once(enc.finish()));
+        }
+        let landed: Vec<f32> = readback_vec(
+            &device,
+            &queue,
+            &fluid.buffers.solid_fraction,
+            dims.vel_cells(),
+        );
+        let n = dims.vel_n as usize;
+        let denom = 1.3 * dx;
+        let mut max_err = 0.0_f32;
+        let mut full_cells = 0usize;
+        let mut zero_cells = 0usize;
+        for j in 0..n {
+            for i in 0..n {
+                let p = [(i as f32 + 0.5) * dx, (j as f32 + 0.5) * dx];
+                let sdf = shape.signed_distance(p);
+                let expected = (0.5 - sdf / denom).clamp(0.0, 1.0);
+                let actual = landed[j * n + i];
+                max_err = max_err.max((actual - expected).abs());
+                if expected >= 0.99 {
+                    full_cells += 1;
+                    assert!(
+                        actual >= FULL_SOLID,
+                        "GPU solid fraction {actual} below FULL_SOLID for {} at ({i},{j}), expected {expected}",
+                        shape.label()
+                    );
+                }
+                if expected <= 1e-4 {
+                    zero_cells += 1;
+                    assert!(
+                        actual <= 1e-4,
+                        "GPU solid fraction {actual} leaked outside {} at ({i},{j})",
+                        shape.label()
+                    );
+                }
+            }
+        }
+        assert!(
+            full_cells > 20,
+            "{} fixture too small: {full_cells}",
+            shape.label()
+        );
+        assert!(zero_cells > n * n / 2);
+        assert!(
+            max_err < 0.01,
+            "rotated {} GPU/CPU SDF mismatch: max_err={max_err}",
+            shape.label()
+        );
+    }
 }

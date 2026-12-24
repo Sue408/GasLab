@@ -78,12 +78,13 @@
 
 ## P1：状态一致性、布局与渲染问题
 
-### [ ] BUG-08 `ui/` 直接修改领域状态，与 `UiAction` 延迟一帧应用混用
+### [x] BUG-08 `ui/` 直接修改领域状态，与 `UiAction` 延迟一帧应用混用
 
 - **位置**：`src/ui/mod.rs:241-253`（直接写 `sim.solver_mode`）；`src/ui/tune.rs:80-174`；`src/ui/inspector.rs:44-242`；对照 `src/actions.rs:25-63` 与 `src/app.rs:297-312`
 - **现象**：Tune 滑条、求解器切换、Inspector 编辑在当前帧直接生效；`SelectTool`、`SwapDiagSlot`、`LoadPreset`、清场动作在 `present` 之后才应用，下一帧生效。
 - **后果**：同一帧可能混用两个版本的状态；`active_preset` 无法准确失效；交互层难写单元测试；违反 `docs/design.md` 中“`ui/` 只发动作”的分层约定。
 - **修复方向**：统一收敛为显式 Action / 帧边界 reducer；`ui/` 只读快照并发出动作，不回写 `&mut SimConfig` / `&mut SceneObjects`。
+- **已修复**：`build_ui`/面板/Inspector/Tune 现只接收 `&SimConfig`/`&ToolState`/`&SceneObjects`/`&ProjectStore` 快照并发出 `UiAction::Sim/Tool/Scene`；控件（滑条、分段、颜色选择器）改为无副作用返回新值；动作统一在 `apply_ui_action` 的 `SimAction/ToolAction/SceneAction` reducer 中一次性应用，帧在动作后重新 `sync_active_highlight`。仅 `UiState` 本地输入缓冲（保存名称 TextEdit）仍为即时 UI 状态。测试覆盖 reducer、键盘/抽屉/清除映射与 headless egui 点击发动作。
 
 ### [x] BUG-09 `active_preset` 高亮与实际场景不同步
 
@@ -218,7 +219,7 @@
 
 ## P3：测试、Benchmark 与规范清理
 
-### [ ] TEST-01 交互层与可压缩路径测试覆盖不足
+### [x] TEST-01 交互层与可压缩路径测试覆盖不足
 
 - **位置**：`src/input.rs`、`src/actions.rs`、`src/ui/**`（无单测）；`src/fluid/tests_compressible.rs`；`src/fluid/solid.rs:476-478`
 - **缺口**：
@@ -227,7 +228,7 @@
   - 旋转 SDF 只有 Rect 有非零角度断言，Capsule/Wedge/Airfoil 缺 CPU/GPU 旋转对照；
   - 没有分辨率切换、`StatsReadback` 异步状态机、`clear_tracer`/`clear_temperature` 对 fuel 语义的测试。
 - **修复方向**：补纯状态单元测试、egui headless 点击测试、shader 读回颜色/视图映射测试。
-- **本轮进度**：已补 f16 可压 source/往返转换、f16 bit10 渲染路由集成、surface 失败状态机、MG 阈值收紧与水平镜面 `u/p/v/temp` 校验、sources-pass 活动判定；仍缺旋转 SDF 多形状对照、分辨率切换/StatsReadback 状态机、清除语义及完整交互层映射测试。
+- **已补齐**：交互映射与 PendingClears（`input::tests`/`actions::tests`/headless egui 点击发动作）；Capsule/Wedge/Airfoil 非零旋转 CPU/GPU SDF 对照；分辨率切换后 `rebind_fields` 与新 buffer 渲染验证；`StatsReadback` 异步状态机与失败恢复；不可压/可压 `clear_tracer`/`clear_temperature` 对 fuel/smoke 语义；可压 emitter/source 烟雾与 outflow 边界稳定性；5 种视图模式渲染读回互异；f16 可压/f16 bit10 路由/MG 阈值与镜面对称此前已补。仍保留的已知边界：MAP_ERR 路径按设计显式 panic（测试验证重置+报错），未做 UI 截图级像素回归。
 
 ### [x] TEST-02 测试 helper 重复且强依赖独显
 
@@ -242,10 +243,11 @@
 - **修复方向**：bench 接入 stats 回读或明确仅测 GPU pass；补 Supersonic/多场景 case；保存带设备/后端/参数的原始记录；更新 M4 表（当前实测 3.372 ms vs 文档 3.111 ms）。
 - **补充**：bench 已加入 f16 case（C1f/C3f/C5s/C5sf）与末帧像素/质量对照，见本地 `bench-results/f16-acceptance.md`（不入库）。
 
-### [ ] CLEAN-01 少量死代码与重复实现
+### [x] CLEAN-01 少量死代码与重复实现
 
 - **位置**：`src/tool.rs:81-87`（`SolidShapeKind::ALL` 无引用）；`src/fluid/boundary.rs:315-317`（`set_whole_edge` 无引用）；`src/actions.rs:57-62` vs `79-84`（`SelectTool` 与键盘 select 逻辑重复）；`src/ui/overlays.rs:5-39` 与 `src/tool.rs:277-318` 与 `display.wgsl` 重复 OKLab/调色板常量。
 - **修复方向**：删未用 API，抽共享 `select_tool` 与颜色转换常量。
+- **已清理**：删除未用 `SolidShapeKind::ALL` 与 `BoundaryConfig::set_whole_edge`；工具选择已统一走 `select_tool`；`ui/overlays.rs` 复用 `fields::oklab_to_srgb`，发射器调色板统一到 `tool::emitter_rgb_u8`（overlay 与 brush accent 共用）。WGSL 侧 OKLab 公式仍独立实现（跨语言无法共享 Rust 常量），已保持与 CPU 公式一致并用 GPU 渲染测试覆盖。
 
 ### [ ] CLEAN-02 多个文件贴近 500 行上限
 
