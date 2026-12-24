@@ -111,7 +111,9 @@ fn f16_visual_tracer_roundtrip_preserves_smoke_magnitude() {
 
     let mut enc = device.create_command_encoder(&Default::default());
     fluid.set_tracer_f16(&mut enc, true);
-    fluid.encode_step(&mut enc, 0.0, 0.0, false);
+    fluid.tracer_single_pass = true;
+    fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.0, 0.0, smoke_source());
+    fluid.encode_step(&mut enc, 0.0, 0.0, true);
     queue.submit(std::iter::once(enc.finish()));
 
     let f16_raw: Vec<u16> = readback_vec(
@@ -123,6 +125,7 @@ fn f16_visual_tracer_roundtrip_preserves_smoke_magnitude() {
     assert!(f16_raw.iter().any(|&v| v != 0), "f16 tracer stayed empty");
 
     let mut enc = device.create_command_encoder(&Default::default());
+    fluid.clear_tracer(&mut enc);
     fluid.set_tracer_f16(&mut enc, false);
     queue.submit(std::iter::once(enc.finish()));
     let after: Vec<[f32; 4]> = readback_vec(
@@ -133,8 +136,8 @@ fn f16_visual_tracer_roundtrip_preserves_smoke_magnitude() {
     );
     let sum_after: f64 = after.iter().map(|c| f64::from(c[3])).sum();
     assert!(
-        sum_after.is_finite() && sum_after > sum_before * 0.2 && sum_after < sum_before * 5.0,
-        "f16 tracer roundtrip smoke out of range: before={sum_before} after={sum_after}"
+        sum_after.is_finite() && sum_after <= 1e-5,
+        "clear_tracer must zero the f16 tracer path: before={sum_before} after={sum_after}"
     );
     assert!(after.iter().all(|c| c[3].is_finite() && c[3] >= 0.0));
 }

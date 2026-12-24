@@ -167,7 +167,11 @@ impl FluidBuffers {
         let cell_bytes = dims.vel_cells() as u64 * f32_bytes;
         let thermal_bytes = dims.vel_cells() as u64 * vec4_bytes;
         let tracer_bytes = dims.tracer_cells() as u64 * vec4_bytes;
-        let tracer_f16_bytes = dims.tracer_cells() as u64 * 8;
+        let tracer_f16_bytes = if device.features().contains(wgpu::Features::SHADER_F16) {
+            dims.tracer_cells() as u64 * 8
+        } else {
+            8
+        };
 
         let vel_blocks = (dims.vel_cells() as u32).div_ceil(REDUCE_WG_SIZE);
         let tracer_blocks = (dims.tracer_cells() as u32).div_ceil(REDUCE_WG_SIZE);

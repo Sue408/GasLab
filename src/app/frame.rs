@@ -49,7 +49,7 @@ impl App {
             self.s.canvas_input.pointer_uv = rt.layout.map_pointer_to_sim(pt);
         }
 
-        self.s.ui.f16_available = rt.gpu.supports_f16;
+        self.s.ui.f16_available = rt.fluid.f16_supported();
         if !self.s.ui.f16_available {
             self.s.sim.approx_visual_f16 = false;
         }

@@ -10,7 +10,6 @@ pub struct GpuContext {
     pub queue: wgpu::Queue,
     pub surface_config: wgpu::SurfaceConfiguration,
     pub adapter_info: wgpu::AdapterInfo,
-    pub supports_f16: bool,
 }
 
 impl GpuContext {
@@ -113,7 +112,6 @@ impl GpuContext {
             queue,
             surface_config,
             adapter_info,
-            supports_f16,
         }
     }
 

@@ -9,7 +9,6 @@ use crate::tool::ToolState;
 use crate::ui::state::UiState;
 
 /// Pure non-GPU application session state (kept separate from `app.rs` window/render orchestration).
-#[derive(Default)]
 pub struct AppSession {
     pub sim: SimConfig,
     pub views: ViewLayoutState,
@@ -25,6 +24,55 @@ pub struct AppSession {
     pub modifiers: ModifiersState,
     pub pointer_over_ui: bool,
     pub sim_time: f32,
+}
+
+impl Default for AppSession {
+    fn default() -> Self {
+        let projects = ProjectStore::default();
+        let active = &projects.active;
+        let sim = SimConfig {
+            solver_mode: active.solver_mode,
+            buoyancy: active.buoyancy,
+            vorticity: active.vorticity,
+            temp_relax: active.temp_relax,
+            viscosity: active.viscosity,
+            ..Default::default()
+        };
+        let mut views = ViewLayoutState::default();
+        if views.main != active.default_view {
+            if let Some(slot) = views
+                .diag_slots
+                .iter()
+                .position(|&v| v == active.default_view)
+            {
+                views.swap_with_main(slot);
+            } else {
+                views.main = active.default_view;
+            }
+        }
+        let scene = SceneObjects {
+            boundary: active.boundary.clone(),
+            shapes: active.shapes.clone(),
+            emitters: active.emitters.clone(),
+            ..Default::default()
+        };
+        Self {
+            sim,
+            views,
+            tool: ToolState::default(),
+            scene,
+            ui: UiState::default(),
+            projects,
+            history: UndoHistory::default(),
+            canvas_input: CanvasInputState::default(),
+            prev_sim_uv: None,
+            pending: PendingClears::default(),
+            pending_recipe: None,
+            modifiers: ModifiersState::default(),
+            pointer_over_ui: false,
+            sim_time: 0.0,
+        }
+    }
 }
 
 impl AppSession {

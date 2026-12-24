@@ -168,6 +168,8 @@ UI 样式和交互的参考实现：[`ui-demo.html`](./ui-demo.html)。浏览器
 | `temperature` | 格心，速度网格 | 相对环境温度 $T$，可正可负 |
 | `solid_fraction` | 格心，速度网格 | $s\in[0,1]$，软固体 |
 | `tracer` | 格心，示踪剂网格 | 打包为单个 `vec4<f32>`：`(smoke·L, smoke·a, smoke·b, smoke)`，逻辑上对应 OKLab 混色 `tint` + 烟浓度 `smoke`，避免 WGSL `vec3` 16 字节对齐浪费并减半访存带宽 |
+
+> **可选 f16 视觉 tracer 存储（默认关闭）**：Display → Approximation 中的 f16 开关在设备支持 `SHADER_F16` 时启用，把被动视觉 tracer 的 ping-pong/临时缓冲切换为 `vec4<f16>`（物理场仍为 f32）；切换时通过转换 pass 迁移当前场，`PanelUniform.flags` bit10 通知渲染器走 f16 显示管线。设备不支持时开关显式禁用，不静默降级。
 | `solid_dye` | 格心，示踪剂网格 | 由形状/SDF 派生的固体清除掩码 |
 | `stats` | GPU 归约结果 | `max_speed`、`max_pressure`、`mean_p`、`max_vort`、`min_temp`、`max_temp`、`max_smoke` |
 
@@ -199,7 +201,7 @@ $$
 
 ### 4.3 单个固定时间步
 
-固定物理步长 `FIXED_DT = 1/120 s`，用 accumulator 累积，单帧最多执行 `MAX_SUBSTEPS = 8` 个子步。不提供 `0.5× / 1× / 2× / 4×` 速度倍率；求解强度由 `Quality` 独立决定，渲染帧率不改变固定步长与物理配置。所有鼠标源项按“每秒速率 × `FIXED_DT`”注入。
+固定物理步长 `FIXED_DT = 1/120 s`，用 accumulator 累积，单帧最多执行 `MAX_SUBSTEPS = 8` 个子步。不提供 `0.5× / 1× / 2× / 4×` 速度倍率；当前求解参数不随帧率自动变化；`Quality`、`Max FPS` 与分帧/稳帧按计划暂缓接入，渲染帧率不改变固定步长与物理配置。所有鼠标源项按“每秒速率 × `FIXED_DT`”注入。
 
 伪代码：
 

@@ -411,7 +411,9 @@ impl ProjectStore {
             expected.sim.temp_relax = self.active.temp_relax;
             expected.sim.viscosity = self.active.viscosity;
             expected.domain_m = self.active.domain_length_m;
-            if expected.matches_live(sim, views, self.active.domain_length_m, scene) {
+            let views_match = views.main == self.active.default_view;
+            if views_match && expected.matches_live(sim, views, self.active.domain_length_m, scene)
+            {
                 self.live_baseline = Some(expected);
             } else {
                 self.invalidate_active();
@@ -529,5 +531,15 @@ mod tests {
         store.active.domain_length_m += 0.5;
         store.sync_active_highlight(&sim, &views, &scene);
         assert_eq!(store.active_preset, None);
+    }
+
+    #[test]
+    fn default_session_matches_free_chamber_and_keeps_highlight() {
+        let mut session = crate::session::AppSession::default();
+        assert_eq!(session.projects.active_preset, Some(PresetId::FreeChamber));
+        session
+            .projects
+            .sync_active_highlight(&session.sim, &session.views, &session.scene);
+        assert_eq!(session.projects.active_preset, Some(PresetId::FreeChamber));
     }
 }

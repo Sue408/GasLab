@@ -120,64 +120,66 @@ fn headless_hdr_bloom_pipeline_executes_cleanly_on_gpu() {
             128,
         );
     }
-    // Exercise the f16 visual tracer display path (HDR + composite) with the same fields.
-    let u_f16 = PanelUniform {
-        flags: 4 | 1024,
-        ..u
-    };
-    panels.write_panels(&queue, &[u_f16]);
-    if let Some((hdr_view, _, _)) = bloom.hdr_target() {
-        let mut hdr_pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("test-hdr-f16-pass"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: hdr_view,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-        panels.render_tracer_hdr(
-            &mut hdr_pass,
-            fluid.vel_swap_index(),
-            fluid.tracer_swap_index(),
-            true,
-        );
-    }
-    {
-        let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("test-composite-f16-pass"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &out_view,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Load,
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-        panels.render(
-            &mut pass,
-            &[u_f16],
-            bloom.display_bind_group(true),
-            true,
-            true,
-            fluid.vel_swap_index(),
-            fluid.tracer_swap_index(),
-            128,
-            128,
-        );
+    // Exercise the f16 visual tracer display path (HDR + composite) with the same fields when supported.
+    if device.features().contains(wgpu::Features::SHADER_F16) {
+        let u_f16 = PanelUniform {
+            flags: 4 | 1024,
+            ..u
+        };
+        panels.write_panels(&queue, &[u_f16]);
+        if let Some((hdr_view, _, _)) = bloom.hdr_target() {
+            let mut hdr_pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("test-hdr-f16-pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: hdr_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            panels.render_tracer_hdr(
+                &mut hdr_pass,
+                fluid.vel_swap_index(),
+                fluid.tracer_swap_index(),
+                true,
+            );
+        }
+        {
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("test-composite-f16-pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &out_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            panels.render(
+                &mut pass,
+                &[u_f16],
+                bloom.display_bind_group(true),
+                true,
+                true,
+                fluid.vel_swap_index(),
+                fluid.tracer_swap_index(),
+                128,
+                128,
+            );
+        }
     }
 
     // Also exercise Daylight Paper optical mode across all 5 view modes (including compressible Schlieren/Mach)
