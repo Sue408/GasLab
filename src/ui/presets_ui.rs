@@ -134,7 +134,7 @@ pub fn draw_projects_popover(
                                         "Cancel",
                                         Icon::Close,
                                     ) {
-                                        ui_state.save_prompt_open = false;
+                                        actions.push(UiAction::CloseSavePrompt);
                                     }
                                 });
                             });

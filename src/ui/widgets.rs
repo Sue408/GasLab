@@ -57,9 +57,10 @@ pub fn slider_row(
     pal: Palette,
     name: &str,
     value_label: String,
-    value: &mut f32,
+    value: f32,
     range: RangeInclusive<f32>,
-) {
+) -> f32 {
+    let mut next = value;
     let enabled = ui.is_enabled();
     let width = ui.available_width().max(80.0);
     let sense = if enabled {
@@ -78,10 +79,10 @@ pub fn slider_row(
         && let Some(pos) = resp.interact_pointer_pos()
     {
         let t = ((pos.x - rect.min.x) / rect.width().max(1.0)).clamp(0.0, 1.0);
-        *value = min + t * span;
+        next = min + t * span;
     }
 
-    let t = ((*value - min) / span).clamp(0.0, 1.0);
+    let t = ((next - min) / span).clamp(0.0, 1.0);
     let painter = ui.painter();
     let alpha_scale = if enabled { 1.0 } else { 0.42 };
     let fade = |c: Color32| {
@@ -143,6 +144,7 @@ pub fn slider_row(
     if enabled && (resp.hovered() || resp.dragged()) {
         ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
     }
+    next
 }
 
 pub fn segmented_pair<T: Copy + PartialEq>(
@@ -150,30 +152,39 @@ pub fn segmented_pair<T: Copy + PartialEq>(
     pal: Palette,
     left: (&str, T),
     right: (&str, T),
-    current: &mut T,
-) {
+    current: T,
+) -> Option<T> {
+    let mut choice = None;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         let w = (ui.available_width() - 6.0) * 0.5;
-        if seg_btn(ui, pal, left.0, *current == left.1, vec2(w, 30.0)) {
-            *current = left.1;
+        if seg_btn(ui, pal, left.0, current == left.1, vec2(w, 30.0)) && current != left.1 {
+            choice = Some(left.1);
         }
-        if seg_btn(ui, pal, right.0, *current == right.1, vec2(w, 30.0)) {
-            *current = right.1;
+        if seg_btn(ui, pal, right.0, current == right.1, vec2(w, 30.0)) && current != right.1 {
+            choice = Some(right.1);
         }
     });
+    choice
 }
 
-pub fn segmented_triple(ui: &mut Ui, pal: Palette, choices: &[u32; 3], current: &mut u32) {
+pub fn segmented_triple(
+    ui: &mut Ui,
+    pal: Palette,
+    choices: &[u32; 3],
+    current: u32,
+) -> Option<u32> {
+    let mut choice = None;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         let w = (ui.available_width() - 12.0) / 3.0;
         for &val in choices {
-            if seg_btn(ui, pal, &val.to_string(), *current == val, vec2(w, 30.0)) {
-                *current = val;
+            if seg_btn(ui, pal, &val.to_string(), current == val, vec2(w, 30.0)) && current != val {
+                choice = Some(val);
             }
         }
     });
+    choice
 }
 
 /// Crisp non-selectable segmented button drawn directly via painter (zero text-selection capture).

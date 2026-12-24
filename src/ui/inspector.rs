@@ -8,18 +8,20 @@ use crate::fluid::emitter::{
 };
 use crate::fluid::fields::srgb_to_oklab;
 use crate::scales::format_inflow_setting_explicit;
-use crate::scene::{SceneObjects, Selection};
-use crate::tool::{SmokeColorConfig, ToolState, rgb_u8_to_f32};
+use crate::scene::SceneObjects;
+use crate::tool::{SmokeColorConfig, ToolState};
 use crate::ui::color_picker::draw_smoke_color_picker;
 use crate::ui::icons::Icon;
+use crate::ui::state::{SceneAction, ToolAction, UiAction};
 use crate::ui::theme::Palette;
 use crate::ui::widgets::{action_btn, label_row, seg_btn, slider_row, surface_card};
 
 pub fn draw_selected_solid(
     ui: &mut egui::Ui,
     pal: Palette,
-    scene: &mut SceneObjects,
+    scene: &SceneObjects,
     domain_m: f32,
+    actions: &mut Vec<UiAction>,
 ) {
     let Some(idx) = scene.selected_solid_idx() else {
         return;
@@ -27,48 +29,64 @@ pub fn draw_selected_solid(
     let shape = scene.shapes[idx];
     surface_card(ui, pal, "Selected Obstacle", Some(shape.label()), |ui| {
         if shape.is_circle() {
-            let mut r_pct = shape.geom[2] * 100.0;
+            let r_pct = shape.geom[2] * 100.0;
             let diam_cm = r_pct * 2.0 * domain_m;
-            slider_row(
+            let next_r_pct = slider_row(
                 ui,
                 pal,
                 "Diameter D",
                 format!("{diam_cm:.1} cm"),
-                &mut r_pct,
+                r_pct,
                 1.2..=45.0,
             );
-            scene.shapes[idx].set_radius(r_pct / 100.0);
+            if next_r_pct != r_pct {
+                actions.push(UiAction::Scene(SceneAction::SetSolidRadius {
+                    idx,
+                    radius: next_r_pct / 100.0,
+                }));
+            }
         } else {
-            let mut w_pct = shape.geom[2] * 200.0;
-            let mut h_pct = shape.geom[3] * 200.0;
-            slider_row(
+            let w_pct = shape.geom[2] * 200.0;
+            let h_pct = shape.geom[3] * 200.0;
+            let next_w = slider_row(
                 ui,
                 pal,
                 "Length",
                 format!("{:.1} cm", w_pct * domain_m),
-                &mut w_pct,
+                w_pct,
                 1.6..=96.0,
             );
-            slider_row(
+            let next_h = slider_row(
                 ui,
                 pal,
                 "Thickness",
                 format!("{:.1} cm", h_pct * domain_m),
-                &mut h_pct,
+                h_pct,
                 1.6..=96.0,
             );
-            scene.shapes[idx].set_half_extents(w_pct / 200.0, h_pct / 200.0);
+            if next_w != w_pct || next_h != h_pct {
+                actions.push(UiAction::Scene(SceneAction::SetSolidHalfExtents {
+                    idx,
+                    half_w: next_w / 200.0,
+                    half_h: next_h / 200.0,
+                }));
+            }
 
-            let mut deg = shape.angle_deg();
-            slider_row(
+            let deg = shape.angle_deg();
+            let next_deg = slider_row(
                 ui,
                 pal,
                 "Angle α",
                 format!("{deg:.0}°"),
-                &mut deg,
+                deg,
                 -180.0..=180.0,
             );
-            scene.shapes[idx].set_angle_deg(deg);
+            if next_deg != deg {
+                actions.push(UiAction::Scene(SceneAction::SetSolidAngleDeg {
+                    idx,
+                    angle_deg: next_deg,
+                }));
+            }
         }
 
         if action_btn(
@@ -79,7 +97,7 @@ pub fn draw_selected_solid(
             vec2(ui.available_width(), 30.0),
             true,
         ) {
-            scene.remove_solid(idx);
+            actions.push(UiAction::Scene(SceneAction::DeleteSolid(idx)));
         }
     });
 }
@@ -89,44 +107,44 @@ pub fn draw_selected_boundary(
     pal: Palette,
     solver_mode: SolverMode,
     domain_m: f32,
-    tool: &mut ToolState,
-    scene: &mut SceneObjects,
+    scene: &SceneObjects,
+    actions: &mut Vec<UiAction>,
 ) {
     let Some((idx, port)) = scene.selected_boundary_port() else {
         return;
     };
     let badge = format!("{} {}", port.edge.label(), port.kind.label());
     surface_card(ui, pal, "Selected Port", Some(&badge), |ui| {
-        let mut pos_pct = port.center_pct();
-        let mut width_pct = port.width_pct();
-        let old_pos = pos_pct;
-        let old_width = width_pct;
-        slider_row(
+        let pos_pct = port.center_pct();
+        let width_pct = port.width_pct();
+        let next_pos = slider_row(
             ui,
             pal,
             "Position",
             format!("{pos_pct:.0}%"),
-            &mut pos_pct,
+            pos_pct,
             0.0..=100.0,
         );
-        slider_row(
+        let next_width = slider_row(
             ui,
             pal,
             "Span width",
             format!("{width_pct:.0}%"),
-            &mut width_pct,
+            width_pct,
             5.0..=100.0,
         );
-        if (pos_pct - old_pos).abs() > 0.25 || (width_pct - old_width).abs() > 0.25 {
-            let next = scene.boundary.update_port_span(idx, pos_pct, width_pct);
-            scene.selection = next.map(Selection::Boundary);
+        if (next_pos - pos_pct).abs() > 0.25 || (next_width - width_pct).abs() > 0.25 {
+            actions.push(UiAction::Scene(SceneAction::SetBoundarySpan {
+                idx,
+                pos_pct: next_pos,
+                width_pct: next_width,
+            }));
             return;
         }
 
         if port.kind == BoundaryKind::Inflow {
             if solver_mode == SolverMode::Compressible {
-                let mut mode = port.inflow_mode;
-                let old_mode = mode;
+                let mut chosen = None;
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     let w = (ui.available_width() - 6.0) * 0.5;
@@ -134,26 +152,31 @@ pub fn draw_selected_boundary(
                         ui,
                         pal,
                         "Total pressure",
-                        mode == InflowMode::TotalPressurePlenum,
+                        port.inflow_mode == InflowMode::TotalPressurePlenum,
                         vec2(w, 26.0),
-                    ) {
-                        mode = InflowMode::TotalPressurePlenum;
+                    ) && port.inflow_mode != InflowMode::TotalPressurePlenum
+                    {
+                        chosen = Some(InflowMode::TotalPressurePlenum);
                     }
                     if seg_btn(
                         ui,
                         pal,
                         "Mach freestream",
-                        mode == InflowMode::MachFreestream,
+                        port.inflow_mode == InflowMode::MachFreestream,
                         vec2(w, 26.0),
-                    ) {
-                        mode = InflowMode::MachFreestream;
+                    ) && port.inflow_mode != InflowMode::MachFreestream
+                    {
+                        chosen = Some(InflowMode::MachFreestream);
                     }
                 });
-                if mode != old_mode {
-                    scene.boundary.set_port_inflow_mode(idx, mode);
+                if let Some(mode) = chosen {
+                    actions.push(UiAction::Scene(SceneAction::SetBoundaryInflowMode {
+                        idx,
+                        mode,
+                    }));
                 }
             }
-            let active_mode = scene.boundary.ports[idx].inflow_mode;
+            let active_mode = port.inflow_mode;
             let lbl = if solver_mode == SolverMode::Compressible {
                 "Inlet"
             } else {
@@ -166,18 +189,20 @@ pub fn draw_selected_boundary(
             } else {
                 2.50
             };
-            let mut spd = scene.boundary.ports[idx].speed;
-            slider_row(
+            let next_speed = slider_row(
                 ui,
                 pal,
                 lbl,
-                format_inflow_setting_explicit(spd, solver_mode, active_mode, domain_m),
-                &mut spd,
+                format_inflow_setting_explicit(port.speed, solver_mode, active_mode, domain_m),
+                port.speed,
                 0.10..=speed_max,
             );
-            scene.boundary.set_port_speed(idx, spd);
-            tool.boundary_brush_speed = spd;
-            tool.boundary_brush_mode = active_mode;
+            if next_speed != port.speed {
+                actions.push(UiAction::Scene(SceneAction::SetBoundarySpeed {
+                    idx,
+                    speed: next_speed,
+                }));
+            }
         }
 
         ui.horizontal(|ui| {
@@ -189,13 +214,10 @@ pub fn draw_selected_boundary(
                 "To Inflow"
             };
             if action_btn(ui, pal, None, flip_lbl, vec2(w, 30.0), false) {
-                let next = scene
-                    .boundary
-                    .toggle_port_kind(idx, tool.boundary_brush_speed);
-                scene.selection = next.map(Selection::Boundary);
+                actions.push(UiAction::Scene(SceneAction::ToggleBoundaryKind(idx)));
             }
             if action_btn(ui, pal, Some(Icon::Trash), "Delete", vec2(w, 30.0), true) {
-                scene.remove_boundary(idx);
+                actions.push(UiAction::Scene(SceneAction::DeleteBoundary(idx)));
             }
         });
     });
@@ -205,9 +227,10 @@ pub fn draw_emitter_create_cards(
     ui: &mut egui::Ui,
     pal: Palette,
     solver_mode: SolverMode,
-    tool: &mut ToolState,
+    tool: &ToolState,
     emitter_count: usize,
     time_sec: f32,
+    actions: &mut Vec<UiAction>,
 ) {
     let is_comp = solver_mode == SolverMode::Compressible;
     let count_badge = format!("{emitter_count} / {MAX_EMITTERS}");
@@ -252,7 +275,11 @@ pub fn draw_emitter_create_cards(
                 let enabled = !(is_comp && m == MatterKind::Fuel);
                 ui.add_enabled_ui(enabled, |ui| {
                     if seg_btn(ui, pal, lbl, act, vec2(w4, 28.0)) {
-                        tool.apply_emitter_template(m, th, jet);
+                        actions.push(UiAction::Tool(ToolAction::ApplyEmitterTemplate {
+                            matter: m,
+                            thermal: th,
+                            jet,
+                        }));
                     }
                 })
                 .response
@@ -275,26 +302,33 @@ pub fn draw_emitter_create_cards(
             for m in [MatterKind::None, MatterKind::Smoke, MatterKind::Fuel] {
                 let enabled = !(is_comp && m == MatterKind::Fuel);
                 ui.add_enabled_ui(enabled, |ui| {
-                    if seg_btn(ui, pal, m.label(), tool.emitter_matter == m, vec2(w3, 28.0)) {
-                        tool.emitter_matter = m;
+                    if seg_btn(ui, pal, m.label(), tool.emitter_matter == m, vec2(w3, 28.0))
+                        && tool.emitter_matter != m
+                    {
+                        actions.push(UiAction::Tool(ToolAction::SetEmitterMatter(m)));
                     }
                 })
                 .response
                 .on_disabled_hover_text("Fuel combustion is available in Low-Mach mode only");
             }
         });
-        if tool.emitter_matter == MatterKind::Smoke {
-            draw_smoke_color_picker(ui, pal, &mut tool.emitter_color, time_sec);
+        if tool.emitter_matter == MatterKind::Smoke
+            && let Some(color) = draw_smoke_color_picker(ui, pal, tool.emitter_color, time_sec)
+        {
+            actions.push(UiAction::Tool(ToolAction::SetEmitterColor(color)));
         }
         if tool.emitter_matter != MatterKind::None {
-            slider_row(
+            let next_rate = slider_row(
                 ui,
                 pal,
                 "Density",
                 format!("{:.2}", tool.emitter_matter_rate),
-                &mut tool.emitter_matter_rate,
+                tool.emitter_matter_rate,
                 0.10..=MAX_MATTER_RATE,
             );
+            if next_rate != tool.emitter_matter_rate {
+                actions.push(UiAction::Tool(ToolAction::SetEmitterMatterRate(next_rate)));
+            }
         }
     });
 
@@ -314,37 +348,47 @@ pub fn draw_emitter_create_cards(
                         t.label(),
                         tool.emitter_thermal == t,
                         vec2(w3, 28.0),
-                    ) {
-                        tool.emitter_thermal = t;
+                    ) && tool.emitter_thermal != t
+                    {
+                        actions.push(UiAction::Tool(ToolAction::SetEmitterThermal(t)));
                     }
                 }
             });
             if tool.emitter_thermal != ThermalMode::Off {
-                slider_row(
+                let next_power = slider_row(
                     ui,
                     pal,
                     "Thermal power",
                     format!("{:.2}", tool.emitter_heat_power),
-                    &mut tool.emitter_heat_power,
+                    tool.emitter_heat_power,
                     0.10..=MAX_HEAT_POWER,
                 );
+                if next_power != tool.emitter_heat_power {
+                    actions.push(UiAction::Tool(ToolAction::SetEmitterHeatPower(next_power)));
+                }
             }
-            slider_row(
+            let next_jet = slider_row(
                 ui,
                 pal,
                 "Jet thrust",
                 format!("{:.2}", tool.emitter_jet_power),
-                &mut tool.emitter_jet_power,
+                tool.emitter_jet_power,
                 0.0..=MAX_JET_POWER,
             );
-            slider_row(
+            if next_jet != tool.emitter_jet_power {
+                actions.push(UiAction::Tool(ToolAction::SetEmitterJetPower(next_jet)));
+            }
+            let next_radius = slider_row(
                 ui,
                 pal,
                 "Radius",
                 format!("{:.0} px", tool.emitter_radius_px),
-                &mut tool.emitter_radius_px,
+                tool.emitter_radius_px,
                 8.0..=48.0,
             );
+            if next_radius != tool.emitter_radius_px {
+                actions.push(UiAction::Tool(ToolAction::SetEmitterRadiusPx(next_radius)));
+            }
         },
     );
 }
@@ -353,9 +397,10 @@ pub fn draw_selected_emitter(
     ui: &mut egui::Ui,
     pal: Palette,
     solver_mode: SolverMode,
-    scene: &mut SceneObjects,
+    scene: &SceneObjects,
     sim_side_pt: f32,
     time_sec: f32,
+    actions: &mut Vec<UiAction>,
 ) {
     let is_comp = solver_mode == SolverMode::Compressible;
     let Some(idx) = scene.selected_emitter_idx() else {
@@ -376,8 +421,11 @@ pub fn draw_selected_emitter(
             for m in [MatterKind::None, MatterKind::Smoke, MatterKind::Fuel] {
                 let enabled = !(is_comp && m == MatterKind::Fuel);
                 ui.add_enabled_ui(enabled, |ui| {
-                    if seg_btn(ui, pal, m.label(), matter == m, vec2(w3, 28.0)) {
-                        scene.emitters[idx].set_matter(m, 0.80);
+                    if seg_btn(ui, pal, m.label(), matter == m, vec2(w3, 28.0)) && matter != m {
+                        actions.push(UiAction::Scene(SceneAction::SetEmitterMatter {
+                            idx,
+                            matter: m,
+                        }));
                     }
                 })
                 .response
@@ -386,104 +434,115 @@ pub fn draw_selected_emitter(
         });
 
         if matter == MatterKind::Smoke {
-            let mut col_cfg = SmokeColorConfig {
-                rgb: scene.emitters[idx].color_rgb_u8(),
-                rainbow: scene.emitters[idx].is_rainbow(),
+            let col_cfg = SmokeColorConfig {
+                rgb: em.color_rgb_u8(),
+                rainbow: em.is_rainbow(),
             };
-            if draw_smoke_color_picker(ui, pal, &mut col_cfg, time_sec) {
-                scene.emitters[idx].set_rainbow(col_cfg.rainbow);
-                let rgb = if col_cfg.rainbow {
-                    col_cfg.resolve_rgb_f32(time_sec)
-                } else {
-                    rgb_u8_to_f32(col_cfg.rgb)
-                };
-                scene.emitters[idx].set_color_oklab(srgb_to_oklab(rgb));
+            if let Some(next) = draw_smoke_color_picker(ui, pal, col_cfg, time_sec) {
+                let rgb = next.resolve_rgb_f32(time_sec);
+                actions.push(UiAction::Scene(SceneAction::SetEmitterColor {
+                    idx,
+                    color: next,
+                    oklab: srgb_to_oklab(rgb),
+                }));
             }
         }
 
         if matter != MatterKind::None {
-            let mut rate = scene.emitters[idx].matter_rate();
-            slider_row(
+            let rate = em.matter_rate();
+            let next_rate = slider_row(
                 ui,
                 pal,
                 "Density",
                 format!("{rate:.2}"),
-                &mut rate,
+                rate,
                 0.05..=MAX_MATTER_RATE,
             );
-            scene.emitters[idx].set_matter_rate(rate);
+            if next_rate != rate {
+                actions.push(UiAction::Scene(SceneAction::SetEmitterMatterRate {
+                    idx,
+                    rate: next_rate,
+                }));
+            }
         }
     });
 
     surface_card(ui, pal, "Thermal & Jet", None, |ui| {
         let w3 = (ui.available_width() - 12.0) / 3.0;
-        let tmode = scene.emitters[idx].thermal_mode();
+        let tmode = em.thermal_mode();
         label_row(ui, pal, "Thermal", tmode.label());
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             for t in [ThermalMode::Off, ThermalMode::Heat, ThermalMode::Cool] {
-                if seg_btn(ui, pal, t.label(), tmode == t, vec2(w3, 28.0)) {
-                    let cur_mag = scene.emitters[idx].signed_heat().abs().max(1.0);
-                    let next = match t {
-                        ThermalMode::Off => 0.0,
-                        ThermalMode::Heat => cur_mag,
-                        ThermalMode::Cool => -cur_mag,
-                    };
-                    scene.emitters[idx].set_signed_heat(next);
+                if seg_btn(ui, pal, t.label(), tmode == t, vec2(w3, 28.0)) && tmode != t {
+                    actions.push(UiAction::Scene(SceneAction::SetEmitterThermalMode {
+                        idx,
+                        mode: t,
+                    }));
                 }
             }
         });
 
-        let signed_h = scene.emitters[idx].signed_heat();
+        let signed_h = em.signed_heat();
         if signed_h.abs() > 1e-4 {
-            let mut mag = signed_h.abs();
-            slider_row(
+            let mag = signed_h.abs();
+            let next_mag = slider_row(
                 ui,
                 pal,
                 "Thermal power",
                 format!("{mag:.2}"),
-                &mut mag,
+                mag,
                 0.10..=MAX_HEAT_POWER,
             );
-            scene.emitters[idx].set_signed_heat(mag * signed_h.signum());
+            if (next_mag - mag).abs() > 1e-6 {
+                actions.push(UiAction::Scene(SceneAction::SetEmitterSignedHeat {
+                    idx,
+                    signed_heat: next_mag * signed_h.signum(),
+                }));
+            }
         }
 
-        let mut jet = scene.emitters[idx].jet_power();
-        slider_row(
+        let jet = em.jet_power();
+        let next_jet = slider_row(
             ui,
             pal,
             "Jet thrust",
             format!("{jet:.2}"),
-            &mut jet,
+            jet,
             0.0..=MAX_JET_POWER,
         );
-        scene.emitters[idx].set_jet_power(jet);
-        if scene.emitters[idx].is_directional() {
-            let mut deg = scene.emitters[idx].angle_deg();
-            slider_row(
-                ui,
-                pal,
-                "Angle",
-                format!("{deg:.0}°"),
-                &mut deg,
-                0.0..=360.0,
-            );
-            scene.emitters[idx].set_angle_deg(deg);
+        if next_jet != jet {
+            actions.push(UiAction::Scene(SceneAction::SetEmitterJetPower {
+                idx,
+                jet: next_jet,
+            }));
+        }
+        if em.is_directional() {
+            let deg = em.angle_deg();
+            let next_deg = slider_row(ui, pal, "Angle", format!("{deg:.0}°"), deg, 0.0..=360.0);
+            if next_deg != deg {
+                actions.push(UiAction::Scene(SceneAction::SetEmitterAngleDeg {
+                    idx,
+                    angle_deg: next_deg,
+                }));
+            }
         }
 
         let side = sim_side_pt.max(1.0);
-        let mut r_uv = scene.emitters[idx].radius_uv();
-        let old_r_uv = r_uv;
-        slider_row(
+        let r_uv = em.radius_uv();
+        let next_r_uv = slider_row(
             ui,
             pal,
             "Radius",
             format!("{:.0} px", r_uv * side),
-            &mut r_uv,
+            r_uv,
             EMITTER_RADIUS_UV_MIN..=EMITTER_RADIUS_UV_MAX,
         );
-        if (r_uv - old_r_uv).abs() > 1e-6 {
-            scene.emitters[idx].set_radius_uv(r_uv);
+        if (next_r_uv - r_uv).abs() > 1e-6 {
+            actions.push(UiAction::Scene(SceneAction::SetEmitterRadiusUv {
+                idx,
+                radius_uv: next_r_uv,
+            }));
         }
 
         if action_btn(
@@ -494,7 +553,7 @@ pub fn draw_selected_emitter(
             vec2(ui.available_width(), 30.0),
             true,
         ) {
-            scene.remove_emitter(idx);
+            actions.push(UiAction::Scene(SceneAction::DeleteEmitter(idx)));
         }
     });
 }

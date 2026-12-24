@@ -4,17 +4,17 @@ use egui::{
 };
 
 use crate::config::SolverMode;
-use crate::fluid::boundary::{BoundaryConfig, BoundaryKind, InflowMode};
+use crate::fluid::boundary::{BoundaryKind, InflowMode};
 use crate::layout::WorkspaceLayout;
 use crate::scales::{DT_SCALE_K, HEAT_SOURCE_RATE_SIM, format_inflow_setting_explicit};
-use crate::scene::{SceneObjects, Selection};
+use crate::scene::SceneObjects;
 use crate::tool::{SolidShapeKind, ToolKind, ToolState, TracerBrushMode};
 use crate::ui::color_picker::draw_smoke_color_picker;
 use crate::ui::icons::{self, Icon};
 use crate::ui::inspector::{
     draw_emitter_create_cards, draw_selected_boundary, draw_selected_emitter, draw_selected_solid,
 };
-use crate::ui::state::UiAction;
+use crate::ui::state::{SceneAction, ToolAction, UiAction};
 use crate::ui::theme::{Palette, font_semibold};
 use crate::ui::widgets::{action_btn, seg_btn, segmented_pair, slider_row, surface_card};
 
@@ -25,8 +25,8 @@ pub fn draw_left_pane(
     solver_mode: SolverMode,
     domain_m: f32,
     time_sec: f32,
-    tool: &mut ToolState,
-    scene: &mut SceneObjects,
+    tool: &ToolState,
+    scene: &SceneObjects,
     pal: Palette,
     actions: &mut Vec<UiAction>,
 ) {
@@ -183,8 +183,8 @@ fn draw_tool_body(
     solver_mode: SolverMode,
     domain_m: f32,
     time_sec: f32,
-    tool: &mut ToolState,
-    scene: &mut SceneObjects,
+    tool: &ToolState,
+    scene: &SceneObjects,
     sim_width: f32,
     actions: &mut Vec<UiAction>,
 ) {
@@ -201,13 +201,15 @@ fn draw_tool_body(
                     TracerBrushMode::Fuel => "Combustible",
                 };
                 surface_card(ui, pal, "Medium", Some(badge), |ui| {
-                    segmented_pair(
+                    if let Some(mode) = segmented_pair(
                         ui,
                         pal,
                         ("Smoke", TracerBrushMode::Smoke),
                         ("Fuel", TracerBrushMode::Fuel),
-                        &mut tool.tracer_mode,
-                    );
+                        tool.tracer_mode,
+                    ) {
+                        actions.push(UiAction::Tool(ToolAction::SetTracerMode(mode)));
+                    }
                 });
             } else {
                 surface_card(ui, pal, "Medium", Some("Streamlines"), |ui| {
@@ -223,48 +225,64 @@ fn draw_tool_body(
             if show_smoke_color {
                 let col_badge = tool.tracer_color.display_label();
                 surface_card(ui, pal, "Smoke Color", Some(&col_badge), |ui| {
-                    draw_smoke_color_picker(ui, pal, &mut tool.tracer_color, time_sec);
+                    if let Some(color) =
+                        draw_smoke_color_picker(ui, pal, tool.tracer_color, time_sec)
+                    {
+                        actions.push(UiAction::Tool(ToolAction::SetTracerColor(color)));
+                    }
                 });
             }
 
             // Section 3: Brush parameters
             surface_card(ui, pal, "Brush", None, |ui| {
-                slider_row(
+                let next_release = slider_row(
                     ui,
                     pal,
                     "Release",
                     format!("{:.2}", tool.tracer_release),
-                    &mut tool.tracer_release,
+                    tool.tracer_release,
                     0.0..=2.5,
                 );
-                slider_row(
+                if next_release != tool.tracer_release {
+                    actions.push(UiAction::Tool(ToolAction::SetTracerRelease(next_release)));
+                }
+                let next_radius = slider_row(
                     ui,
                     pal,
                     "Radius",
                     format!("{:.1} cm", px_to_cm(tool.tracer_radius_px)),
-                    &mut tool.tracer_radius_px,
+                    tool.tracer_radius_px,
                     6.0..=42.0,
                 );
+                if next_radius != tool.tracer_radius_px {
+                    actions.push(UiAction::Tool(ToolAction::SetTracerRadiusPx(next_radius)));
+                }
             });
         }
         ToolKind::Stir => {
             surface_card(ui, pal, "Momentum Brush", None, |ui| {
-                slider_row(
+                let next_strength = slider_row(
                     ui,
                     pal,
                     "Impulse gain",
                     format!("{:.2}×", tool.stir_strength),
-                    &mut tool.stir_strength,
+                    tool.stir_strength,
                     0.0..=2.0,
                 );
-                slider_row(
+                if next_strength != tool.stir_strength {
+                    actions.push(UiAction::Tool(ToolAction::SetStirStrength(next_strength)));
+                }
+                let next_radius = slider_row(
                     ui,
                     pal,
                     "Radius",
                     format!("{:.1} cm", px_to_cm(tool.stir_radius_px)),
-                    &mut tool.stir_radius_px,
+                    tool.stir_radius_px,
                     8.0..=52.0,
                 );
+                if next_radius != tool.stir_radius_px {
+                    actions.push(UiAction::Tool(ToolAction::SetStirRadiusPx(next_radius)));
+                }
             });
         }
         ToolKind::Temperature => {
@@ -280,15 +298,21 @@ fn draw_tool_body(
                 ("Heat rate", format!("{rate:.0} K/s"))
             };
             surface_card(ui, pal, title, None, |ui| {
-                slider_row(ui, pal, p_lbl, p_val, &mut tool.temp_power, 0.0..=2.5);
-                slider_row(
+                let next_power = slider_row(ui, pal, p_lbl, p_val, tool.temp_power, 0.0..=2.5);
+                if next_power != tool.temp_power {
+                    actions.push(UiAction::Tool(ToolAction::SetTempPower(next_power)));
+                }
+                let next_radius = slider_row(
                     ui,
                     pal,
                     "Radius",
                     format!("{:.1} cm", px_to_cm(tool.temp_radius_px)),
-                    &mut tool.temp_radius_px,
+                    tool.temp_radius_px,
                     8.0..=48.0,
                 );
+                if next_radius != tool.temp_radius_px {
+                    actions.push(UiAction::Tool(ToolAction::SetTempRadiusPx(next_radius)));
+                }
             });
         }
         ToolKind::Solid => {
@@ -306,8 +330,10 @@ fn draw_tool_body(
                             SolidShapeKind::Rect,
                             SolidShapeKind::Capsule,
                         ] {
-                            if seg_btn(ui, pal, k.label(), tool.solid_shape == k, vec2(w3, 28.0)) {
-                                tool.solid_shape = k;
+                            if seg_btn(ui, pal, k.label(), tool.solid_shape == k, vec2(w3, 28.0))
+                                && tool.solid_shape != k
+                            {
+                                actions.push(UiAction::Tool(ToolAction::SetSolidShape(k)));
                             }
                         }
                     });
@@ -315,22 +341,29 @@ fn draw_tool_body(
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
                         for k in [SolidShapeKind::Wedge, SolidShapeKind::Airfoil] {
-                            if seg_btn(ui, pal, k.label(), tool.solid_shape == k, vec2(w2, 28.0)) {
-                                tool.solid_shape = k;
+                            if seg_btn(ui, pal, k.label(), tool.solid_shape == k, vec2(w2, 28.0))
+                                && tool.solid_shape != k
+                            {
+                                actions.push(UiAction::Tool(ToolAction::SetSolidShape(k)));
                             }
                         }
                     });
-                    slider_row(
+                    let next_landing = slider_row(
                         ui,
                         pal,
                         "Soft landing",
                         format!("{:.0} ms", tool.solid_soft_landing_ms),
-                        &mut tool.solid_soft_landing_ms,
+                        tool.solid_soft_landing_ms,
                         20.0..=300.0,
                     );
+                    if next_landing != tool.solid_soft_landing_ms {
+                        actions.push(UiAction::Tool(ToolAction::SetSolidSoftLandingMs(
+                            next_landing,
+                        )));
+                    }
                 },
             );
-            draw_selected_solid(ui, pal, scene, domain_m);
+            draw_selected_solid(ui, pal, scene, domain_m, actions);
         }
         ToolKind::Boundary => {
             surface_card(ui, pal, "Quick Layout", None, |ui| {
@@ -343,19 +376,14 @@ fn draw_tool_body(
                         && full(0, BoundaryKind::Inflow)
                         && full(1, BoundaryKind::Outflow);
                     let is_open = p.len() == 1 && full(0, BoundaryKind::Outflow);
-                    if seg_btn(ui, pal, "Closed", p.is_empty(), vec2(w, 28.0)) {
-                        scene.reset_boundaries();
+                    if seg_btn(ui, pal, "Closed", p.is_empty(), vec2(w, 28.0)) && !p.is_empty() {
+                        actions.push(UiAction::Scene(SceneAction::ResetBoundaryPorts));
                     }
-                    if seg_btn(ui, pal, "Wind", is_wind, vec2(w, 28.0)) {
-                        scene.boundary = BoundaryConfig::wind_tunnel_mode(
-                            tool.boundary_brush_speed,
-                            tool.boundary_brush_mode,
-                        );
-                        scene.selection = Some(Selection::Boundary(0));
+                    if seg_btn(ui, pal, "Wind", is_wind, vec2(w, 28.0)) && !is_wind {
+                        actions.push(UiAction::Scene(SceneAction::ApplyWindTunnelBoundary));
                     }
-                    if seg_btn(ui, pal, "Open", is_open, vec2(w, 28.0)) {
-                        scene.boundary = BoundaryConfig::open_top();
-                        scene.selection = Some(Selection::Boundary(0));
+                    if seg_btn(ui, pal, "Open", is_open, vec2(w, 28.0)) && !is_open {
+                        actions.push(UiAction::Scene(SceneAction::ApplyOpenTopBoundary));
                     }
                 });
             });
@@ -366,29 +394,36 @@ fn draw_tool_body(
                 "Port Brush",
                 Some(tool.boundary_brush_kind.label()),
                 |ui| {
-                    segmented_pair(
+                    if let Some(kind) = segmented_pair(
                         ui,
                         pal,
                         ("Inflow", BoundaryKind::Inflow),
                         ("Outflow", BoundaryKind::Outflow),
-                        &mut tool.boundary_brush_kind,
-                    );
-                    slider_row(
+                        tool.boundary_brush_kind,
+                    ) {
+                        actions.push(UiAction::Tool(ToolAction::SetBoundaryBrushKind(kind)));
+                    }
+                    let next_pct = slider_row(
                         ui,
                         pal,
                         "Span width",
                         format!("{:.0} cm", tool.boundary_brush_pct * domain_m),
-                        &mut tool.boundary_brush_pct,
+                        tool.boundary_brush_pct,
                         5.0..=100.0,
                     );
-                    if is_comp {
-                        segmented_pair(
+                    if next_pct != tool.boundary_brush_pct {
+                        actions.push(UiAction::Tool(ToolAction::SetBoundaryBrushPct(next_pct)));
+                    }
+                    if is_comp
+                        && let Some(mode) = segmented_pair(
                             ui,
                             pal,
                             ("Plenum", InflowMode::TotalPressurePlenum),
                             ("Mach", InflowMode::MachFreestream),
-                            &mut tool.boundary_brush_mode,
-                        );
+                            tool.boundary_brush_mode,
+                        )
+                    {
+                        actions.push(UiAction::Tool(ToolAction::SetBoundaryBrushMode(mode)));
                     }
                     if scene.selected_boundary_port().is_none() {
                         let lbl = if is_comp { "Inlet" } else { "Inflow" };
@@ -399,7 +434,7 @@ fn draw_tool_body(
                         } else {
                             2.50
                         };
-                        slider_row(
+                        let next_speed = slider_row(
                             ui,
                             pal,
                             lbl,
@@ -409,9 +444,14 @@ fn draw_tool_body(
                                 tool.boundary_brush_mode,
                                 domain_m,
                             ),
-                            &mut tool.boundary_brush_speed,
+                            tool.boundary_brush_speed,
                             0.10..=speed_max,
                         );
+                        if next_speed != tool.boundary_brush_speed {
+                            actions.push(UiAction::Tool(ToolAction::SetBoundaryBrushSpeed(
+                                next_speed,
+                            )));
+                        }
                     }
                     if scene.boundary.inflow_blocked_by_no_outflow() {
                         ui.label(
@@ -423,14 +463,22 @@ fn draw_tool_body(
                 },
             );
 
-            draw_selected_boundary(ui, pal, solver_mode, domain_m, tool, scene);
+            draw_selected_boundary(ui, pal, solver_mode, domain_m, scene, actions);
         }
         ToolKind::Emitter => {
             let emitter_count = scene.emitters.len();
             if scene.selected_emitter_idx().is_some() {
-                draw_selected_emitter(ui, pal, solver_mode, scene, sim_width, time_sec);
+                draw_selected_emitter(ui, pal, solver_mode, scene, sim_width, time_sec, actions);
             } else {
-                draw_emitter_create_cards(ui, pal, solver_mode, tool, emitter_count, time_sec);
+                draw_emitter_create_cards(
+                    ui,
+                    pal,
+                    solver_mode,
+                    tool,
+                    emitter_count,
+                    time_sec,
+                    actions,
+                );
             }
 
             if emitter_count > 0

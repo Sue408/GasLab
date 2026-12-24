@@ -4,7 +4,7 @@ use crate::config::{PressureSolverKind, SimConfig, SolverMode, ToneMapKind};
 use crate::fluid::fields::SimStats;
 use crate::scales::{FlowDiagnostics, MAX_SIM_VISCOSITY, format_nu_cm2s};
 use crate::scene::SceneObjects;
-use crate::ui::state::{ChamberOpticalMode, ColorScheme, UiAction, UiState};
+use crate::ui::state::{ChamberOpticalMode, ColorScheme, SimAction, UiAction, UiState};
 use crate::ui::theme::Palette;
 use crate::ui::widgets::{
     label_row, seg_btn, segmented_pair, segmented_triple, slider_row, surface_card,
@@ -15,16 +15,17 @@ use crate::ui::widgets::{
 pub fn draw_physics_contents(
     ui: &mut Ui,
     pal: Palette,
-    sim: &mut SimConfig,
+    sim: &SimConfig,
     scene: &SceneObjects,
     stats: SimStats,
     project_title: &str,
-    domain_m: &mut f32,
+    domain_m: f32,
+    actions: &mut Vec<UiAction>,
 ) {
     let is_comp = sim.solver_mode == SolverMode::Compressible;
     ui.spacing_mut().item_spacing.y = 10.0;
 
-    let diag = FlowDiagnostics::compute(sim, scene, stats, *domain_m);
+    let diag = FlowDiagnostics::compute(sim, scene, stats, domain_m);
     surface_card(ui, pal, "Live Flow", Some(project_title), |ui| {
         ui.spacing_mut().item_spacing.y = 4.0;
         if is_comp {
@@ -56,66 +57,80 @@ pub fn draw_physics_contents(
     });
 
     surface_card(ui, pal, "Project Physics", Some("Saved"), |ui| {
-        slider_row(
+        let next_domain = slider_row(
             ui,
             pal,
             "Domain size L",
-            format!("{:.2} m", *domain_m),
+            format!("{domain_m:.2} m"),
             domain_m,
             0.20..=5.00,
         );
+        if next_domain != domain_m {
+            actions.push(UiAction::Sim(SimAction::SetDomainLength(next_domain)));
+        }
 
         ui.add_enabled_ui(!is_comp, |ui| {
-            let mut nu_scaled = sim.viscosity * 1000.0;
-            let old_nu = nu_scaled;
-            slider_row(
+            let nu_scaled = sim.viscosity * 1000.0;
+            let next_nu = slider_row(
                 ui,
                 pal,
                 "Viscosity ν",
-                format_nu_cm2s(sim.viscosity, *domain_m),
-                &mut nu_scaled,
+                format_nu_cm2s(sim.viscosity, domain_m),
+                nu_scaled,
                 0.0..=(MAX_SIM_VISCOSITY * 1000.0),
             );
-            if (nu_scaled - old_nu).abs() > 1e-6 {
-                sim.viscosity = (nu_scaled / 1000.0).clamp(0.0, MAX_SIM_VISCOSITY);
+            if (next_nu - nu_scaled).abs() > 1e-6 {
+                actions.push(UiAction::Sim(SimAction::SetViscosity(
+                    (next_nu / 1000.0).clamp(0.0, MAX_SIM_VISCOSITY),
+                )));
             }
 
-            let mut target_re = diag.reynolds.unwrap_or(1200.0).clamp(15.0, 1200.0);
-            let old_re = target_re;
+            let target_re_0 = diag.reynolds.unwrap_or(1200.0).clamp(15.0, 1200.0);
             let re_lbl = if sim.viscosity <= 1e-7 {
                 "∞ (drag)".to_owned()
             } else {
-                format!("Re {target_re:.0}")
+                format!("Re {target_re_0:.0}")
             };
-            slider_row(ui, pal, "Target Re", re_lbl, &mut target_re, 15.0..=1200.0);
-            if (target_re - old_re).abs() > 0.5 {
-                sim.viscosity = diag.sim_viscosity_for_re(target_re);
+            let target_re = slider_row(ui, pal, "Target Re", re_lbl, target_re_0, 15.0..=1200.0);
+            if (target_re - target_re_0).abs() > 0.5 {
+                actions.push(UiAction::Sim(SimAction::SetViscosity(
+                    diag.sim_viscosity_for_re(target_re),
+                )));
             }
 
-            slider_row(
+            let next_buoyancy = slider_row(
                 ui,
                 pal,
                 "Buoyancy a_ref",
                 format!("{:.2} m/s²", sim.buoyancy),
-                &mut sim.buoyancy,
+                sim.buoyancy,
                 0.0..=5.0,
             );
-            slider_row(
+            if next_buoyancy != sim.buoyancy {
+                actions.push(UiAction::Sim(SimAction::SetBuoyancy(next_buoyancy)));
+            }
+            let next_relax = slider_row(
                 ui,
                 pal,
                 "Temp relax",
                 format!("{:.2} /s", sim.temp_relax),
-                &mut sim.temp_relax,
+                sim.temp_relax,
                 0.0..=1.0,
             );
-            slider_row(
+            if next_relax != sim.temp_relax {
+                actions.push(UiAction::Sim(SimAction::SetTempRelax(next_relax)));
+            }
+            let next_vort = slider_row(
                 ui,
                 pal,
                 "Vorticity ε",
                 format!("{:.2}", sim.vorticity),
-                &mut sim.vorticity,
+                sim.vorticity,
                 0.0..=2.0,
             );
+            if next_vort != sim.vorticity {
+                actions.push(UiAction::Sim(SimAction::SetVorticity(next_vort)));
+            }
         });
         if is_comp {
             Frame::NONE
@@ -136,13 +151,15 @@ pub fn draw_physics_contents(
 
     surface_card(ui, pal, "Solver", None, |ui| {
         label_row(ui, pal, "Regime", sim.solver_mode.label());
-        segmented_pair(
+        if let Some(mode) = segmented_pair(
             ui,
             pal,
             ("Low-Mach", SolverMode::Incompressible),
             ("Supersonic", SolverMode::Compressible),
-            &mut sim.solver_mode,
-        );
+            sim.solver_mode,
+        ) {
+            actions.push(UiAction::SetSolverMode(mode));
+        }
 
         label_row(
             ui,
@@ -150,7 +167,9 @@ pub fn draw_physics_contents(
             "Velocity grid",
             &format!("{} × {}", sim.vel_grid, sim.vel_grid),
         );
-        segmented_triple(ui, pal, &[256, 512, 1024], &mut sim.vel_grid);
+        if let Some(grid) = segmented_triple(ui, pal, &[256, 512, 1024], sim.vel_grid) {
+            actions.push(UiAction::Sim(SimAction::SetVelGrid(grid)));
+        }
 
         label_row(
             ui,
@@ -158,17 +177,21 @@ pub fn draw_physics_contents(
             "Tracer grid",
             &format!("{} × {}", sim.tracer_grid, sim.tracer_grid),
         );
-        segmented_triple(ui, pal, &[512, 1024, 2048], &mut sim.tracer_grid);
+        if let Some(grid) = segmented_triple(ui, pal, &[512, 1024, 2048], sim.tracer_grid) {
+            actions.push(UiAction::Sim(SimAction::SetTracerGrid(grid)));
+        }
 
         if !is_comp {
             label_row(ui, pal, "Pressure solve", sim.pressure_solver.label());
-            segmented_pair(
+            if let Some(solver) = segmented_pair(
                 ui,
                 pal,
                 ("RBGS", PressureSolverKind::Rbgs),
                 ("Multigrid", PressureSolverKind::Multigrid),
-                &mut sim.pressure_solver,
-            );
+                sim.pressure_solver,
+            ) {
+                actions.push(UiAction::Sim(SimAction::SetPressureSolver(solver)));
+            }
         }
     });
 }
@@ -177,7 +200,7 @@ pub fn draw_physics_contents(
 pub fn draw_display_contents(
     ui: &mut Ui,
     pal: Palette,
-    sim: &mut SimConfig,
+    sim: &SimConfig,
     ui_state: &UiState,
     actions: &mut Vec<UiAction>,
 ) {
@@ -241,29 +264,37 @@ pub fn draw_display_contents(
     );
 
     surface_card(ui, pal, "Rendering", None, |ui| {
-        slider_row(
+        let next_refraction = slider_row(
             ui,
             pal,
             "2.5D refraction",
             format!("{:.0}%", sim.refraction_pct),
-            &mut sim.refraction_pct,
+            sim.refraction_pct,
             0.0..=100.0,
         );
-        slider_row(
+        if next_refraction != sim.refraction_pct {
+            actions.push(UiAction::Sim(SimAction::SetRefractionPct(next_refraction)));
+        }
+        let next_bloom = slider_row(
             ui,
             pal,
             "Bloom",
             format!("{:.2}", sim.bloom),
-            &mut sim.bloom,
+            sim.bloom,
             0.0..=1.0,
         );
+        if next_bloom != sim.bloom {
+            actions.push(UiAction::Sim(SimAction::SetBloom(next_bloom)));
+        }
         label_row(ui, pal, "Tone mapping", sim.tone_map.label());
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             let w3 = (ui.available_width() - 12.0) / 3.0;
             for mode in [ToneMapKind::Agx, ToneMapKind::Filmic, ToneMapKind::Linear] {
-                if seg_btn(ui, pal, mode.label(), sim.tone_map == mode, vec2(w3, 30.0)) {
-                    sim.tone_map = mode;
+                if seg_btn(ui, pal, mode.label(), sim.tone_map == mode, vec2(w3, 30.0))
+                    && sim.tone_map != mode
+                {
+                    actions.push(UiAction::Sim(SimAction::SetToneMap(mode)));
                 }
             }
         });
@@ -279,43 +310,51 @@ pub fn draw_display_contents(
         format!("{active} active")
     };
     surface_card(ui, pal, "Approximation", Some(&badge), |ui| {
-        approx_toggle(
+        if let Some(v) = approx_toggle(
             ui,
             pal,
             "Single-pass tracer",
             "Replaces 3-pass BFECC smoke advection with one visual pass.",
-            &mut sim.approx_tracer_single_pass,
+            sim.approx_tracer_single_pass,
             true,
-        );
-        approx_toggle(
+        ) {
+            actions.push(UiAction::Sim(SimAction::SetApproxTracerSinglePass(v)));
+        }
+        if let Some(v) = approx_toggle(
             ui,
             pal,
             "Tracer once per frame",
             "Updates visual smoke only on the final substep of a frame.",
-            &mut sim.approx_tracer_once_per_frame,
+            sim.approx_tracer_once_per_frame,
             true,
-        );
-        approx_toggle(
+        ) {
+            actions.push(UiAction::Sim(SimAction::SetApproxTracerOncePerFrame(v)));
+        }
+        if let Some(v) = approx_toggle(
             ui,
             pal,
             "Half-res HDR bloom",
             "Renders HDR/bloom at half resolution and upsamples for display.",
-            &mut sim.approx_hdr_half_res,
+            sim.approx_hdr_half_res,
             true,
-        );
+        ) {
+            actions.push(UiAction::Sim(SimAction::SetApproxHdrHalfRes(v)));
+        }
         let f16_desc = if ui_state.f16_available {
             "Stores the passive visual smoke tracer in f16 buffers."
         } else {
             "Unavailable: device does not support shader-f16 storage."
         };
-        approx_toggle(
+        if let Some(v) = approx_toggle(
             ui,
             pal,
             "f16 scalar storage",
             f16_desc,
-            &mut sim.approx_visual_f16,
+            sim.approx_visual_f16,
             ui_state.f16_available,
-        );
+        ) {
+            actions.push(UiAction::Sim(SimAction::SetApproxVisualF16(v)));
+        }
         ui.label(
             RichText::new("Visual only. Physics grid, timing, and default accuracy are unchanged.")
                 .size(11.0)
@@ -329,9 +368,10 @@ fn approx_toggle(
     pal: Palette,
     label: &str,
     description: &str,
-    value: &mut bool,
+    value: bool,
     enabled: bool,
-) {
+) -> Option<bool> {
+    let mut toggled = None;
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
             ui.label(RichText::new(label).size(12.0).color(pal.text));
@@ -339,13 +379,14 @@ fn approx_toggle(
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if enabled {
-                let label = if *value { "On" } else { "Off" };
-                if seg_btn(ui, pal, label, *value, vec2(52.0, 24.0)) {
-                    *value = !*value;
+                let label = if value { "On" } else { "Off" };
+                if seg_btn(ui, pal, label, value, vec2(52.0, 24.0)) {
+                    toggled = Some(!value);
                 }
             } else {
                 ui.label(RichText::new("Unavailable").size(11.0).color(pal.faint));
             }
         });
     });
+    toggled
 }

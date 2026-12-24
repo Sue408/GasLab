@@ -241,7 +241,7 @@ pub fn run_case(
     ui::theme::apply_theme(&egui_ctx, bench_ui.color_scheme);
     let layout = WorkspaceLayout::compute(SURFACE_W as f32, SURFACE_H as f32);
     let views = ViewLayoutState::default();
-    let mut sim = SimConfig {
+    let sim = SimConfig {
         vel_grid: case.vel_n,
         tracer_grid: case.tracer_n,
         solver_mode: case.solver_mode,
@@ -249,9 +249,9 @@ pub fn run_case(
         bloom: case.bloom,
         ..Default::default()
     };
-    let mut tool = ToolState::default();
-    let mut bench_scene = SceneObjects::default();
-    let mut bench_projects = ProjectStore::default();
+    let tool = ToolState::default();
+    let bench_scene = SceneObjects::default();
+    let bench_projects = ProjectStore::default();
 
     let panel_uniforms = build_panel_uniforms(
         &layout,
@@ -304,12 +304,12 @@ pub fn run_case(
                 let _ = ui::build_ui(
                     ui_ctx.ctx(),
                     &layout,
-                    &mut sim,
+                    &sim,
                     &views,
-                    &mut tool,
-                    &mut bench_scene,
+                    &tool,
+                    &bench_scene,
                     &mut bench_ui,
-                    &mut bench_projects,
+                    &bench_projects,
                     false,
                     None,
                     None,

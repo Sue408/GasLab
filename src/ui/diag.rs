@@ -53,13 +53,13 @@ fn format_metric(
 pub fn draw_right_pane(
     ctx: &Context,
     layout: &WorkspaceLayout,
-    sim: &mut SimConfig,
+    sim: &SimConfig,
     views: &ViewLayoutState,
     scene: &SceneObjects,
     ui_state: &UiState,
     stats: SimStats,
     project_title: &str,
-    domain_m: &mut f32,
+    domain_m: f32,
     pal: Palette,
     actions: &mut Vec<UiAction>,
 ) {
@@ -168,7 +168,7 @@ pub fn draw_right_pane(
                         views,
                         sim.solver_mode,
                         stats,
-                        *domain_m,
+                        domain_m,
                         pal,
                         actions,
                     );
@@ -189,6 +189,7 @@ pub fn draw_right_pane(
                                             stats,
                                             project_title,
                                             domain_m,
+                                            actions,
                                         );
                                     });
                             });

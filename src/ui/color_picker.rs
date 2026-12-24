@@ -5,13 +5,14 @@ use crate::ui::icons::{self, Icon};
 use crate::ui::theme::{Palette, font_semibold};
 
 /// Shared modern color picker supporting full-width swatches, custom RGB/HSV, and dynamic Rainbow.
-/// Returns `true` when the user modified `color`.
+/// Returns the edited config when the user changed it.
 pub fn draw_smoke_color_picker(
     ui: &mut egui::Ui,
     pal: Palette,
-    color: &mut SmokeColorConfig,
+    color: SmokeColorConfig,
     time_sec: f32,
-) -> bool {
+) -> Option<SmokeColorConfig> {
+    let mut edited = color;
     let mut changed = false;
     let avail_w = ui.available_width();
 
@@ -33,8 +34,8 @@ pub fn draw_smoke_color_picker(
             }
             painter.circle_filled(r.center(), 8.5, c);
             if resp.on_hover_text(sw.name).clicked() {
-                color.rgb = sw.rgb;
-                color.rainbow = false;
+                edited.rgb = sw.rgb;
+                edited.rainbow = false;
                 changed = true;
             }
         }
@@ -60,8 +61,8 @@ pub fn draw_smoke_color_picker(
                     let mut srgb = color.rgb;
                     let picker_resp = egui::color_picker::color_edit_button_srgb(ui, &mut srgb);
                     if picker_resp.changed() {
-                        color.rgb = srgb;
-                        color.rainbow = false;
+                        edited.rgb = srgb;
+                        edited.rainbow = false;
                         changed = true;
                     }
                     picker_resp.on_hover_text("Pick custom RGB / HSV smoke color");
@@ -135,10 +136,10 @@ pub fn draw_smoke_color_picker(
             .on_hover_text("Cycle smoothly through full spectrum over time")
             .clicked()
         {
-            color.rainbow = !color.rainbow;
+            edited.rainbow = !edited.rainbow;
             changed = true;
         }
     });
 
-    changed
+    changed.then_some(edited)
 }

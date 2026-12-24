@@ -1,6 +1,8 @@
-use crate::config::SolverMode;
+use crate::config::{PressureSolverKind, SolverMode, ToneMapKind};
+use crate::fluid::boundary::{BoundaryKind, InflowMode};
+use crate::fluid::emitter::{MatterKind, ThermalMode};
 use crate::presets::PresetId;
-use crate::tool::ToolKind;
+use crate::tool::{SmokeColorConfig, SolidShapeKind, ToolKind, TracerBrushMode};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ColorScheme {
@@ -116,6 +118,125 @@ impl Default for UiState {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+pub enum SimAction {
+    SetDomainLength(f32),
+    SetViscosity(f32),
+    SetBuoyancy(f32),
+    SetTempRelax(f32),
+    SetVorticity(f32),
+    SetVelGrid(u32),
+    SetTracerGrid(u32),
+    SetPressureSolver(PressureSolverKind),
+    SetRefractionPct(f32),
+    SetBloom(f32),
+    SetToneMap(ToneMapKind),
+    SetApproxTracerSinglePass(bool),
+    SetApproxTracerOncePerFrame(bool),
+    SetApproxHdrHalfRes(bool),
+    SetApproxVisualF16(bool),
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum ToolAction {
+    SetTracerMode(TracerBrushMode),
+    SetTracerColor(SmokeColorConfig),
+    SetTracerRelease(f32),
+    SetTracerRadiusPx(f32),
+    SetStirStrength(f32),
+    SetStirRadiusPx(f32),
+    SetTempPower(f32),
+    SetTempRadiusPx(f32),
+    SetSolidShape(SolidShapeKind),
+    SetSolidSoftLandingMs(f32),
+    SetBoundaryBrushKind(BoundaryKind),
+    SetBoundaryBrushPct(f32),
+    SetBoundaryBrushMode(InflowMode),
+    SetBoundaryBrushSpeed(f32),
+    ApplyEmitterTemplate {
+        matter: MatterKind,
+        thermal: ThermalMode,
+        jet: f32,
+    },
+    SetEmitterMatter(MatterKind),
+    SetEmitterColor(SmokeColorConfig),
+    SetEmitterMatterRate(f32),
+    SetEmitterThermal(ThermalMode),
+    SetEmitterHeatPower(f32),
+    SetEmitterJetPower(f32),
+    SetEmitterRadiusPx(f32),
+}
+
+#[derive(Debug, Clone)]
+pub enum SceneAction {
+    SetSolidRadius {
+        idx: usize,
+        radius: f32,
+    },
+    SetSolidHalfExtents {
+        idx: usize,
+        half_w: f32,
+        half_h: f32,
+    },
+    SetSolidAngleDeg {
+        idx: usize,
+        angle_deg: f32,
+    },
+    DeleteSolid(usize),
+    SetBoundarySpan {
+        idx: usize,
+        pos_pct: f32,
+        width_pct: f32,
+    },
+    SetBoundaryInflowMode {
+        idx: usize,
+        mode: InflowMode,
+    },
+    SetBoundarySpeed {
+        idx: usize,
+        speed: f32,
+    },
+    ToggleBoundaryKind(usize),
+    DeleteBoundary(usize),
+    ResetBoundaryPorts,
+    ApplyWindTunnelBoundary,
+    ApplyOpenTopBoundary,
+    SetEmitterMatter {
+        idx: usize,
+        matter: MatterKind,
+    },
+    SetEmitterColor {
+        idx: usize,
+        color: SmokeColorConfig,
+        oklab: [f32; 3],
+    },
+    SetEmitterMatterRate {
+        idx: usize,
+        rate: f32,
+    },
+    SetEmitterThermalMode {
+        idx: usize,
+        mode: ThermalMode,
+    },
+    SetEmitterSignedHeat {
+        idx: usize,
+        signed_heat: f32,
+    },
+    SetEmitterJetPower {
+        idx: usize,
+        jet: f32,
+    },
+    SetEmitterAngleDeg {
+        idx: usize,
+        angle_deg: f32,
+    },
+    SetEmitterRadiusUv {
+        idx: usize,
+        radius_uv: f32,
+    },
+    DeleteEmitter(usize),
+}
+
 #[derive(Debug, Clone)]
 pub enum UiAction {
     SwapDiagSlot(usize),
@@ -149,4 +270,8 @@ pub enum UiAction {
     Undo,
     Redo,
     SelectTool(ToolKind),
+    CloseSavePrompt,
+    Sim(SimAction),
+    Tool(ToolAction),
+    Scene(SceneAction),
 }

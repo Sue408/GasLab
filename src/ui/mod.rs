@@ -41,12 +41,12 @@ pub struct UiOutput {
 pub fn build_ui(
     ctx: &Context,
     layout: &WorkspaceLayout,
-    sim: &mut SimConfig,
+    sim: &SimConfig,
     views: &ViewLayoutState,
-    tool: &mut ToolState,
-    scene: &mut SceneObjects,
+    tool: &ToolState,
+    scene: &SceneObjects,
     ui_state: &mut UiState,
-    projects: &mut ProjectStore,
+    projects: &ProjectStore,
     can_undo: bool,
     emitter_preview: Option<EmitterGpu>,
     hovered_emitter: Option<usize>,
@@ -120,7 +120,7 @@ pub fn build_ui(
         ui_state,
         stats,
         &project_title,
-        &mut projects.active.domain_length_m,
+        projects.active.domain_length_m,
         pal,
         &mut actions,
     );
@@ -425,4 +425,131 @@ fn draw_topbar(
         });
 
     (preset_x, regime_x)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::session::AppSession;
+    use crate::ui::state::UiAction;
+
+    fn run_ui_frame(
+        ctx: &egui::Context,
+        layout: &WorkspaceLayout,
+        session: &mut AppSession,
+        raw_input: egui::RawInput,
+    ) -> UiOutput {
+        let mut out = None;
+        let mut full = ctx.run_ui(raw_input, |ui| {
+            out = Some(build_ui(
+                ui.ctx(),
+                layout,
+                &session.sim,
+                &session.views,
+                &session.tool,
+                &session.scene,
+                &mut session.ui,
+                &session.projects,
+                false,
+                None,
+                None,
+                crate::fluid::fields::SimStats::default(),
+                60.0,
+                0.0,
+            ));
+        });
+        full.textures_delta.clear();
+        out.expect("build_ui must run")
+    }
+
+    #[test]
+    fn headless_ui_builds_without_actions_and_preserves_readonly_state() {
+        let ctx = egui::Context::default();
+        let layout = WorkspaceLayout::compute(1240.0, 880.0);
+        let mut session = AppSession::default();
+        let sim_before = (session.sim.vel_grid, session.sim.bloom, session.sim.paused);
+        let scene_before = (
+            session.scene.shapes.len(),
+            session.scene.emitters.len(),
+            session.scene.boundary.ports.len(),
+        );
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                egui::vec2(1240.0, 880.0),
+            )),
+            ..Default::default()
+        };
+        let out = run_ui_frame(&ctx, &layout, &mut session, raw);
+        assert!(out.actions.is_empty());
+        assert_eq!(
+            sim_before,
+            (session.sim.vel_grid, session.sim.bloom, session.sim.paused)
+        );
+        assert_eq!(
+            scene_before,
+            (
+                session.scene.shapes.len(),
+                session.scene.emitters.len(),
+                session.scene.boundary.ports.len()
+            )
+        );
+    }
+
+    #[test]
+    fn headless_ui_click_emits_action_instead_of_mutating_domain_state() {
+        let ctx = egui::Context::default();
+        theme::apply_theme(&ctx, state::ColorScheme::Graphite);
+        let layout = WorkspaceLayout::compute(1240.0, 880.0);
+        let mut session = AppSession::default();
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1240.0, 880.0));
+        let pos = egui::pos2(28.0, 24.0);
+        let base = |time: f64| egui::RawInput {
+            screen_rect: Some(screen),
+            time: Some(time),
+            ..Default::default()
+        };
+
+        let mut moved = base(0.0);
+        moved.events.push(egui::Event::PointerMoved(pos));
+        let _ = run_ui_frame(&ctx, &layout, &mut session, moved);
+        let mut moved2 = base(0.008);
+        moved2.events.push(egui::Event::PointerMoved(pos));
+        let _ = run_ui_frame(&ctx, &layout, &mut session, moved2);
+
+        let mut pressed = base(0.016);
+        pressed.events.push(egui::Event::PointerMoved(pos));
+        pressed.events.push(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        let _ = run_ui_frame(&ctx, &layout, &mut session, pressed);
+
+        let mut held = base(0.032);
+        held.events.push(egui::Event::PointerMoved(pos));
+        let _ = run_ui_frame(&ctx, &layout, &mut session, held);
+
+        let mut released = base(0.048);
+        released.events.push(egui::Event::PointerMoved(pos));
+        released.events.push(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        let out = run_ui_frame(&ctx, &layout, &mut session, released);
+        assert!(
+            out.actions
+                .iter()
+                .any(|a| matches!(a, UiAction::ToggleLeftPane)),
+            "expected ToggleLeftPane action from clicked topbar button, got {:?}",
+            out.actions
+        );
+        assert!(
+            session.ui.left_open,
+            "UI must not mutate UiState directly for action-backed controls"
+        );
+    }
 }

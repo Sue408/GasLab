@@ -2,13 +2,16 @@ use winit::keyboard::{KeyCode, ModifiersState};
 
 use crate::config::{SimConfig, SolverMode, ViewLayoutState};
 use crate::fluid::GpuFluid;
+use crate::fluid::boundary::BoundaryConfig;
 use crate::history::UndoHistory;
 use crate::input::CanvasInputState;
 use crate::project::{ProjectRecipe, ProjectStore};
+use crate::scales::MAX_SIM_VISCOSITY;
 use crate::scene::SceneObjects;
+use crate::scene::Selection;
 use crate::tool::{ToolKind, ToolState};
 use crate::ui::UiAction;
-use crate::ui::state::{ChamberOpticalMode, RightTab, UiState};
+use crate::ui::state::{ChamberOpticalMode, RightTab, SceneAction, SimAction, ToolAction, UiState};
 
 pub struct ActionCtx<'a> {
     pub sim: &'a mut SimConfig,
@@ -44,6 +47,148 @@ fn select_tool(c: &mut ActionCtx<'_>, kind: ToolKind) {
     c.scene.retain_selection_for_tool(kind);
     *c.prev_sim_uv = None;
     c.projects.invalidate_active();
+}
+
+fn apply_sim_action(action: SimAction, c: &mut ActionCtx<'_>) {
+    match action {
+        SimAction::SetDomainLength(v) => c.projects.active.domain_length_m = v,
+        SimAction::SetViscosity(v) => c.sim.viscosity = v.clamp(0.0, MAX_SIM_VISCOSITY),
+        SimAction::SetBuoyancy(v) => c.sim.buoyancy = v,
+        SimAction::SetTempRelax(v) => c.sim.temp_relax = v,
+        SimAction::SetVorticity(v) => c.sim.vorticity = v,
+        SimAction::SetVelGrid(v) => c.sim.vel_grid = v,
+        SimAction::SetTracerGrid(v) => c.sim.tracer_grid = v,
+        SimAction::SetPressureSolver(v) => c.sim.pressure_solver = v,
+        SimAction::SetRefractionPct(v) => c.sim.refraction_pct = v.clamp(0.0, 100.0),
+        SimAction::SetBloom(v) => c.sim.bloom = v.clamp(0.0, 1.0),
+        SimAction::SetToneMap(v) => c.sim.tone_map = v,
+        SimAction::SetApproxTracerSinglePass(v) => c.sim.approx_tracer_single_pass = v,
+        SimAction::SetApproxTracerOncePerFrame(v) => c.sim.approx_tracer_once_per_frame = v,
+        SimAction::SetApproxHdrHalfRes(v) => c.sim.approx_hdr_half_res = v,
+        SimAction::SetApproxVisualF16(v) => c.sim.approx_visual_f16 = v && c.ui.f16_available,
+    }
+}
+
+fn apply_tool_action(action: ToolAction, c: &mut ActionCtx<'_>) {
+    match action {
+        ToolAction::SetTracerMode(v) => c.tool.tracer_mode = v,
+        ToolAction::SetTracerColor(v) => c.tool.tracer_color = v,
+        ToolAction::SetTracerRelease(v) => c.tool.tracer_release = v,
+        ToolAction::SetTracerRadiusPx(v) => c.tool.tracer_radius_px = v,
+        ToolAction::SetStirStrength(v) => c.tool.stir_strength = v,
+        ToolAction::SetStirRadiusPx(v) => c.tool.stir_radius_px = v,
+        ToolAction::SetTempPower(v) => c.tool.temp_power = v,
+        ToolAction::SetTempRadiusPx(v) => c.tool.temp_radius_px = v,
+        ToolAction::SetSolidShape(v) => c.tool.solid_shape = v,
+        ToolAction::SetSolidSoftLandingMs(v) => c.tool.solid_soft_landing_ms = v,
+        ToolAction::SetBoundaryBrushKind(v) => c.tool.boundary_brush_kind = v,
+        ToolAction::SetBoundaryBrushPct(v) => c.tool.boundary_brush_pct = v,
+        ToolAction::SetBoundaryBrushMode(v) => c.tool.boundary_brush_mode = v,
+        ToolAction::SetBoundaryBrushSpeed(v) => c.tool.boundary_brush_speed = v,
+        ToolAction::ApplyEmitterTemplate {
+            matter,
+            thermal,
+            jet,
+        } => c.tool.apply_emitter_template(matter, thermal, jet),
+        ToolAction::SetEmitterMatter(v) => c.tool.emitter_matter = v,
+        ToolAction::SetEmitterColor(v) => c.tool.emitter_color = v,
+        ToolAction::SetEmitterMatterRate(v) => c.tool.emitter_matter_rate = v,
+        ToolAction::SetEmitterThermal(v) => c.tool.emitter_thermal = v,
+        ToolAction::SetEmitterHeatPower(v) => c.tool.emitter_heat_power = v,
+        ToolAction::SetEmitterJetPower(v) => c.tool.emitter_jet_power = v,
+        ToolAction::SetEmitterRadiusPx(v) => c.tool.emitter_radius_px = v,
+    }
+}
+
+fn apply_scene_action(action: SceneAction, c: &mut ActionCtx<'_>) {
+    match action {
+        SceneAction::SetSolidRadius { idx, radius } => c.scene.shapes[idx].set_radius(radius),
+        SceneAction::SetSolidHalfExtents {
+            idx,
+            half_w,
+            half_h,
+        } => c.scene.shapes[idx].set_half_extents(half_w, half_h),
+        SceneAction::SetSolidAngleDeg { idx, angle_deg } => {
+            c.scene.shapes[idx].set_angle_deg(angle_deg);
+        }
+        SceneAction::DeleteSolid(idx) => {
+            c.scene.remove_solid(idx);
+        }
+        SceneAction::SetBoundarySpan {
+            idx,
+            pos_pct,
+            width_pct,
+        } => {
+            let next = c.scene.boundary.update_port_span(idx, pos_pct, width_pct);
+            c.scene.selection = next.map(Selection::Boundary);
+        }
+        SceneAction::SetBoundaryInflowMode { idx, mode } => {
+            c.scene.boundary.set_port_inflow_mode(idx, mode);
+            c.tool.boundary_brush_mode = mode;
+        }
+        SceneAction::SetBoundarySpeed { idx, speed } => {
+            c.scene.boundary.set_port_speed(idx, speed);
+            c.tool.boundary_brush_speed = speed;
+        }
+        SceneAction::ToggleBoundaryKind(idx) => {
+            let next = c
+                .scene
+                .boundary
+                .toggle_port_kind(idx, c.tool.boundary_brush_speed);
+            c.scene.selection = next.map(Selection::Boundary);
+        }
+        SceneAction::DeleteBoundary(idx) => {
+            c.scene.remove_boundary(idx);
+        }
+        SceneAction::ResetBoundaryPorts => {
+            c.scene.reset_boundaries();
+        }
+        SceneAction::ApplyWindTunnelBoundary => {
+            c.scene.boundary = BoundaryConfig::wind_tunnel_mode(
+                c.tool.boundary_brush_speed,
+                c.tool.boundary_brush_mode,
+            );
+            c.scene.selection = Some(Selection::Boundary(0));
+        }
+        SceneAction::ApplyOpenTopBoundary => {
+            c.scene.boundary = BoundaryConfig::open_top();
+            c.scene.selection = Some(Selection::Boundary(0));
+        }
+        SceneAction::SetEmitterMatter { idx, matter } => {
+            c.scene.emitters[idx].set_matter(matter, 0.80);
+        }
+        SceneAction::SetEmitterColor { idx, color, oklab } => {
+            c.scene.emitters[idx].set_rainbow(color.rainbow);
+            c.scene.emitters[idx].set_color_oklab(oklab);
+        }
+        SceneAction::SetEmitterMatterRate { idx, rate } => {
+            c.scene.emitters[idx].set_matter_rate(rate);
+        }
+        SceneAction::SetEmitterThermalMode { idx, mode } => {
+            let cur_mag = c.scene.emitters[idx].signed_heat().abs().max(1.0);
+            let next = match mode {
+                crate::fluid::emitter::ThermalMode::Off => 0.0,
+                crate::fluid::emitter::ThermalMode::Heat => cur_mag,
+                crate::fluid::emitter::ThermalMode::Cool => -cur_mag,
+            };
+            c.scene.emitters[idx].set_signed_heat(next);
+        }
+        SceneAction::SetEmitterSignedHeat { idx, signed_heat } => {
+            c.scene.emitters[idx].set_signed_heat(signed_heat);
+        }
+        SceneAction::SetEmitterJetPower { idx, jet } => {
+            c.scene.emitters[idx].set_jet_power(jet);
+        }
+        SceneAction::SetEmitterAngleDeg { idx, angle_deg } => {
+            c.scene.emitters[idx].set_angle_deg(angle_deg);
+        }
+        SceneAction::SetEmitterRadiusUv { idx, radius_uv } => {
+            c.scene.emitters[idx].set_radius_uv(radius_uv);
+        }
+        SceneAction::DeleteEmitter(idx) => {
+            c.scene.remove_emitter(idx);
+        }
+    }
 }
 
 pub fn apply_ui_action(action: UiAction, c: &mut ActionCtx<'_>) -> bool {
@@ -216,6 +361,10 @@ pub fn apply_ui_action(action: UiAction, c: &mut ActionCtx<'_>) -> bool {
             }
         }
         UiAction::SelectTool(kind) => select_tool(c, kind),
+        UiAction::CloseSavePrompt => c.ui.save_prompt_open = false,
+        UiAction::Sim(a) => apply_sim_action(a, c),
+        UiAction::Tool(a) => apply_tool_action(a, c),
+        UiAction::Scene(a) => apply_scene_action(a, c),
     }
     theme_changed
 }

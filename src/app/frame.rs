@@ -90,12 +90,12 @@ impl App {
             ui_out = Some(ui::build_ui(
                 ui.ctx(),
                 &rt.layout,
-                &mut self.s.sim,
+                &self.s.sim,
                 &self.s.views,
-                &mut self.s.tool,
-                &mut self.s.scene,
+                &self.s.tool,
+                &self.s.scene,
                 &mut self.s.ui,
-                &mut self.s.projects,
+                &self.s.projects,
                 self.s.history.can_undo(),
                 emitter_preview,
                 hovered_emitter,
@@ -128,6 +128,9 @@ impl App {
         if theme_changed {
             ui::theme::apply_theme(&rt.egui_ctx, self.s.ui.color_scheme);
         }
+        self.s
+            .projects
+            .sync_active_highlight(&self.s.sim, &self.s.views, &self.s.scene);
 
         // Texture deltas must survive a failed surface acquisition.
         rt.renderer.apply_textures(
