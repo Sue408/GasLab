@@ -107,9 +107,7 @@ impl App {
         if !self.s.ui.f16_available {
             self.s.sim.approx_visual_f16 = false;
         }
-        self.s
-            .projects
-            .sync_active_highlight(&self.s.sim, &self.s.views, &self.s.scene);
+        self.s.sync_project_after_actions();
         let stats = rt.fluid.cached_stats();
         let sim_side_pt = rt.layout.sim_viewport.w;
         let emitter_preview =

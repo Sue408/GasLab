@@ -545,6 +545,25 @@ fn load_preset_keeps_highlight_through_action_sync_and_recipe_apply() {
 }
 
 #[test]
+fn pending_recipe_keeps_highlight_across_failed_surface_frame() {
+    let mut session = crate::session::AppSession::default();
+    apply_ui_action(
+        UiAction::LoadPreset(PresetId::KarmanVortex),
+        &mut session.action_ctx(),
+    );
+    assert!(session.pending_recipe.is_some());
+    // End of the action frame (would be followed by a surface Timeout/Occluded return).
+    session.sync_project_after_actions();
+    assert_eq!(session.projects.active_preset, Some(PresetId::KarmanVortex));
+    assert!(session.pending_recipe.is_some());
+
+    // Start of the next frame: the pending recipe is still queued, so frame-start sync must skip too.
+    session.sync_project_after_actions();
+    assert_eq!(session.projects.active_preset, Some(PresetId::KarmanVortex));
+    assert!(session.pending_recipe.is_some());
+}
+
+#[test]
 fn solver_mode_switch_normalizes_boundary_mode_and_fuel_brushes() {
     let mut session = crate::session::AppSession::default();
     let apply = |session: &mut crate::session::AppSession, action: UiAction| {
