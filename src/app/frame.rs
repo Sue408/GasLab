@@ -268,6 +268,9 @@ impl App {
                 .pending
                 .apply(&mut rt.fluid, &mut self.s.scene, &mut encoder);
         }
+        if reset_piv {
+            self.s.sim_time = 0.0;
+        }
         rt.fluid.solver_mode = self.s.sim.solver_mode;
         rt.fluid.pressure_solver = self.s.sim.pressure_solver;
         rt.fluid.viscosity = self.s.sim.viscosity;
@@ -335,8 +338,12 @@ impl App {
             &self.s.scene.shapes,
             preview,
         );
-        rt.fluid
-            .write_emitter_uniform(&rt.gpu.queue, frame_step_dt, &self.s.scene.emitters);
+        rt.fluid.write_emitter_uniform_at(
+            &rt.gpu.queue,
+            frame_step_dt,
+            self.s.sim_time,
+            &self.s.scene.emitters,
+        );
         let bc_hover = pending_input.active_boundary_hover(&self.s.tool);
         let bc_sel = self.s.scene.selected_boundary_idx();
         rt.fluid

@@ -185,6 +185,24 @@ impl BoundaryConfig {
         }
     }
 
+    /// Fully open free-field domain: all four edges are ambient Outflow (far-field absorbing
+    /// sponge in Supersonic mode) for radial blast, RDE, and acoustic wave experiments.
+    pub fn open_all() -> Self {
+        Self {
+            ports: BoundaryEdge::ALL
+                .into_iter()
+                .map(|edge| BoundaryPort {
+                    edge,
+                    b0: 0,
+                    b1: EDGE_BINS_U8,
+                    kind: BoundaryKind::Outflow,
+                    speed: 0.0,
+                    inflow_mode: InflowMode::default(),
+                })
+                .collect(),
+        }
+    }
+
     /// Open-air lab bench: Top, Left, and Right are open ambient outflow/entrainment edges;
     /// only the Bottom edge acts as a solid bench surface.
     pub fn open_lab_bench() -> Self {

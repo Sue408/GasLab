@@ -10,8 +10,43 @@ pub const MAX_EMITTERS: usize = 32;
 pub const MAX_MATTER_RATE: f32 = 2.5;
 pub const MAX_HEAT_POWER: f32 = 3.0;
 pub const MAX_JET_POWER: f32 = 2.5;
+pub const MAX_MOD_FREQ: f32 = 12.0;
 pub const EMITTER_RADIUS_UV_MIN: f32 = 0.008;
 pub const EMITTER_RADIUS_UV_MAX: f32 = 0.16;
+/// Acoustic-time window during which a one-shot pre-detonator fires after start/reset.
+pub const ONE_SHOT_IGNITE_WINDOW: f32 = 0.13;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u32)]
+pub enum EmitterModMode {
+    #[default]
+    Continuous = 0,
+    OneShot = 1,
+    Pulse = 2,
+    Acoustic = 3,
+}
+
+impl EmitterModMode {
+    pub const ALL: [Self; 4] = [Self::Continuous, Self::OneShot, Self::Pulse, Self::Acoustic];
+
+    pub const fn from_u32(v: u32) -> Self {
+        match v {
+            1 => Self::OneShot,
+            2 => Self::Pulse,
+            3 => Self::Acoustic,
+            _ => Self::Continuous,
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Continuous => "Const",
+            Self::OneShot => "1-Shot",
+            Self::Pulse => "Pulse",
+            Self::Acoustic => "Wave",
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u32)]
@@ -56,8 +91,9 @@ impl ThermalMode {
     }
 }
 
-/// GPU-ready orthogonal 3-channel interior emitter (48 bytes, 16-byte aligned).
-/// Channels combine freely: Matter (None/Smoke/Fuel) x Thermal (Off/Heat/Cool) x Jet (0..MAX_JET_POWER).
+/// GPU-ready orthogonal 3-channel interior emitter (64 bytes, 16-byte aligned).
+/// Channels combine freely: Matter (None/Smoke/Fuel) x Thermal (Off/Heat/Cool) x Jet (0..MAX_JET_POWER),
+/// with optional time modulation (`mod_ctrl`: Continuous / One-Shot / Pulse / Acoustic Sine).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable, Default, Serialize, Deserialize)]
 pub struct EmitterGpu {
@@ -65,8 +101,11 @@ pub struct EmitterGpu {
     pub pos_dir: [f32; 4],
     /// `[oklab_L, oklab_a, oklab_b, matter_rate]` (`matter_rate` in `[0, MAX_MATTER_RATE]`).
     pub color_rate: [f32; 4],
-    /// `[radius_uv, matter_kind (0=none,1=smoke,2=fuel), signed_heat (-MAX..+MAX), active_flag]`.
+    /// `[radius_uv, matter_kind (0=none,1=smoke,2=fuel), signed_heat (-MAX..+MAX), active_flag (1=on,2=rainbow)]`.
     pub geom_heat: [f32; 4],
+    /// `[mod_mode (0=const,1=one_shot,2=pulse,3=acoustic), freq, phase_turns (0..1), duty (0.05..0.95)]`.
+    #[serde(default)]
+    pub mod_ctrl: [f32; 4],
 }
 
 impl EmitterGpu {
@@ -75,6 +114,7 @@ impl EmitterGpu {
             pos_dir: [0.0; 4],
             color_rate: [0.0; 4],
             geom_heat: [0.0; 4],
+            mod_ctrl: [0.0; 4],
         }
     }
 
@@ -112,6 +152,7 @@ impl EmitterGpu {
                 signed_heat.clamp(-MAX_HEAT_POWER, MAX_HEAT_POWER),
                 1.0,
             ],
+            mod_ctrl: [0.0, 2.0, 0.0, 0.30],
         }
     }
 
@@ -132,6 +173,74 @@ impl EmitterGpu {
 
     pub fn fuel_jet(pos: [f32; 2], dir: [f32; 2], jet: f32, r: f32, rate: f32) -> Self {
         Self::build(pos, dir, jet, r, MatterKind::Fuel, rate, [0.0; 3], 0.0)
+    }
+
+    /// Cold pressurized premixed fuel injector (Fuel + Cool). In Supersonic mode it behaves as
+    /// a back-pressure-gated micro-injector that refills cold unburned fuel in low-pressure wakes
+    /// and closes cleanly when a high-pressure detonation shock sweeps over it.
+    pub fn cold_fuel_jet(
+        pos: [f32; 2],
+        dir: [f32; 2],
+        jet: f32,
+        r: f32,
+        rate: f32,
+        cool_power: f32,
+    ) -> Self {
+        Self::build(
+            pos,
+            dir,
+            jet,
+            r,
+            MatterKind::Fuel,
+            rate,
+            [0.0; 3],
+            -cool_power.abs().clamp(0.1, MAX_HEAT_POWER),
+        )
+    }
+
+    /// Directional one-shot pre-detonator spark: fires briefly after start/reset to launch a
+    /// unidirectional detonation wave along `dir` (with an inert trailing purge behind it),
+    /// then goes dormant so subsequent laps self-sustain undisturbed.
+    pub fn one_shot_igniter(pos: [f32; 2], dir: [f32; 2], r: f32, heat: f32) -> Self {
+        Self::build(
+            pos,
+            dir,
+            1.6,
+            r,
+            MatterKind::None,
+            0.0,
+            [0.0; 3],
+            heat.abs().clamp(0.5, MAX_HEAT_POWER),
+        )
+        .with_one_shot(true)
+    }
+
+    /// Periodic pulsed igniter (e.g. auto-cycling Pulse Detonation Engine spark plug).
+    pub fn pulsed_igniter(
+        pos: [f32; 2],
+        r: f32,
+        heat: f32,
+        freq: f32,
+        duty: f32,
+        phase_turns: f32,
+    ) -> Self {
+        Self::thermal(pos, r, heat.abs().clamp(0.5, MAX_HEAT_POWER)).with_pulse(
+            freq,
+            duty,
+            phase_turns,
+        )
+    }
+
+    /// Coherent sinusoidal isentropic acoustic monopole source (zero DC drift, transparent superposition).
+    pub fn acoustic_source(
+        pos: [f32; 2],
+        r: f32,
+        amplitude: f32,
+        freq: f32,
+        phase_turns: f32,
+    ) -> Self {
+        Self::thermal(pos, r, amplitude.abs().clamp(0.1, MAX_HEAT_POWER))
+            .with_acoustic(freq, phase_turns)
     }
 
     pub fn fan(pos: [f32; 2], dir: [f32; 2], jet: f32, r: f32) -> Self {
@@ -191,6 +300,38 @@ impl EmitterGpu {
     pub fn is_rainbow(self) -> bool {
         self.geom_heat[3] > 1.5
     }
+    pub fn mod_mode(self) -> EmitterModMode {
+        EmitterModMode::from_u32(self.mod_ctrl[0].round().max(0.0) as u32)
+    }
+    pub fn is_one_shot(self) -> bool {
+        self.mod_mode() == EmitterModMode::OneShot
+    }
+    pub fn is_pulsed(self) -> bool {
+        self.mod_mode() == EmitterModMode::Pulse
+    }
+    pub fn is_acoustic(self) -> bool {
+        self.mod_mode() == EmitterModMode::Acoustic
+    }
+    pub fn mod_freq(self) -> f32 {
+        if self.mod_ctrl[1] > 1e-4 {
+            self.mod_ctrl[1]
+        } else {
+            2.0
+        }
+    }
+    pub fn mod_phase_turns(self) -> f32 {
+        self.mod_ctrl[2].rem_euclid(1.0)
+    }
+    pub fn mod_phase_deg(self) -> f32 {
+        self.mod_phase_turns() * 360.0
+    }
+    pub fn mod_duty(self) -> f32 {
+        if self.mod_ctrl[3] > 1e-4 {
+            self.mod_ctrl[3].clamp(0.05, 0.95)
+        } else {
+            0.30
+        }
+    }
     pub fn set_rainbow(&mut self, on: bool) {
         if self.is_active() {
             self.geom_heat[3] = if on { 2.0 } else { 1.0 };
@@ -198,6 +339,58 @@ impl EmitterGpu {
     }
     pub fn with_rainbow(mut self, on: bool) -> Self {
         self.set_rainbow(on);
+        self
+    }
+    pub fn set_mod_mode(&mut self, mode: EmitterModMode) {
+        if !self.is_active() {
+            return;
+        }
+        self.mod_ctrl[0] = mode as u32 as f32;
+        if self.mod_ctrl[1] <= 1e-4 {
+            self.mod_ctrl[1] = if mode == EmitterModMode::Acoustic {
+                6.0
+            } else {
+                1.5
+            };
+        }
+        if self.mod_ctrl[3] <= 1e-4 {
+            self.mod_ctrl[3] = 0.30;
+        }
+    }
+    pub fn set_mod_freq(&mut self, freq: f32) {
+        self.mod_ctrl[1] = freq.clamp(0.15, MAX_MOD_FREQ);
+    }
+    pub fn set_mod_phase_turns(&mut self, turns: f32) {
+        self.mod_ctrl[2] = turns.rem_euclid(1.0);
+    }
+    pub fn set_mod_phase_deg(&mut self, deg: f32) {
+        self.set_mod_phase_turns(deg / 360.0);
+    }
+    pub fn set_mod_duty(&mut self, duty: f32) {
+        self.mod_ctrl[3] = duty.clamp(0.05, 0.95);
+    }
+    pub fn set_one_shot(&mut self, on: bool) {
+        self.set_mod_mode(if on {
+            EmitterModMode::OneShot
+        } else {
+            EmitterModMode::Continuous
+        });
+    }
+    pub fn with_one_shot(mut self, on: bool) -> Self {
+        self.set_one_shot(on);
+        self
+    }
+    pub fn with_pulse(mut self, freq: f32, duty: f32, phase_turns: f32) -> Self {
+        self.set_mod_mode(EmitterModMode::Pulse);
+        self.set_mod_freq(freq);
+        self.set_mod_duty(duty);
+        self.set_mod_phase_turns(phase_turns);
+        self
+    }
+    pub fn with_acoustic(mut self, freq: f32, phase_turns: f32) -> Self {
+        self.set_mod_mode(EmitterModMode::Acoustic);
+        self.set_mod_freq(freq);
+        self.set_mod_phase_turns(phase_turns);
         self
     }
     pub fn color_rgb_u8(self) -> [u8; 3] {
@@ -259,7 +452,21 @@ impl EmitterGpu {
     }
 
     pub fn summary_label(self) -> String {
+        match self.mod_mode() {
+            EmitterModMode::OneShot => return "Pre-Detonator".to_owned(),
+            EmitterModMode::Acoustic
+                if self.matter() == MatterKind::None && !self.is_directional() =>
+            {
+                return format!("Acoustic {:.1} Hz", self.mod_freq());
+            }
+            _ => {}
+        }
         let mut parts = Vec::new();
+        if self.is_pulsed() {
+            parts.push("Pulsed");
+        } else if self.is_acoustic() {
+            parts.push("Wave");
+        }
         match self.matter() {
             MatterKind::Smoke => parts.push("Smoke"),
             MatterKind::Fuel => parts.push("Fuel"),
@@ -391,6 +598,10 @@ pub struct EmitterUniform {
     pub tracer_n: u32,
     pub dt: f32,
     pub count: u32,
+    pub sim_time: f32,
+    pub _pad0: u32,
+    pub _pad1: u32,
+    pub _pad2: u32,
     pub emitters: [EmitterGpu; MAX_EMITTERS],
 }
 
@@ -401,6 +612,10 @@ impl Default for EmitterUniform {
             tracer_n: 1024,
             dt: 1.0 / 120.0,
             count: 0,
+            sim_time: 0.0,
+            _pad0: 0,
+            _pad1: 0,
+            _pad2: 0,
             emitters: [EmitterGpu::none(); MAX_EMITTERS],
         }
     }
@@ -408,6 +623,16 @@ impl Default for EmitterUniform {
 
 impl EmitterUniform {
     pub fn from_emitters(vel_n: u32, tracer_n: u32, dt: f32, emitters: &[EmitterGpu]) -> Self {
+        Self::from_emitters_at(vel_n, tracer_n, dt, 0.0, emitters)
+    }
+
+    pub fn from_emitters_at(
+        vel_n: u32,
+        tracer_n: u32,
+        dt: f32,
+        sim_time: f32,
+        emitters: &[EmitterGpu],
+    ) -> Self {
         assert!(
             emitters.len() <= MAX_EMITTERS,
             "emitter count {} exceeds MAX_EMITTERS {}",
@@ -419,6 +644,10 @@ impl EmitterUniform {
             tracer_n,
             dt,
             count: emitters.len() as u32,
+            sim_time,
+            _pad0: 0,
+            _pad1: 0,
+            _pad2: 0,
             emitters: [EmitterGpu::none(); MAX_EMITTERS],
         };
         for (dst, &src) in out.emitters.iter_mut().zip(emitters.iter()) {

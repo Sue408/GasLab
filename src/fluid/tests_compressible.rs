@@ -754,3 +754,321 @@ fn delaval_nozzle_preset_stays_stable_with_clean_supersonic_core_over_long_run()
         "Cold de Laval pressure must not drift above plenum stagnation pressure: max_p={max_p_abs:.2}"
     );
 }
+
+#[test]
+fn rotating_detonation_preset_sustains_unidirectional_multi_lap_wave() {
+    let (device, queue) = create_headless_device();
+    let dims = GridDims::new(64, 64);
+    let mut fluid = GpuFluid::new(&device, dims);
+    let mut sim = crate::config::SimConfig::default();
+    let mut scene = crate::scene::SceneObjects::default();
+
+    let mut enc = device.create_command_encoder(&Default::default());
+    crate::presets::PresetId::RotatingDetonation
+        .build()
+        .apply(&mut sim, &mut fluid, &mut scene, &mut enc);
+    queue.submit(std::iter::once(enc.finish()));
+    fluid.write_boundary_uniform(&queue, None, None);
+    fluid.write_solid_uniform(&queue, FIXED_DT, 0.02, &scene.shapes, None);
+
+    let step_dt = fluid.step_dt();
+    let n = dims.vel_n as usize;
+    let mut sim_time = 0.0_f32;
+    let mut prev_angle: Option<f32> = None;
+    let mut total_dtheta = 0.0_f32;
+    let mut active_samples = 0u32;
+    let mut sustained_burn_samples = 0u32;
+    let mut peak_mach_after_ign = 0.0_f32;
+    let mut peak_p_after_ign = 0.0_f32;
+    let mut min_fuel_after_ign = f32::INFINITY;
+    let mut final_burn = 0.0_f32;
+    let mut track_start_t: Option<f32> = None;
+
+    // 45 chunks x 8 steps = 360 steps (~1.53 acoustic time units, ~3+ full RDE laps).
+    for _chunk in 0..45 {
+        fluid.write_emitter_uniform_at(&queue, step_dt, sim_time, &scene.emitters);
+        fluid.write_step_uniforms(&queue, step_dt, 0.0, 0.0, 0.0, SourceUniform::default());
+        let mut enc = device.create_command_encoder(&Default::default());
+        for _ in 0..8 {
+            fluid.encode_step(&mut enc, 0.0, 0.0, false);
+        }
+        queue.submit(std::iter::once(enc.finish()));
+        sim_time += step_dt * 8.0;
+
+        // Track detonation front well after the one-shot pre-detonator has shut off (t > 0.16).
+        if sim_time <= 0.16 {
+            continue;
+        }
+        track_start_t.get_or_insert(sim_time);
+        let th: Vec<[f32; 4]> = readback_vec(
+            &device,
+            &queue,
+            fluid.buffers.temperature.read(),
+            dims.vel_cells(),
+        );
+        let p_field: Vec<f32> = readback_vec(&device, &queue, &fluid.buffers.p, dims.vel_cells());
+        let mut best_burn = 0.0_f32;
+        let mut best_ang = 0.0_f32;
+        let mut max_mach = 0.0_f32;
+        let mut max_fuel = 0.0_f32;
+        let mut max_p = 0.0_f32;
+        for j in 0..n {
+            for i in 0..n {
+                let c = th[j * n + i];
+                max_mach = max_mach.max(c[2]);
+                max_p = max_p.max(p_field[j * n + i]);
+                if c[3] < 0.0 {
+                    max_fuel = max_fuel.max(-c[3]);
+                }
+                let x = (i as f32 + 0.5) / n as f32 - 0.5;
+                let y = (j as f32 + 0.5) / n as f32 - 0.5;
+                let r = (x * x + y * y).sqrt();
+                if (0.12..=0.38).contains(&r) && c[3] > best_burn {
+                    best_burn = c[3];
+                    best_ang = y.atan2(x);
+                }
+            }
+        }
+        active_samples += 1;
+        final_burn = best_burn;
+        peak_mach_after_ign = peak_mach_after_ign.max(max_mach);
+        peak_p_after_ign = peak_p_after_ign.max(max_p);
+        min_fuel_after_ign = min_fuel_after_ign.min(max_fuel);
+        if best_burn > 0.5 {
+            sustained_burn_samples += 1;
+            if let Some(pa) = prev_angle {
+                let mut d = best_ang - pa;
+                while d > std::f32::consts::PI {
+                    d -= std::f32::consts::TAU;
+                }
+                while d < -std::f32::consts::PI {
+                    d += std::f32::consts::TAU;
+                }
+                total_dtheta += d;
+            }
+            prev_angle = Some(best_ang);
+        }
+    }
+
+    let laps = total_dtheta / std::f32::consts::TAU;
+    let tracked_dt = (sim_time - track_start_t.unwrap_or(0.0)).max(1e-4);
+    let wave_mach = (total_dtheta.abs() * 0.21) / tracked_dt;
+    assert!(
+        sustained_burn_samples >= active_samples * 4 / 5 && final_burn > 1.5,
+        "RDE wave must stay self-sustaining after one-shot igniter shuts off: sustained={sustained_burn_samples}/{active_samples}, final_burn={final_burn:.2}, laps={laps:.2}, wave_mach={wave_mach:.2}, peak_p={peak_p_after_ign:.2}, peak_mach={peak_mach_after_ign:.2}, min_fuel={min_fuel_after_ign:.2}"
+    );
+    assert!(
+        peak_p_after_ign > 3.0 && wave_mach > 2.4 && peak_mach_after_ign > 1.35,
+        "RDE must sustain CJ detonation pressure, supersonic wave speed, and supersonic spiral exhaust: wave_mach={wave_mach:.2}, peak_p={peak_p_after_ign:.2}, peak_mach={peak_mach_after_ign:.2}"
+    );
+    assert!(
+        min_fuel_after_ign > 0.50,
+        "Cold check-valve injectors must continuously refill unburned fuel behind the wave: min_fuel={min_fuel_after_ign:.2}"
+    );
+    assert!(
+        laps >= 2.0,
+        "RDE detonation front must orbit clockwise continuously for multiple laps: laps={laps:.2} (dtheta={total_dtheta:.2} rad), wave_mach={wave_mach:.2}, final_burn={final_burn:.2}"
+    );
+}
+
+#[test]
+fn acoustic_double_slit_produces_constructive_and_destructive_interference_fringes() {
+    let (device, queue) = create_headless_device();
+    let dims = GridDims::new(64, 64);
+    let mut fluid = GpuFluid::new(&device, dims);
+    let mut sim = crate::config::SimConfig::default();
+    let mut scene = crate::scene::SceneObjects::default();
+
+    let mut enc = device.create_command_encoder(&Default::default());
+    crate::presets::PresetId::AcousticDoubleSlit
+        .build()
+        .apply(&mut sim, &mut fluid, &mut scene, &mut enc);
+    queue.submit(std::iter::once(enc.finish()));
+    fluid.write_boundary_uniform(&queue, None, None);
+    fluid.write_solid_uniform(&queue, FIXED_DT, 0.02, &scene.shapes, None);
+
+    let step_dt = fluid.step_dt();
+    let n = dims.vel_n as usize;
+    let probe_i = (n as f32 * 0.78).round() as usize;
+    let mut p2_acc = vec![0.0_f32; n];
+    let mut sim_time = 0.0_f32;
+    let mut sample_count = 0u32;
+
+    // Advance in 2-step chunks (dt_chunk = 0.0085 << period 0.147) so sin(2*pi*f*t) is finely sampled.
+    for _ in 0..160 {
+        fluid.write_emitter_uniform_at(&queue, step_dt, sim_time, &scene.emitters);
+        fluid.write_step_uniforms(&queue, step_dt, 0.0, 0.0, 0.0, SourceUniform::default());
+        let mut enc = device.create_command_encoder(&Default::default());
+        for _ in 0..2 {
+            fluid.encode_step(&mut enc, 0.0, 0.0, false);
+        }
+        queue.submit(std::iter::once(enc.finish()));
+        sim_time += step_dt * 2.0;
+
+        // Accumulate RMS pressure over ~3 full acoustic periods once waves reach x = 0.78 (t > 0.90).
+        if sim_time > 0.90 {
+            let p_field: Vec<f32> =
+                readback_vec(&device, &queue, &fluid.buffers.p, dims.vel_cells());
+            for j in 0..n {
+                let pv = p_field[j * n + probe_i];
+                p2_acc[j] += pv * pv;
+            }
+            sample_count += 1;
+        }
+    }
+
+    assert!(sample_count >= 20, "must collect multiple acoustic cycles");
+    let rms: Vec<f32> = p2_acc
+        .iter()
+        .map(|&s| (s / sample_count as f32).sqrt())
+        .collect();
+    let center_rms = 0.5 * (rms[n / 2 - 1] + rms[n / 2]);
+    // 1st destructive dark fringe lies near sin(theta) = 0.5 * lambda / d = 0.306 -> dy ≈ 0.14 (y ≈ 0.36 / 0.64).
+    let j_min_lo = (n as f32 * 0.28).round() as usize;
+    let j_min_hi = (n as f32 * 0.44).round() as usize;
+    let min_dark_rms = rms[j_min_lo..=j_min_hi]
+        .iter()
+        .copied()
+        .fold(f32::INFINITY, f32::min);
+    let max_overall = rms.iter().copied().fold(0.0_f32, f32::max);
+
+    assert!(
+        center_rms > 0.008 && max_overall < 0.35,
+        "double-slit acoustic wave must reach detector cleanly in linear regime: center_rms={center_rms:.4}, max={max_overall:.4}"
+    );
+    assert!(
+        center_rms > min_dark_rms * 2.0,
+        "central 0th-order constructive maximum must clearly exceed 1st-order destructive minimum: center_rms={center_rms:.4}, dark_min={min_dark_rms:.4}"
+    );
+}
+
+#[test]
+fn phased_array_steers_acoustic_beam_off_axis() {
+    let (device, queue) = create_headless_device();
+    let dims = GridDims::new(64, 64);
+    let mut fluid = GpuFluid::new(&device, dims);
+    let mut sim = crate::config::SimConfig::default();
+    let mut scene = crate::scene::SceneObjects::default();
+
+    let mut enc = device.create_command_encoder(&Default::default());
+    crate::presets::PresetId::AcousticPhasedArray
+        .build()
+        .apply(&mut sim, &mut fluid, &mut scene, &mut enc);
+    queue.submit(std::iter::once(enc.finish()));
+    fluid.write_boundary_uniform(&queue, None, None);
+    fluid.write_solid_uniform(&queue, FIXED_DT, 0.02, &scene.shapes, None);
+
+    let step_dt = fluid.step_dt();
+    let n = dims.vel_n as usize;
+    let probe_i = (n as f32 * 0.72).round() as usize;
+    let mut sim_time = 0.0_f32;
+    let mut upper_energy = 0.0_f32;
+    let mut lower_energy = 0.0_f32;
+
+    for _ in 0..145 {
+        fluid.write_emitter_uniform_at(&queue, step_dt, sim_time, &scene.emitters);
+        fluid.write_step_uniforms(&queue, step_dt, 0.0, 0.0, 0.0, SourceUniform::default());
+        let mut enc = device.create_command_encoder(&Default::default());
+        for _ in 0..2 {
+            fluid.encode_step(&mut enc, 0.0, 0.0, false);
+        }
+        queue.submit(std::iter::once(enc.finish()));
+        sim_time += step_dt * 2.0;
+
+        if sim_time > 0.75 {
+            let p_field: Vec<f32> =
+                readback_vec(&device, &queue, &fluid.buffers.p, dims.vel_cells());
+            for j in (n / 10)..(n * 44 / 100) {
+                let pv = p_field[j * n + probe_i];
+                upper_energy += pv * pv;
+            }
+            for j in (n * 56 / 100)..(n * 9 / 10) {
+                let pv = p_field[j * n + probe_i];
+                lower_energy += pv * pv;
+            }
+        }
+    }
+
+    assert!(
+        upper_energy > 0.02 && upper_energy > lower_energy * 2.5,
+        "progressive phase lag must steer acoustic beam into upper quadrant: upper={upper_energy:.4}, lower={lower_energy:.4}"
+    );
+
+    // Exact isentropic monopole must not accumulate spurious cold entropy spots at the array elements.
+    let th: Vec<[f32; 4]> = readback_vec(
+        &device,
+        &queue,
+        fluid.buffers.temperature.read(),
+        dims.vel_cells(),
+    );
+    let p_end: Vec<f32> = readback_vec(&device, &queue, &fluid.buffers.p, dims.vel_cells());
+    let p_amb = 1.0 / 1.4_f32;
+    let mut max_entropy_err = 0.0_f32;
+    for k in 0..dims.vel_cells() {
+        let p_abs = (p_end[k] + p_amb).max(0.05);
+        let rho = (th[k][1] + 1.0).max(0.05);
+        let s_ratio = (p_abs / p_amb) / rho.powf(1.4);
+        max_entropy_err = max_entropy_err.max((s_ratio - 1.0).abs());
+    }
+    assert!(
+        max_entropy_err < 0.03,
+        "exact isentropic acoustic sources must preserve p / rho^gamma without cold entropy spots: max_entropy_err={max_entropy_err:.4}"
+    );
+}
+
+#[test]
+fn auto_cycling_pulse_detonation_fires_multiple_distinct_blasts() {
+    let (device, queue) = create_headless_device();
+    let dims = GridDims::new(64, 64);
+    let mut fluid = GpuFluid::new(&device, dims);
+    let mut sim = crate::config::SimConfig::default();
+    let mut scene = crate::scene::SceneObjects::default();
+
+    let mut enc = device.create_command_encoder(&Default::default());
+    crate::presets::PresetId::PulseDetonation
+        .build()
+        .apply(&mut sim, &mut fluid, &mut scene, &mut enc);
+    queue.submit(std::iter::once(enc.finish()));
+    fluid.write_boundary_uniform(&queue, None, None);
+    fluid.write_solid_uniform(&queue, FIXED_DT, 0.02, &scene.shapes, None);
+
+    let step_dt = fluid.step_dt();
+    let mut sim_time = 0.0_f32;
+    let mut cycle1_peak_burn = 0.0_f32;
+    let mut refill_peak_fuel = 0.0_f32;
+    let mut cycle2_peak_burn = 0.0_f32;
+
+    // Cycle period T = 1 / 1.55 ≈ 0.645, phase = 0.82 -> fires at t ≈ 0.116 (after initial fill)
+    // and t ≈ 0.761 (after full barrel refill).
+    for _ in 0..44 {
+        fluid.write_emitter_uniform_at(&queue, step_dt, sim_time, &scene.emitters);
+        fluid.write_step_uniforms(&queue, step_dt, 0.0, 0.0, 0.0, SourceUniform::default());
+        let mut enc = device.create_command_encoder(&Default::default());
+        for _ in 0..6 {
+            fluid.encode_step(&mut enc, 0.0, 0.0, false);
+        }
+        queue.submit(std::iter::once(enc.finish()));
+        sim_time += step_dt * 6.0;
+
+        let th: Vec<[f32; 4]> = readback_vec(
+            &device,
+            &queue,
+            fluid.buffers.temperature.read(),
+            dims.vel_cells(),
+        );
+        let max_burn = th.iter().fold(0.0_f32, |m, c| m.max(c[3]));
+        let max_fuel = th.iter().fold(0.0_f32, |m, c| m.max(-c[3]));
+        if (0.10..=0.42).contains(&sim_time) {
+            cycle1_peak_burn = cycle1_peak_burn.max(max_burn);
+        } else if (0.45..=0.72).contains(&sim_time) {
+            refill_peak_fuel = refill_peak_fuel.max(max_fuel);
+        } else if sim_time >= 0.74 {
+            cycle2_peak_burn = cycle2_peak_burn.max(max_burn);
+        }
+    }
+
+    assert!(
+        cycle1_peak_burn > 1.5 && refill_peak_fuel > 0.50 && cycle2_peak_burn > 1.5,
+        "auto-cycling PDE must fire blast 1, refill cold fuel, and fire blast 2: b1={cycle1_peak_burn:.2}, refill_fuel={refill_peak_fuel:.2}, b2={cycle2_peak_burn:.2}"
+    );
+}

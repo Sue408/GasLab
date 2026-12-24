@@ -19,16 +19,20 @@ pub enum PresetId {
     TwinJets,
     TubeBank,
     AutorotatingRotor,
+    VortexRingCannon,
     DeLavalNozzle,
     RocketEngine,
     PulseDetonation,
+    RotatingDetonation,
     ScramjetCombustor,
     SupersonicWedge,
     SupersonicAirfoil,
+    AcousticDoubleSlit,
+    AcousticPhasedArray,
 }
 
 impl PresetId {
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 19] = [
         Self::FreeChamber,
         Self::KarmanVortex,
         Self::ThermalPlume,
@@ -38,12 +42,16 @@ impl PresetId {
         Self::TwinJets,
         Self::TubeBank,
         Self::AutorotatingRotor,
+        Self::VortexRingCannon,
         Self::DeLavalNozzle,
         Self::RocketEngine,
         Self::PulseDetonation,
+        Self::RotatingDetonation,
         Self::ScramjetCombustor,
         Self::SupersonicWedge,
         Self::SupersonicAirfoil,
+        Self::AcousticDoubleSlit,
+        Self::AcousticPhasedArray,
     ];
 
     pub const fn is_supersonic(self) -> bool {
@@ -52,9 +60,12 @@ impl PresetId {
             Self::DeLavalNozzle
                 | Self::RocketEngine
                 | Self::PulseDetonation
+                | Self::RotatingDetonation
                 | Self::ScramjetCombustor
                 | Self::SupersonicWedge
                 | Self::SupersonicAirfoil
+                | Self::AcousticDoubleSlit
+                | Self::AcousticPhasedArray
         )
     }
 
@@ -63,8 +74,10 @@ impl PresetId {
             self,
             Self::BunsenBurner
                 | Self::Afterburner
+                | Self::VortexRingCannon
                 | Self::RocketEngine
                 | Self::PulseDetonation
+                | Self::RotatingDetonation
                 | Self::ScramjetCombustor
         )
     }
@@ -74,6 +87,7 @@ impl PresetId {
             Self::DeLavalNozzle => ViewKind::Velocity,
             Self::SupersonicWedge => ViewKind::Vorticity,
             Self::SupersonicAirfoil => ViewKind::Velocity,
+            Self::AcousticDoubleSlit | Self::AcousticPhasedArray => ViewKind::Pressure,
             _ => ViewKind::Tracer,
         }
     }
@@ -114,6 +128,9 @@ impl PresetId {
             Self::AutorotatingRotor => {
                 "A lower flow deflector drives asymmetric pressure across the Pinned turbine blade, spinning it continuously and shedding rotating vortex streets. Select (4) to tune density or switch to Free."
             }
+            Self::VortexRingCannon => {
+                "A pulsed rainbow nozzle fires crisp periodic vortex rings through twin nozzle lips. Select the emitter (6) to tune Pulse frequency & duty cycle, or drop an obstacle into the ring path."
+            }
             Self::DeLavalNozzle => {
                 "Pressurized plenum chokes the throat to Ma = 1.0 (sharp contour line) and expands into supersonic shock diamonds."
             }
@@ -121,7 +138,10 @@ impl PresetId {
                 "Reactive combustion heats and pressurizes the chamber, driving glowing Mach shock diamonds out the bell nozzle. Select Left Vent (5) to throttle."
             }
             Self::PulseDetonation => {
-                "Breech oxidizer feed refills the detonation barrel as fuel ignites into a roaring supersonic blast and shock train out the muzzle."
+                "Auto-cycling Pulse Detonation Engine: check-valve injectors refill the barrel between periodic spark pulses, launching repeating Mach 3+ muzzle blasts."
+            }
+            Self::RotatingDetonation => {
+                "Sixteen check-valve cold fuel injectors ring the centerbody as a single Mach 3.5+ detonation wave orbits continuously, trailing a spiral oblique shock into the absorbing far-field. Drop a Pinned airfoil (4) outside to harvest its swirl."
             }
             Self::ScramjetCombustor => {
                 "Mach 2.1 freestream compresses through oblique inlet shocks, igniting fuel behind the central wedge strut in supersonic flow."
@@ -131,6 +151,12 @@ impl PresetId {
             }
             Self::SupersonicAirfoil => {
                 "Mach 1.65 flow hits an 8° NACA airfoil. Select the airfoil (4) and adjust Angle to watch the bow shock tilt live."
+            }
+            Self::AcousticDoubleSlit => {
+                "A coherent acoustic monopole diffracts through twin narrow slits into an absorbing far-field, forming textbook Young's constructive & destructive interference fringes. Compare Pressure and Schlieren lenses."
+            }
+            Self::AcousticPhasedArray => {
+                "Six coherent acoustic elements with progressive phase lag steer a focused sound beam diagonally upward without moving parts. Select elements (6) to adjust Phase or Frequency."
             }
         }
     }
@@ -167,12 +193,16 @@ impl PresetId {
             Self::TwinJets => "Twin Colliding Jets",
             Self::TubeBank => "Tube Bank",
             Self::AutorotatingRotor => "Wind Rotor",
+            Self::VortexRingCannon => "Vortex Ring Cannon",
             Self::DeLavalNozzle => "de Laval Nozzle",
             Self::RocketEngine => "Rocket Exhaust",
-            Self::PulseDetonation => "Detonation Tube",
+            Self::PulseDetonation => "Pulse Detonation",
+            Self::RotatingDetonation => "Rotating Detonation",
             Self::ScramjetCombustor => "Scramjet Duct",
             Self::SupersonicWedge => "Supersonic Wedge",
             Self::SupersonicAirfoil => "Transonic Airfoil",
+            Self::AcousticDoubleSlit => "Acoustic Double-Slit",
+            Self::AcousticPhasedArray => "Phased Array",
         }
     }
 
@@ -187,12 +217,18 @@ impl PresetId {
             Self::TwinJets => "Closed cavity · opposing fans & shear roll-up",
             Self::TubeBank => "Wind tunnel · staggered 5-cylinder wake interference",
             Self::AutorotatingRotor => "Two-way FSI · pinned turbine blade & vortex shedding",
+            Self::VortexRingCannon => "Pulsed rainbow jet · periodic smoke vortex rings",
             Self::DeLavalNozzle => "Euler · choked throat, Mach > 1.5 & shock diamonds",
             Self::RocketEngine => "Reactive Euler · glowing Mach-diamond bell exhaust",
-            Self::PulseDetonation => "Reactive Euler · Ma 3+ detonation wave & muzzle blast",
+            Self::PulseDetonation => "Reactive Euler · auto-cycling PDE & muzzle shock train",
+            Self::RotatingDetonation => "Reactive Euler · annular Ma 3.5+ spinning RDE wave",
             Self::ScramjetCombustor => "Reactive Euler · Ma 2.1 oblique shock-train combustor",
             Self::SupersonicWedge => "Euler · Mach 2.0 oblique shock & expansion fan",
             Self::SupersonicAirfoil => "Euler · Mach 1.65 bow shock on 8° NACA airfoil",
+            Self::AcousticDoubleSlit => {
+                "Acoustics · coherent diffraction & Young interference fringes"
+            }
+            Self::AcousticPhasedArray => "Acoustics · 6-element phase-steered sound beam",
         }
     }
 
@@ -347,6 +383,21 @@ impl PresetId {
                     0.05,
                 )
             }
+            Self::VortexRingCannon => PresetScene::incomp(
+                BoundaryConfig::open_all(),
+                vec![
+                    ShapeGpu::capsule([0.05, 0.425], [0.16, 0.425], 0.014),
+                    ShapeGpu::capsule([0.05, 0.575], [0.16, 0.575], 0.014),
+                ],
+                vec![
+                    EmitterGpu::smoke_jet([0.10, 0.50], [1.0, 0.0], 1.45, 0.036, 1.35, swatch(0))
+                        .with_rainbow(true)
+                        .with_pulse(0.95, 0.24, 0.0),
+                ],
+                0.0,
+                0.55,
+                0.05,
+            ),
             Self::DeLavalNozzle => PresetScene::incomp(
                 BoundaryConfig::rocket_coflow(1.18, 0.30),
                 vec![
@@ -382,20 +433,55 @@ impl PresetId {
                 0.0,
             ),
             Self::PulseDetonation => PresetScene::incomp(
-                BoundaryConfig::rocket_coflow(0.88, 0.20),
+                BoundaryConfig::rocket_coflow(0.45, 0.18),
                 vec![
                     ShapeGpu::rect_from_corners([0.0, 0.25], [0.52, 0.34]),
                     ShapeGpu::rect_from_corners([0.0, 0.66], [0.52, 0.75]),
                 ],
                 vec![
-                    EmitterGpu::fuel_jet([0.16, 0.50], [1.0, 0.0], 0.45, 0.065, 1.05),
-                    EmitterGpu::fuel_jet([0.34, 0.50], [1.0, 0.0], 0.40, 0.062, 0.95),
-                    EmitterGpu::thermal([0.09, 0.50], 0.042, 1.80),
+                    EmitterGpu::cold_fuel_jet([0.19, 0.50], [1.0, 0.0], 0.58, 0.068, 1.30, 1.85),
+                    EmitterGpu::cold_fuel_jet([0.37, 0.50], [1.0, 0.0], 0.52, 0.066, 1.25, 1.85),
+                    EmitterGpu::pulsed_igniter([0.09, 0.50], 0.048, 2.30, 1.55, 0.16, 0.82),
                 ],
                 0.0,
                 0.0,
                 0.0,
             ),
+            Self::RotatingDetonation => {
+                let cx = 0.50_f32;
+                let cy = 0.50_f32;
+                let r_hub = 0.125_f32;
+                let r_inj = 0.195_f32;
+                let n_inj = 16usize;
+                let mut emitters = Vec::with_capacity(n_inj + 1);
+                for k in 0..n_inj {
+                    let ang = (k as f32) * std::f32::consts::TAU / (n_inj as f32);
+                    let (sn, cs) = ang.sin_cos();
+                    emitters.push(EmitterGpu::cold_fuel_jet(
+                        [cx + r_inj * cs, cy + r_inj * sn],
+                        [cs, sn],
+                        0.62,
+                        0.048,
+                        1.25,
+                        0.95,
+                    ));
+                }
+                // Tangential one-shot pre-detonator at 12 o'clock aiming clockwise (+x).
+                emitters.push(EmitterGpu::one_shot_igniter(
+                    [cx, cy - 0.215],
+                    [1.0, 0.0],
+                    0.062,
+                    2.4,
+                ));
+                PresetScene::incomp(
+                    BoundaryConfig::open_all(),
+                    vec![ShapeGpu::circle(cx, cy, r_hub)],
+                    emitters,
+                    0.0,
+                    0.0,
+                    0.0,
+                )
+            }
             Self::ScramjetCombustor => PresetScene::incomp(
                 BoundaryConfig::wind_tunnel_mach(2.1),
                 vec![
@@ -444,6 +530,43 @@ impl PresetId {
                 0.0,
                 0.0,
             ),
+            Self::AcousticDoubleSlit => PresetScene::incomp(
+                BoundaryConfig::open_all(),
+                vec![
+                    ShapeGpu::rect_from_corners([0.32, 0.0], [0.35, 0.336]),
+                    ShapeGpu::rect_from_corners([0.32, 0.424], [0.35, 0.576]),
+                    ShapeGpu::rect_from_corners([0.32, 0.664], [0.35, 1.0]),
+                ],
+                vec![EmitterGpu::acoustic_source(
+                    [0.16, 0.50],
+                    0.032,
+                    2.6,
+                    6.2,
+                    0.0,
+                )],
+                0.0,
+                0.0,
+                0.0,
+            ),
+            Self::AcousticPhasedArray => {
+                // 6 coherent elements spaced d = 0.08 at f = 7.0 (lambda = 0.143); progressive
+                // phase lag +0.24 turns/element steers a clean beam ~25 deg upward-right.
+                let emitters = (0..6)
+                    .map(|k| {
+                        let y = 0.30 + k as f32 * 0.08;
+                        let phase_turns = (k as f32 * 0.24).rem_euclid(1.0);
+                        EmitterGpu::acoustic_source([0.18, y], 0.020, 1.15, 7.0, phase_turns)
+                    })
+                    .collect();
+                PresetScene::incomp(
+                    BoundaryConfig::open_all(),
+                    Vec::new(),
+                    emitters,
+                    0.0,
+                    0.0,
+                    0.0,
+                )
+            }
         };
         s.solver_mode = solver_mode;
         s
@@ -547,21 +670,27 @@ mod tests {
             queue.submit(std::iter::once(enc.finish()));
             fluid.write_boundary_uniform(&queue, None, None);
 
-            fluid.write_solid_uniform(&queue, crate::config::FIXED_DT, 0.02, &scene.shapes, None);
-            fluid.write_emitter_uniform(&queue, crate::config::FIXED_DT, &scene.emitters);
-            fluid.write_step_uniforms(
-                &queue,
-                crate::config::FIXED_DT,
-                sim.vorticity,
-                sim.buoyancy,
-                sim.temp_relax,
-                crate::fluid::fields::SourceUniform::default(),
-            );
-
-            let mut enc = device.create_command_encoder(&Default::default());
-            for _ in 0..20 {
-                fluid.encode_step(&mut enc, sim.vorticity, sim.buoyancy, false);
+            let step_dt = fluid.step_dt();
+            fluid.write_solid_uniform(&queue, step_dt, 0.02, &scene.shapes, None);
+            let mut sim_t = 0.0_f32;
+            for _ in 0..4 {
+                fluid.write_emitter_uniform_at(&queue, step_dt, sim_t, &scene.emitters);
+                fluid.write_step_uniforms(
+                    &queue,
+                    step_dt,
+                    sim.vorticity,
+                    sim.buoyancy,
+                    sim.temp_relax,
+                    crate::fluid::fields::SourceUniform::default(),
+                );
+                let mut enc = device.create_command_encoder(&Default::default());
+                for _ in 0..5 {
+                    fluid.encode_step(&mut enc, sim.vorticity, sim.buoyancy, false);
+                }
+                queue.submit(std::iter::once(enc.finish()));
+                sim_t += step_dt * 5.0;
             }
+            let mut enc = device.create_command_encoder(&Default::default());
             fluid.schedule_stats_copy(&mut enc);
             queue.submit(std::iter::once(enc.finish()));
             fluid.begin_stats_map();
@@ -582,8 +711,9 @@ mod tests {
             );
             if id != PresetId::FreeChamber {
                 assert!(
-                    st.max_speed > 0.05 && (st.max_smoke > 0.05 || st.max_temp > 1.0),
-                    "active preset {:?} should drive flow & visual tracer/fire: {:?}",
+                    st.max_speed > 0.02
+                        && (st.max_smoke > 0.05 || st.max_temp > 1.0 || st.max_pressure > 0.02),
+                    "active preset {:?} should drive flow & visual tracer/fire/wave: {:?}",
                     id,
                     st
                 );

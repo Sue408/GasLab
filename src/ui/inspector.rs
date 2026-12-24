@@ -3,8 +3,8 @@ use egui::{Align, Color32, FontFamily, Layout, RichText, Sense, vec2};
 use crate::config::SolverMode;
 use crate::fluid::boundary::{BoundaryKind, InflowMode};
 use crate::fluid::emitter::{
-    EMITTER_RADIUS_UV_MAX, EMITTER_RADIUS_UV_MIN, MAX_EMITTERS, MAX_HEAT_POWER, MAX_JET_POWER,
-    MAX_MATTER_RATE, MatterKind, ThermalMode,
+    EMITTER_RADIUS_UV_MAX, EMITTER_RADIUS_UV_MIN, EmitterModMode, MAX_EMITTERS, MAX_HEAT_POWER,
+    MAX_JET_POWER, MAX_MATTER_RATE, MAX_MOD_FREQ, MatterKind, ThermalMode,
 };
 use crate::fluid::fields::{SimStats, srgb_to_oklab};
 use crate::fluid::forces::SolidForceGpu;
@@ -570,12 +570,18 @@ pub fn draw_selected_emitter(
         });
 
         let signed_h = em.signed_heat();
+        let mod_mode = em.mod_mode();
         if signed_h.abs() > 1e-4 {
             let mag = signed_h.abs();
+            let lbl = if mod_mode == EmitterModMode::Acoustic {
+                "Wave amp"
+            } else {
+                "Thermal power"
+            };
             let next_mag = slider_row(
                 ui,
                 pal,
-                "Thermal power",
+                lbl,
                 format!("{mag:.2}"),
                 mag,
                 0.10..=MAX_HEAT_POWER,
@@ -585,6 +591,78 @@ pub fn draw_selected_emitter(
                     idx,
                     signed_heat: next_mag * signed_h.signum(),
                 }));
+            }
+        }
+        if em.matter() == MatterKind::Fuel && tmode == ThermalMode::Cool {
+            ui.label(
+                egui::RichText::new("Check-valve cold premix: refills in low-p wakes.")
+                    .size(11.0)
+                    .color(pal.muted),
+            );
+        }
+
+        label_row(ui, pal, "Waveform", mod_mode.label());
+        let w4 = (ui.available_width() - 18.0) / 4.0;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            for mode in EmitterModMode::ALL {
+                if seg_btn(ui, pal, mode.label(), mod_mode == mode, vec2(w4, 26.0))
+                    && mod_mode != mode
+                {
+                    actions.push(UiAction::Scene(SceneAction::SetEmitterModMode {
+                        idx,
+                        mode,
+                    }));
+                }
+            }
+        });
+        if matches!(mod_mode, EmitterModMode::Pulse | EmitterModMode::Acoustic) {
+            let freq = em.mod_freq();
+            let next_freq = slider_row(
+                ui,
+                pal,
+                "Frequency",
+                format!("{freq:.2} Hz"),
+                freq,
+                0.20..=MAX_MOD_FREQ,
+            );
+            if (next_freq - freq).abs() > 1e-5 {
+                actions.push(UiAction::Scene(SceneAction::SetEmitterModFreq {
+                    idx,
+                    freq: next_freq,
+                }));
+            }
+            let phase_deg = em.mod_phase_deg();
+            let next_phase = slider_row(
+                ui,
+                pal,
+                "Phase",
+                format!("{phase_deg:.0}°"),
+                phase_deg,
+                0.0..=360.0,
+            );
+            if (next_phase - phase_deg).abs() > 1e-3 {
+                actions.push(UiAction::Scene(SceneAction::SetEmitterModPhaseDeg {
+                    idx,
+                    phase_deg: next_phase,
+                }));
+            }
+            if mod_mode == EmitterModMode::Pulse {
+                let duty = em.mod_duty();
+                let next_duty = slider_row(
+                    ui,
+                    pal,
+                    "Duty cycle",
+                    format!("{:.0}%", duty * 100.0),
+                    duty,
+                    0.10..=0.85,
+                );
+                if (next_duty - duty).abs() > 1e-4 {
+                    actions.push(UiAction::Scene(SceneAction::SetEmitterModDuty {
+                        idx,
+                        duty: next_duty,
+                    }));
+                }
             }
         }
 

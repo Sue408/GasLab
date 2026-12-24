@@ -6,10 +6,10 @@ use crate::fluid::fields::{GridDims, SourceUniform, srgb_to_oklab};
 
 #[test]
 fn emitter_uniform_matches_wgsl_layout_and_drag_rules() {
-    assert_eq!(std::mem::size_of::<EmitterGpu>(), 48);
+    assert_eq!(std::mem::size_of::<EmitterGpu>(), 64);
     assert_eq!(
         std::mem::size_of::<EmitterUniform>(),
-        16 + MAX_EMITTERS * 48
+        32 + MAX_EMITTERS * 64
     );
 
     let passive = EmitterGpu::from_drag(
@@ -362,5 +362,58 @@ fn combustion_reaches_real_flame_temp_depletes_o2_and_stays_buoyancy_stable() {
         stats[0].max_speed.is_finite() && stats[0].max_speed < 8.0,
         "ideal-gas density-ratio buoyancy must stay bounded under >600 °C flames: max_speed={}",
         stats[0].max_speed
+    );
+}
+
+#[test]
+fn pulsed_emitter_modulates_on_and_off_in_low_mach() {
+    let (device, queue) = create_headless_device();
+    let dims = GridDims::new(64, 64);
+    let mut fluid = GpuFluid::new(&device, dims);
+    fluid.pressure_solver = PressureSolverKind::Multigrid;
+
+    let cyan = srgb_to_oklab([98.0 / 255.0, 234.0 / 255.0, 211.0 / 255.0]);
+    // 1.0 Hz, 25% duty cycle -> active at t = 0.05, completely silent at t = 0.60.
+    let pulsed = EmitterGpu::smoke_jet([0.30, 0.50], [1.0, 0.0], 1.2, 0.04, 1.0, cyan)
+        .with_pulse(1.0, 0.25, 0.0);
+
+    // Off-phase check at t = 0.60: must add zero smoke.
+    fluid.write_emitter_uniform_at(&queue, FIXED_DT, 0.60, &[pulsed]);
+    fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.0, 0.0, SourceUniform::default());
+    let mut enc = device.create_command_encoder(&Default::default());
+    for _ in 0..8 {
+        fluid.encode_step(&mut enc, 0.0, 0.0, false);
+    }
+    queue.submit(std::iter::once(enc.finish()));
+    let tracer_off: Vec<[f32; 4]> = readback_vec(
+        &device,
+        &queue,
+        fluid.buffers.tracer.read(),
+        dims.tracer_cells(),
+    );
+    let max_off = tracer_off.iter().fold(0.0_f32, |m, c| m.max(c[3]));
+    assert!(
+        max_off < 1e-4,
+        "pulsed emitter must stay silent during off-duty phase: max_off={max_off:.6}"
+    );
+
+    // On-phase check at t = 0.05: must inject brisk smoke & forward jet.
+    fluid.write_emitter_uniform_at(&queue, FIXED_DT, 0.05, &[pulsed]);
+    fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.0, 0.0, SourceUniform::default());
+    let mut enc = device.create_command_encoder(&Default::default());
+    for _ in 0..12 {
+        fluid.encode_step(&mut enc, 0.0, 0.0, false);
+    }
+    queue.submit(std::iter::once(enc.finish()));
+    let tracer_on: Vec<[f32; 4]> = readback_vec(
+        &device,
+        &queue,
+        fluid.buffers.tracer.read(),
+        dims.tracer_cells(),
+    );
+    let max_on = tracer_on.iter().fold(0.0_f32, |m, c| m.max(c[3]));
+    assert!(
+        max_on > 0.35,
+        "pulsed emitter must fire vigorously during on-duty phase: max_on={max_on:.4}"
     );
 }

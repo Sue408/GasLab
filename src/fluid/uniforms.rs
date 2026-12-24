@@ -46,8 +46,18 @@ impl GpuFluid {
     }
 
     pub fn write_emitter_uniform(&mut self, queue: &wgpu::Queue, dt: f32, emitters: &[EmitterGpu]) {
+        self.write_emitter_uniform_at(queue, dt, 0.0, emitters);
+    }
+
+    pub fn write_emitter_uniform_at(
+        &mut self,
+        queue: &wgpu::Queue,
+        dt: f32,
+        sim_time: f32,
+        emitters: &[EmitterGpu],
+    ) {
         let dims = self.buffers.dims;
-        let u = EmitterUniform::from_emitters(dims.vel_n, dims.tracer_n, dt, emitters);
+        let u = EmitterUniform::from_emitters_at(dims.vel_n, dims.tracer_n, dt, sim_time, emitters);
         self.emitter_count = u.count;
         self.emitter_vel = false;
         self.emitter_tracer = false;
@@ -61,7 +71,7 @@ impl GpuFluid {
             self.emitter_vel |= jet;
             self.emitter_tracer |= smoke;
             self.emitter_temp |= heat || fuel;
-            self.emitter_euler |= jet || heat || fuel;
+            self.emitter_euler |= jet || heat || fuel || e.is_one_shot() || e.is_acoustic();
         }
         queue.write_buffer(&self.emitter_uniform_buf, 0, bytemuck::bytes_of(&u));
     }

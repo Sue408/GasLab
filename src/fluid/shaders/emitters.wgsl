@@ -24,6 +24,7 @@ struct EmitterGpu {
     pos_dir: vec4<f32>,    // cx, cy, jet_vx, jet_vy (length = jet power 0..2.5)
     color_rate: vec4<f32>, // oklab_L, oklab_a, oklab_b, matter_rate (0..2.5)
     geom_heat: vec4<f32>,  // radius_uv, matter_kind (0=none,1=smoke,2=fuel), signed_heat (-3..+3), active
+    mod_ctrl: vec4<f32>,   // mod_mode (0=const,1=one_shot,2=pulse,3=acoustic), freq, phase_turns, duty
 };
 
 struct EmitterUniform {
@@ -31,6 +32,10 @@ struct EmitterUniform {
     tracer_n: u32,
     dt: f32,
     count: u32,
+    sim_time: f32,
+    _pad0: u32,
+    _pad1: u32,
+    _pad2: u32,
     emitters: array<EmitterGpu, 32>,
 };
 
@@ -40,6 +45,26 @@ struct EmitterUniform {
 // __TRACER_DECLS__
 @group(0) @binding(4) var<storage, read_write> temp_field: array<vec4<f32>>;
 @group(0) @binding(5) var<uniform> params: SimParams;
+
+fn emitter_mod_gain(e: EmitterGpu) -> f32 {
+    if e.geom_heat.w < 0.5 {
+        return 0.0;
+    }
+    let mode = u32(round(max(e.mod_ctrl.x, 0.0)));
+    if mode == 1u {
+        return select(0.0, 1.0, em.sim_time <= 0.25);
+    }
+    if mode == 2u {
+        let freq = max(e.mod_ctrl.y, 0.15);
+        let duty = clamp(e.mod_ctrl.w, 0.05, 0.95);
+        return select(0.0, 1.0, fract(em.sim_time * freq + e.mod_ctrl.z) < duty);
+    }
+    if mode == 3u {
+        let freq = max(e.mod_ctrl.y, 0.15);
+        return sin(6.2831853 * (em.sim_time * freq + e.mod_ctrl.z));
+    }
+    return 1.0;
+}
 
 // Target-bounded exponential relaxation toward jet velocity: high power stays fast yet never accumulates to infinity.
 @compute @workgroup_size(16, 16)
@@ -68,7 +93,8 @@ fn apply_emitter_vel(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     for (var k = 0u; k < count; k += 1u) {
         let e = em.emitters[k];
-        if e.geom_heat.w < 0.5 {
+        let gain = emitter_mod_gain(e);
+        if abs(gain) < 1e-3 {
             continue;
         }
         let jvec = e.pos_dir.zw;
@@ -76,7 +102,7 @@ fn apply_emitter_vel(@builtin(global_invocation_id) gid: vec3<u32>) {
         if jpwr < 1e-4 {
             continue;
         }
-        let target_v = jvec * 1.9; // jet_power 0..2.5 -> target speed 0..4.75 u/s
+        let target_v = jvec * (1.9 * gain); // jet_power 0..2.5 -> target speed 0..4.75 u/s
         let r = max(e.geom_heat.x, dx);
         let inv_r2 = 1.0 / (r * r * 0.55);
         let cutoff = r * 2.5;
@@ -126,7 +152,8 @@ fn apply_emitter_tracer(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     for (var k = 0u; k < count; k += 1u) {
         let e = em.emitters[k];
-        if e.geom_heat.w < 0.5 || u32(round(e.geom_heat.y)) != 1u || e.color_rate.w <= 1e-4 {
+        let gain = emitter_mod_gain(e);
+        if gain <= 1e-3 || u32(round(e.geom_heat.y)) != 1u || e.color_rate.w <= 1e-4 {
             continue;
         }
         let r = max(e.geom_heat.x, tdx);
@@ -135,7 +162,7 @@ fn apply_emitter_tracer(@builtin(global_invocation_id) gid: vec3<u32>) {
             continue;
         }
         let w = exp(-d * d / (r * r * 0.45));
-        let raw_add = e.color_rate.w * w * em.dt * 24.0;
+        let raw_add = e.color_rate.w * gain * w * em.dt * 24.0;
         let total = cur.w + raw_add;
         if total > 1e-6 {
             let new_smoke = min(1.5, total);
@@ -166,7 +193,8 @@ fn apply_emitter_temp(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     for (var k = 0u; k < count; k += 1u) {
         let e = em.emitters[k];
-        if e.geom_heat.w < 0.5 {
+        let gain = emitter_mod_gain(e);
+        if gain <= 1e-3 {
             continue;
         }
         let matter_kind = u32(round(e.geom_heat.y));
@@ -183,7 +211,7 @@ fn apply_emitter_temp(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
         let w = exp(-d * d / (r * r * 0.45));
         if has_fuel {
-            cell.y = min(params.fuel_max, cell.y + e.color_rate.w * w * em.dt * 24.0);
+            cell.y = min(params.fuel_max, cell.y + e.color_rate.w * gain * w * em.dt * 24.0);
             touched = true;
         }
         if has_heat {
@@ -199,7 +227,7 @@ fn apply_emitter_temp(@builtin(global_invocation_id) gid: vec3<u32>) {
                 heat < 0.0,
             );
             let rate = select(mix(22.0, 68.0, pilot), 20.0, heat < 0.0);
-            let alpha = 1.0 - exp(-rate * w * em.dt);
+            let alpha = 1.0 - exp(-rate * gain * w * em.dt);
             if (heat > 0.0 && cell.x < target_t) || (heat < 0.0 && cell.x > target_t) {
                 cell.x = mix(cell.x, target_t, alpha);
             }

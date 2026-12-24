@@ -1,6 +1,6 @@
 use crate::config::{CanvasStyle, PivStyle, PressureSolverKind, SolverMode, ToneMapKind};
 use crate::fluid::boundary::{BoundaryKind, InflowMode};
-use crate::fluid::emitter::{MatterKind, ThermalMode};
+use crate::fluid::emitter::{EmitterModMode, MatterKind, ThermalMode};
 use crate::fluid::solid::SolidMotion;
 use crate::presets::PresetId;
 use crate::tool::{SmokeColorConfig, SolidShapeKind, ToolKind, TracerBrushMode};
@@ -224,6 +224,22 @@ pub enum SceneAction {
     SetEmitterSignedHeat {
         idx: usize,
         signed_heat: f32,
+    },
+    SetEmitterModMode {
+        idx: usize,
+        mode: EmitterModMode,
+    },
+    SetEmitterModFreq {
+        idx: usize,
+        freq: f32,
+    },
+    SetEmitterModPhaseDeg {
+        idx: usize,
+        phase_deg: f32,
+    },
+    SetEmitterModDuty {
+        idx: usize,
+        duty: f32,
     },
     SetEmitterJetPower {
         idx: usize,

@@ -213,6 +213,18 @@ fn apply_scene_action(action: SceneAction, c: &mut ActionCtx<'_>) {
         SceneAction::SetEmitterSignedHeat { idx, signed_heat } => {
             c.scene.emitters[idx].set_signed_heat(signed_heat);
         }
+        SceneAction::SetEmitterModMode { idx, mode } => {
+            c.scene.emitters[idx].set_mod_mode(mode);
+        }
+        SceneAction::SetEmitterModFreq { idx, freq } => {
+            c.scene.emitters[idx].set_mod_freq(freq);
+        }
+        SceneAction::SetEmitterModPhaseDeg { idx, phase_deg } => {
+            c.scene.emitters[idx].set_mod_phase_deg(phase_deg);
+        }
+        SceneAction::SetEmitterModDuty { idx, duty } => {
+            c.scene.emitters[idx].set_mod_duty(duty);
+        }
         SceneAction::SetEmitterJetPower { idx, jet } => {
             c.scene.emitters[idx].set_jet_power(jet);
         }

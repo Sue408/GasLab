@@ -36,8 +36,23 @@ struct SourceUniform {
     _pad2: u32,
 };
 
-struct EmitterGpu { pos_dir: vec4<f32>, color_rate: vec4<f32>, geom_heat: vec4<f32> };
-struct EmitterUniform { vel_n: u32, tracer_n: u32, dt: f32, count: u32, emitters: array<EmitterGpu, 32> };
+struct EmitterGpu {
+    pos_dir: vec4<f32>,
+    color_rate: vec4<f32>,
+    geom_heat: vec4<f32>,
+    mod_ctrl: vec4<f32>,
+};
+struct EmitterUniform {
+    vel_n: u32,
+    tracer_n: u32,
+    dt: f32,
+    count: u32,
+    sim_time: f32,
+    _pad0: u32,
+    _pad1: u32,
+    _pad2: u32,
+    emitters: array<EmitterGpu, 32>,
+};
 
 const GAMMA: f32 = 1.4;
 const GM1: f32 = 0.4;
@@ -698,19 +713,116 @@ fn euler_apply_emitters(@builtin(global_invocation_id) gid: vec3<u32>) {
         if e.geom_heat.w < 0.5 {
             continue;
         }
+        let mod_mode = u32(round(max(e.mod_ctrl.x, 0.0)));
+        let is_one_shot = mod_mode == 1u;
+        if is_one_shot && em_u.sim_time > 0.13 {
+            continue;
+        }
+        if mod_mode == 2u {
+            let freq = max(e.mod_ctrl.y, 0.15);
+            let duty = clamp(e.mod_ctrl.w, 0.05, 0.95);
+            if fract(em_u.sim_time * freq + e.mod_ctrl.z) >= duty {
+                continue;
+            }
+        }
         let jpwr = length(e.pos_dir.zw);
         let heat = e.geom_heat.z;
         let is_fuel = u32(round(e.geom_heat.y)) == 2u && e.color_rate.w > 1e-4;
-        if jpwr < 1e-4 && abs(heat) < 1e-4 && !is_fuel {
+        if jpwr < 1e-4 && abs(heat) < 1e-4 && !is_fuel && !is_one_shot {
             continue;
         }
         let r = max(e.geom_heat.x, ep.dx);
-        let d = length(p - e.pos_dir.xy);
+        let rel = p - e.pos_dir.xy;
+        let d = length(rel);
         if d >= r * 2.5 {
             continue;
         }
         let wg = exp(-d * d / (r * r * 0.45));
+
+        if mod_mode == 3u {
+            // Coherent sinusoidal exact-isentropic acoustic source (zero entropy generation,
+            // zero DC drift, transparent linear superposition for slits & phased arrays):
+            // rho_new = rho_old * (p_new / p_old)^(1/gamma) preserves p / rho^gamma identically.
+            let freq = max(e.mod_ctrl.y, 0.15);
+            let phase = 6.2831853 * (em_u.sim_time * freq + e.mod_ctrl.z);
+            let osc = sin(phase);
+            if abs(heat) >= 1e-4 {
+                let p_old = max(w.w, P_MIN * 2.0);
+                let dp = abs(heat) * 15.5 * osc * wg * em_u.dt;
+                let p_new = clamp(p_old + dp, P_MIN * 2.0, P_MAX);
+                let rho_step = w.x * pow(p_new / p_old, 1.0 / GAMMA);
+                let rho_iso = RHO_AMB * pow(p_new / P_AMB, 1.0 / GAMMA);
+                w.w = p_new;
+                w.x = clamp(mix(rho_step, rho_iso, 0.35 * wg), RHO_MIN * 2.0, RHO_MAX);
+                touched = true;
+            }
+            if jpwr >= 1e-4 {
+                let ac_alpha = 1.0 - exp(-26.0 * wg * em_u.dt);
+                let tv = e.pos_dir.zw * (osc * 0.75);
+                w.y = mix(w.y, tv.x, ac_alpha);
+                w.z = mix(w.z, tv.y, ac_alpha);
+                touched = true;
+            }
+            continue;
+        }
+
+        if is_one_shot {
+            // Directional pre-detonator: brief delay (sim_time >= 0.045) lets cold ring injectors
+            // prime the annulus, then fires a supersonic forward blast + trailing inert purge.
+            let dir = select(vec2<f32>(1.0, 0.0), e.pos_dir.zw / max(jpwr, 1e-4), jpwr > 1e-4);
+            let fwd = dot(rel, dir);
+            let k_alpha = 1.0 - exp(-64.0 * wg * em_u.dt);
+            if fwd >= 0.0 {
+                // High-pressure supersonic forward detonation initiator
+                let kick_v = dir * 2.8;
+                w.y = mix(w.y, kick_v.x, k_alpha);
+                w.z = mix(w.z, kick_v.y, k_alpha);
+                let target_theta = clamp(1.0 + max(heat, 1.5) * 2.2, 3.6, 5.5);
+                let target_rho = clamp(max(w.x, 2.2), RHO_MIN, RHO_MAX);
+                let tp = clamp(target_rho * P_AMB * target_theta, P_MIN * 2.0, P_MAX);
+                w.x = mix(w.x, target_rho, k_alpha * 0.75);
+                w.w = mix(w.w, max(w.w, tp), k_alpha);
+            } else {
+                // Trailing inert nitrogen-curtain purge blocks backward detonation propagation.
+                sp.x = mix(sp.x, 0.0, 1.0 - exp(-90.0 * wg * em_u.dt));
+                w.x = mix(w.x, RHO_AMB, k_alpha * 0.7);
+                w.w = mix(w.w, P_AMB, k_alpha * 0.7);
+            }
+            touched = true;
+            continue;
+        }
+
         let alpha = 1.0 - exp(-26.0 * wg * em_u.dt);
+        if is_fuel && heat < -1e-4 {
+            // Cold pressurized premixed micro-injector with back-pressure check-valve (RDE):
+            // 1) Closes cleanly under passing detonation overpressure (valve -> 0).
+            // 2) Reopens in the low-pressure expansion wake, flushing hot exhaust down to cold
+            //    ambient temperature (theta -> 1.0) via ideal-gas density recovery.
+            // 3) Gates fuel injection on cold_gate (theta < T_IGN_REL) so fresh premix forms a
+            //    clean unburned refill wedge instead of locking into a hot standing flame.
+            let cool_mag = -heat;
+            let p_inj = P_AMB * (1.05 + 0.45 * cool_mag);
+            let valve = 1.0 - smoothstep(p_inj * 0.95, p_inj * 1.45, w.w);
+            if valve > 1e-3 {
+                let v_alpha = (1.0 - exp(-72.0 * wg * em_u.dt)) * valve;
+                let cur_theta = clamp(w.w / max(w.x * P_AMB, 1e-5), 0.35, 12.0);
+                let next_theta = mix(cur_theta, 1.0, v_alpha * 0.92);
+                let next_p = mix(w.w, p_inj, v_alpha * 0.72);
+                w.w = clamp(next_p, P_MIN, P_MAX);
+                w.x = clamp(next_p / max(P_AMB * next_theta, 1e-4), RHO_MIN, RHO_MAX);
+                if jpwr >= 1e-4 {
+                    let tv = e.pos_dir.zw * 1.15;
+                    w.y = mix(w.y, tv.x, v_alpha * 0.75);
+                    w.z = mix(w.z, tv.y, v_alpha * 0.75);
+                }
+                let cold_gate = 1.0 - smoothstep(1.18, 1.42, next_theta);
+                let target_yf = clamp(e.color_rate.w * 0.92, 0.0, 1.0);
+                sp.x = mix(sp.x, w.x * target_yf, v_alpha * cold_gate);
+                touched = true;
+            }
+            continue;
+        }
+
         if jpwr >= 1e-4 {
             let tv = e.pos_dir.zw * 1.45;
             w.y = mix(w.y, tv.x, alpha);

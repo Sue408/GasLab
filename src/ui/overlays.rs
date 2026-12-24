@@ -13,6 +13,12 @@ use egui::{
 };
 
 fn emitter_rgb(e: EmitterGpu) -> [u8; 3] {
+    if e.is_one_shot() {
+        return [251, 191, 36];
+    }
+    if e.is_acoustic() && e.matter() == MatterKind::None {
+        return [56, 189, 248];
+    }
     let smoke_rgb = if e.matter() == MatterKind::Smoke {
         e.color_rgb_u8()
     } else {
@@ -76,12 +82,25 @@ fn draw_single_emitter(
     if !interactive {
         // Understated scientific instrument reticle in observation mode: zero disc wash,
         // subtle thin ring + tiny center core + crisp miniature directional arrow.
-        let ring_col = Color32::from_rgba_unmultiplied(r, g, b, 118);
-        let core_col = Color32::from_rgba_unmultiplied(r, g, b, 175);
-        painter.circle_stroke(center, radius.min(14.0), Stroke::new(1.0, ring_col));
+        let ring_col =
+            Color32::from_rgba_unmultiplied(r, g, b, if e.is_one_shot() { 95 } else { 118 });
+        let core_col =
+            Color32::from_rgba_unmultiplied(r, g, b, if e.is_one_shot() { 145 } else { 175 });
+        let tr = radius.min(14.0);
+        if e.is_one_shot() || e.is_pulsed() {
+            paint_dashed_circle(painter, center, tr, Stroke::new(1.0, ring_col));
+        } else if e.is_acoustic() {
+            painter.circle_stroke(center, tr, Stroke::new(1.1, ring_col));
+            painter.circle_stroke(
+                center,
+                tr * 0.55,
+                Stroke::new(0.9, Color32::from_rgba_unmultiplied(r, g, b, 90)),
+            );
+        } else {
+            painter.circle_stroke(center, tr, Stroke::new(1.0, ring_col));
+        }
 
         // 4 subtle cardinal ticks on the reticle
-        let tr = radius.min(14.0);
         for (dx, dy) in [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
             painter.line_segment(
                 [
@@ -104,20 +123,24 @@ fn draw_single_emitter(
             paint_arrowhead(painter, tip, ux, uy, 5.5, 2.7, core_col);
         }
 
-        match e.thermal_mode() {
-            ThermalMode::Heat => {
-                let s = 3.0;
-                let hc = Stroke::new(1.3, Color32::from_rgba_unmultiplied(251, 113, 133, 185));
-                painter.line_segment([center + vec2(-s, 0.0), center + vec2(s, 0.0)], hc);
-                painter.line_segment([center + vec2(0.0, -s), center + vec2(0.0, s)], hc);
-            }
-            ThermalMode::Cool => {
-                let s = 3.0;
-                let cc = Stroke::new(1.3, Color32::from_rgba_unmultiplied(125, 211, 252, 185));
-                painter.line_segment([center + vec2(-s, 0.0), center + vec2(s, 0.0)], cc);
-            }
-            ThermalMode::Off => {
-                painter.circle_filled(center, 2.0, core_col);
+        if e.is_acoustic() && e.matter() == MatterKind::None {
+            painter.circle_filled(center, 2.2, core_col);
+        } else {
+            match e.thermal_mode() {
+                ThermalMode::Heat => {
+                    let s = 3.0;
+                    let hc = Stroke::new(1.3, Color32::from_rgba_unmultiplied(251, 113, 133, 185));
+                    painter.line_segment([center + vec2(-s, 0.0), center + vec2(s, 0.0)], hc);
+                    painter.line_segment([center + vec2(0.0, -s), center + vec2(0.0, s)], hc);
+                }
+                ThermalMode::Cool => {
+                    let s = 3.0;
+                    let cc = Stroke::new(1.3, Color32::from_rgba_unmultiplied(125, 211, 252, 185));
+                    painter.line_segment([center + vec2(-s, 0.0), center + vec2(s, 0.0)], cc);
+                }
+                ThermalMode::Off => {
+                    painter.circle_filled(center, 2.0, core_col);
+                }
             }
         }
         return;
