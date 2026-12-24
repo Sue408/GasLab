@@ -436,6 +436,18 @@ impl App {
         rt.renderer.free_textures(&freed_textures);
         rt.renderer.free_pending_textures();
         rt.gpu.queue.present(frame);
+        if !rt.window_shown {
+            rt.hidden_frames = rt.hidden_frames.saturating_add(1);
+            if rt.hidden_frames >= 2 {
+                let _ = rt.gpu.device.poll(wgpu::PollType::Wait {
+                    submission_index: None,
+                    timeout: None,
+                });
+                rt.window.set_visible(true);
+                rt.window.focus_window();
+                rt.window_shown = true;
+            }
+        }
     }
 }
 

@@ -6,7 +6,7 @@ use winit::dpi::LogicalSize;
 use winit::event::{ElementState, MouseScrollDelta, WindowEvent};
 use winit::event_loop::ActiveEventLoop;
 use winit::keyboard::PhysicalKey;
-use winit::window::{Window, WindowId};
+use winit::window::{Theme, Window, WindowId};
 
 use crate::config::{
     DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH,
@@ -33,6 +33,8 @@ struct RuntimeState {
     last_frame: Instant,
     fps_ema: f32,
     sim_accumulator: f32,
+    window_shown: bool,
+    hidden_frames: u8,
 }
 
 #[derive(Default)]
@@ -54,6 +56,8 @@ impl ApplicationHandler for App {
         }
         let attrs = Window::default_attributes()
             .with_title("GasLab")
+            .with_visible(false)
+            .with_theme(Some(Theme::Dark))
             .with_inner_size(LogicalSize::new(
                 DEFAULT_WINDOW_WIDTH,
                 DEFAULT_WINDOW_HEIGHT,
@@ -106,7 +110,21 @@ impl ApplicationHandler for App {
             last_frame: Instant::now(),
             fps_ema: 60.0,
             sim_accumulator: 0.0,
+            window_shown: false,
+            hidden_frames: 0,
         });
+
+        // Pre-render 2 settled frames (font atlas + layout convergence) into the swapchain
+        // before revealing the window so startup never flashes unrendered white/black frames.
+        self.render();
+        self.render();
+        if let Some(rt) = self.runtime.as_mut()
+            && !rt.window_shown
+        {
+            rt.window.set_visible(true);
+            rt.window.focus_window();
+            rt.window_shown = true;
+        }
     }
 
     fn window_event(
