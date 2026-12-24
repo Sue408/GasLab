@@ -259,6 +259,30 @@ fn compressible_emitter_and_source_smoke_stay_bounded_with_outflow_boundary() {
     fluid.write_boundary_uniform(&queue, None, None);
     fluid.write_solid_uniform(&queue, FIXED_DT, 0.02, &[], None);
 
+    let read_tracer = |fluid: &GpuFluid| -> Vec<[f32; 4]> {
+        readback_vec(
+            &device,
+            &queue,
+            fluid.buffers.tracer.read(),
+            dims.tracer_cells(),
+        )
+    };
+    let smoke_sum = |t: &[[f32; 4]]| -> f64 { t.iter().map(|c| f64::from(c[3])).sum() };
+    let central_smoke = |t: &[[f32; 4]]| -> f64 {
+        let tn = dims.tracer_n as usize;
+        let mut sum = 0.0_f64;
+        for j in 0..tn {
+            for i in 0..tn {
+                let u = (i as f32 + 0.5) / tn as f32;
+                let v = (j as f32 + 0.5) / tn as f32;
+                if (u - 0.45).abs() < 0.18 && (v - 0.50).abs() < 0.18 {
+                    sum += f64::from(t[j * tn + i][3]);
+                }
+            }
+        }
+        sum
+    };
+
     let em = super::emitter::EmitterGpu::smoke(
         [0.25, 0.50],
         0.035,
@@ -272,13 +296,9 @@ fn compressible_emitter_and_source_smoke_stay_bounded_with_outflow_boundary() {
         fluid.encode_step(&mut enc, 0.0, 0.0, false);
     }
     queue.submit(std::iter::once(enc.finish()));
-    let tracer: Vec<[f32; 4]> = readback_vec(
-        &device,
-        &queue,
-        fluid.buffers.tracer.read(),
-        dims.tracer_cells(),
-    );
-    let smoke_emitter: f64 = tracer.iter().map(|c| f64::from(c[3])).sum();
+    let tracer = read_tracer(&fluid);
+    let smoke_emitter = smoke_sum(&tracer);
+    let central_before_source = central_smoke(&tracer);
     assert!(
         tracer
             .iter()
@@ -290,6 +310,8 @@ fn compressible_emitter_and_source_smoke_stay_bounded_with_outflow_boundary() {
         "compressible emitter smoke missing: {smoke_emitter}"
     );
 
+    // Disable the emitter and submit source steps separately so the source uniform is active.
+    fluid.write_emitter_uniform(&queue, FIXED_DT, &[]);
     let src = SourceUniform {
         pos_uv: [0.45, 0.50],
         prev_uv: [0.42, 0.50],
@@ -306,28 +328,68 @@ fn compressible_emitter_and_source_smoke_stay_bounded_with_outflow_boundary() {
     for _ in 0..5 {
         fluid.encode_step(&mut enc, 0.0, 0.0, true);
     }
-    fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.0, 0.0, SourceUniform::default());
-    for _ in 0..10 {
-        fluid.encode_step(&mut enc, 0.0, 0.0, false);
-    }
     queue.submit(std::iter::once(enc.finish()));
 
-    let tracer: Vec<[f32; 4]> = readback_vec(
-        &device,
-        &queue,
-        fluid.buffers.tracer.read(),
-        dims.tracer_cells(),
-    );
-    let smoke_after: f64 = tracer.iter().map(|c| f64::from(c[3])).sum();
+    let tracer = read_tracer(&fluid);
+    let smoke_after_source = smoke_sum(&tracer);
+    let central_after_source = central_smoke(&tracer);
     assert!(
         tracer
             .iter()
             .all(|c| c.iter().all(|v| v.is_finite()) && c[3] >= 0.0 && c[3] <= 1.5 + 1e-3),
-        "source tracer out of bounds after outflow advection"
+        "source tracer out of bounds after compressible injection"
     );
     assert!(
-        smoke_after > smoke_emitter * 1.05,
-        "compressible source smoke did not accumulate: before={smoke_emitter} after={smoke_after}"
+        central_after_source > central_before_source + 1e-3,
+        "compressible source mode 1 did not increase smoke in its region: before={central_before_source} after={central_after_source}"
+    );
+    assert!(
+        smoke_after_source > smoke_emitter,
+        "compressible source smoke did not accumulate: emitter={smoke_emitter} after={smoke_after_source}"
+    );
+
+    // Mode 2 erase removes smoke in the same region.
+    let erase = SourceUniform {
+        mode: 2,
+        dt: FIXED_DT,
+        ..src
+    };
+    fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.0, 0.0, erase);
+    let mut enc = device.create_command_encoder(&Default::default());
+    for _ in 0..3 {
+        fluid.encode_step(&mut enc, 0.0, 0.0, true);
+    }
+    queue.submit(std::iter::once(enc.finish()));
+    let tracer = read_tracer(&fluid);
+    let central_after_erase = central_smoke(&tracer);
+    assert!(
+        central_after_erase < central_after_source,
+        "compressible source mode 2 did not erase smoke: before={central_after_source} after={central_after_erase}"
+    );
+
+    // Idle steps with the wind tunnel outflow keep tracer bounded and outflow-facing.
+    fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.0, 0.0, SourceUniform::default());
+    let mut enc = device.create_command_encoder(&Default::default());
+    for _ in 0..10 {
+        fluid.encode_step(&mut enc, 0.0, 0.0, false);
+    }
+    queue.submit(std::iter::once(enc.finish()));
+    let tracer = read_tracer(&fluid);
+    assert!(
+        tracer
+            .iter()
+            .all(|c| c.iter().all(|v| v.is_finite()) && c[3] >= 0.0 && c[3] <= 1.5 + 1e-3),
+        "outflow advection pushed tracer out of bounds"
+    );
+    let n = dims.vel_n as usize;
+    let u: Vec<f32> = readback_vec(&device, &queue, fluid.buffers.u.read(), dims.u_faces());
+    let mut min_right_outflow = f32::INFINITY;
+    for j in 0..n {
+        min_right_outflow = min_right_outflow.min(u[j * (n + 1) + n]);
+    }
+    assert!(
+        min_right_outflow > -1e-4,
+        "right wind-tunnel outflow reversed: min u={min_right_outflow}"
     );
     let stats: Vec<SimStats> = readback_vec(&device, &queue, &fluid.buffers.stats, 1);
     assert!(stats[0].max_speed.is_finite() && stats[0].max_speed > 0.0);

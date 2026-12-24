@@ -228,7 +228,7 @@
   - 旋转 SDF 只有 Rect 有非零角度断言，Capsule/Wedge/Airfoil 缺 CPU/GPU 旋转对照；
   - 没有分辨率切换、`StatsReadback` 异步状态机、`clear_tracer`/`clear_temperature` 对 fuel 语义的测试。
 - **修复方向**：补纯状态单元测试、egui headless 点击测试、shader 读回颜色/视图映射测试。
-- **已补齐**：交互映射与 PendingClears（`input::tests`/`actions::tests`/headless egui 点击发动作）；Capsule/Wedge/Airfoil 非零旋转 CPU/GPU SDF 对照；分辨率切换后 `rebind_fields` 与新 buffer 渲染验证；`StatsReadback` 异步状态机与失败恢复；不可压/可压 `clear_tracer`/`clear_temperature` 对 fuel/smoke 语义；可压 emitter/source 烟雾与 outflow 边界稳定性；5 种视图模式渲染读回互异；f16 可压/f16 bit10 路由/MG 阈值与镜面对称此前已补。仍保留的已知边界：MAP_ERR 路径按设计显式 panic（测试验证重置+报错），未做 UI 截图级像素回归。
+- **已补齐**：交互映射与 PendingClears（`input::tests`/`actions::tests`/headless egui 点击发动作）；Capsule/Wedge/Airfoil 非零旋转 CPU/GPU SDF 对照；分辨率切换经 `rebuild_fluid_if_dims_changed`（App 与测试共用）重建并验证新 buffer 渲染；`StatsReadback` 异步状态机与失败恢复；不可压/可压 `clear_tracer`/`clear_temperature` 对 fuel/smoke 语义；可压 emitter/source mode1/mode2 烟雾与 outflow 边界稳定性；5 种视图模式渲染读回互异；f16 可压/f16 bit10 路由/MG 阈值与镜面对称此前已补。仍保留的已知边界：MAP_ERR 路径按设计显式 panic（测试验证重置+报错），未做 UI 截图级像素回归。
 
 ### [x] TEST-02 测试 helper 重复且强依赖独显
 
@@ -247,7 +247,7 @@
 
 - **位置**：`src/tool.rs:81-87`（`SolidShapeKind::ALL` 无引用）；`src/fluid/boundary.rs:315-317`（`set_whole_edge` 无引用）；`src/actions.rs:57-62` vs `79-84`（`SelectTool` 与键盘 select 逻辑重复）；`src/ui/overlays.rs:5-39` 与 `src/tool.rs:277-318` 与 `display.wgsl` 重复 OKLab/调色板常量。
 - **修复方向**：删未用 API，抽共享 `select_tool` 与颜色转换常量。
-- **已清理**：删除未用 `SolidShapeKind::ALL` 与 `BoundaryConfig::set_whole_edge`；工具选择已统一走 `select_tool`；`ui/overlays.rs` 复用 `fields::oklab_to_srgb`，发射器调色板统一到 `tool::emitter_rgb_u8`（overlay 与 brush accent 共用）。WGSL 侧 OKLab 公式仍独立实现（跨语言无法共享 Rust 常量），已保持与 CPU 公式一致并用 GPU 渲染测试覆盖。
+- **已清理**：删除未用 `SolidShapeKind::ALL` 与 `BoundaryConfig::set_whole_edge`；工具选择已统一走 `select_tool`；`ui/overlays.rs` 复用 `EmitterGpu::color_rgb_u8()`，发射器 overlay 调色板与 brush accent 分别收敛到 `tool::emitter_overlay_rgb_u8` / 内部 brush 映射（保留各自既有颜色语义，不改变笔刷显示）。WGSL 侧 OKLab 公式仍为独立实现（跨语言无法共享 Rust 常量）；未做 CPU/GPU 颜色数值对照，现有渲染测试仅覆盖 5 种视图非空且互异，数值对齐留待 M4 渲染回归。
 
 ### [ ] CLEAN-02 多个文件贴近 500 行上限
 

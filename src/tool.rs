@@ -189,19 +189,35 @@ pub fn rainbow_rgb_f32(time_sec: f32) -> [f32; 3] {
     [r + m, g + m, b + m]
 }
 
-/// Shared emitter overlay / brush accent palette (smoke keeps its configured color).
-pub const fn emitter_rgb_u8(
+const EMITTER_FUEL_HEAT_RGB: [u8; 3] = [255, 175, 68];
+const EMITTER_FUEL_RGB: [u8; 3] = [110, 200, 255];
+const EMITTER_HEAT_RGB: [u8; 3] = [251, 113, 133];
+const EMITTER_COOL_RGB: [u8; 3] = [125, 211, 252];
+const EMITTER_BRUSH_NEUTRAL_RGB: [u8; 3] = [45, 212, 191];
+const EMITTER_OVERLAY_NEUTRAL_RGB: [u8; 3] = [98, 234, 211];
+
+/// Emitter overlay ring/fill palette (smoke keeps its configured color).
+pub const fn emitter_overlay_rgb_u8(
     matter: MatterKind,
     thermal: ThermalMode,
     smoke_rgb: [u8; 3],
 ) -> [u8; 3] {
     match (matter, thermal) {
         (MatterKind::Smoke, _) => smoke_rgb,
-        (MatterKind::Fuel, ThermalMode::Heat) => [255, 175, 68],
-        (MatterKind::Fuel, _) => [110, 200, 255],
-        (MatterKind::None, ThermalMode::Heat) => [251, 113, 133],
-        (MatterKind::None, ThermalMode::Cool) => [125, 211, 252],
-        (MatterKind::None, ThermalMode::Off) => [98, 234, 211],
+        (MatterKind::Fuel, ThermalMode::Heat) => EMITTER_FUEL_HEAT_RGB,
+        (MatterKind::Fuel, _) => EMITTER_FUEL_RGB,
+        (MatterKind::None, ThermalMode::Heat) => EMITTER_HEAT_RGB,
+        (MatterKind::None, ThermalMode::Cool) => EMITTER_COOL_RGB,
+        (MatterKind::None, ThermalMode::Off) => EMITTER_OVERLAY_NEUTRAL_RGB,
+    }
+}
+
+fn emitter_brush_rgb_u8(matter: MatterKind, thermal: ThermalMode) -> [u8; 3] {
+    match (matter, thermal) {
+        (MatterKind::Fuel, _) => EMITTER_FUEL_RGB,
+        (MatterKind::None, ThermalMode::Heat) => EMITTER_HEAT_RGB,
+        (MatterKind::None, ThermalMode::Cool) => EMITTER_COOL_RGB,
+        (MatterKind::None, ThermalMode::Off) | (MatterKind::Smoke, _) => EMITTER_BRUSH_NEUTRAL_RGB,
     }
 }
 
@@ -383,9 +399,7 @@ impl ToolState {
             ToolKind::Boundary => [45.0 / 255.0, 212.0 / 255.0, 191.0 / 255.0],
             ToolKind::Emitter => match (self.emitter_matter, self.emitter_thermal) {
                 (MatterKind::Smoke, _) => self.emitter_color.resolve_rgb_f32(time_sec),
-                (matter, thermal) => {
-                    rgb_u8_to_f32(emitter_rgb_u8(matter, thermal, self.emitter_color.rgb))
-                }
+                (matter, thermal) => rgb_u8_to_f32(emitter_brush_rgb_u8(matter, thermal)),
             },
         }
     }
@@ -410,6 +424,34 @@ mod tests {
         tool.active = ToolKind::Emitter;
         tool.adjust_brush_radius(4.0);
         assert_eq!(tool.emitter_radius_px, 24.0);
+    }
+
+    #[test]
+    fn emitter_overlay_and_brush_palettes_keep_distinct_contracts() {
+        assert_eq!(
+            emitter_overlay_rgb_u8(MatterKind::Fuel, ThermalMode::Heat, [0; 3]),
+            [255, 175, 68]
+        );
+        assert_eq!(
+            emitter_overlay_rgb_u8(MatterKind::None, ThermalMode::Off, [0; 3]),
+            [98, 234, 211]
+        );
+        let mut tool = ToolState {
+            active: ToolKind::Emitter,
+            emitter_matter: MatterKind::Fuel,
+            emitter_thermal: ThermalMode::Heat,
+            ..Default::default()
+        };
+        assert_eq!(
+            tool.accent_rgb_f32(false, 0.0),
+            rgb_u8_to_f32([110, 200, 255])
+        );
+        tool.emitter_matter = MatterKind::None;
+        tool.emitter_thermal = ThermalMode::Off;
+        assert_eq!(
+            tool.accent_rgb_f32(false, 0.0),
+            rgb_u8_to_f32([45, 212, 191])
+        );
     }
 
     #[test]

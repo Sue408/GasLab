@@ -4,17 +4,13 @@ use crate::input::solid_rot_handle_uv;
 use crate::layout::WorkspaceLayout;
 use egui::{Align2, Area, Color32, Context, FontId, Id, Order, Painter, Stroke, pos2, vec2};
 
-fn oklab_to_srgb_u8(lab: [f32; 3]) -> [u8; 3] {
-    crate::fluid::fields::oklab_to_srgb(lab).map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8)
-}
-
 fn emitter_rgb(e: EmitterGpu) -> [u8; 3] {
     let smoke_rgb = if e.matter() == MatterKind::Smoke {
-        oklab_to_srgb_u8([e.color_rate[0], e.color_rate[1], e.color_rate[2]])
+        e.color_rgb_u8()
     } else {
         [0; 3]
     };
-    crate::tool::emitter_rgb_u8(e.matter(), e.thermal_mode(), smoke_rgb)
+    crate::tool::emitter_overlay_rgb_u8(e.matter(), e.thermal_mode(), smoke_rgb)
 }
 
 fn draw_single_emitter(
