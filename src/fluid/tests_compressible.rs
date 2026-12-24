@@ -122,7 +122,7 @@ fn compressible_blast_wave_propagates_symmetrically_and_reflects() {
     }
 
     assert!(
-        ring_p > 0.02 && max_p < 25.0,
+        ring_p > 0.02 && max_p < super::bounds::P_MAX,
         "blast wave should propagate outward as a clean pressure ring: ring_p={ring_p}, max_p={max_p}"
     );
     assert!(

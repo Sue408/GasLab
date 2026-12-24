@@ -46,6 +46,9 @@ struct SimStats {
     probe_aux1: f32,
     probe_aux2: f32,
     probe_solid: f32,
+    euler_rho_clamps: f32,
+    euler_pressure_clamps: f32,
+    euler_velocity_clamps: f32,
 };
 
 

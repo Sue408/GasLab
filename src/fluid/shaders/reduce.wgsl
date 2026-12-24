@@ -48,6 +48,9 @@ struct SimStats {
     probe_aux1: f32,
     probe_aux2: f32,
     probe_solid: f32,
+    euler_rho_clamps: f32,
+    euler_pressure_clamps: f32,
+    euler_velocity_clamps: f32,
 };
 
 
@@ -66,6 +69,7 @@ struct SimStats {
 @group(2) @binding(0) var<storage, read> vel_partials_ro: array<VelPartialBlock>;
 @group(2) @binding(1) var<storage, read> tracer_partials_ro: array<f32>;
 @group(2) @binding(2) var<storage, read_write> stats_out: SimStats;
+@group(2) @binding(3) var<storage, read> clamp_counts_ro: array<u32>;
 
 var<workgroup> sh_speed: array<f32, 256>;
 var<workgroup> sh_min_p: array<f32, 256>;
@@ -304,6 +308,9 @@ fn reduce_finalize(@builtin(local_invocation_id) lid: vec3<u32>) {
             pr.min_temp,
             pr.max_temp,
             max(pr.fluid_count, 0.0),
+            f32(clamp_counts_ro[0]),
+            f32(clamp_counts_ro[1]),
+            f32(clamp_counts_ro[2]),
         );
     }
 }

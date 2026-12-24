@@ -1,5 +1,6 @@
 use bytemuck::{Pod, Zeroable};
 
+use crate::fluid::bounds;
 use crate::fluid::emitter::EmitterPipelines;
 use crate::fluid::fields::FluidBuffers;
 use crate::fluid::pipelines::{
@@ -50,16 +51,16 @@ pub fn euler_pad(vel_n: u32) -> u32 {
     (vel_n / 8).clamp(16, 32)
 }
 
-/// Resolution-scaled explicit CFL substeps & dt_sub so shockwaves stay strictly stable (CFL < 0.40)
-/// while propagating across the domain at a smooth, inspectable real-time pace.
+/// Resolution-scaled explicit CFL substeps & dt_sub so every allowed state stays within
+/// `CFL <= bounds::CFL_MAX` while keeping the previous real-time outer step approximately.
 pub fn euler_cfl_schedule(vel_n: u32) -> (u32, f32) {
     let dx = 1.0 / vel_n as f32;
-    let dt_sub = 0.068 * dx; // Safe up to reactive detonation wave speed |u|+c <= 6.2 (CFL <= 0.42)
+    let dt_sub = bounds::CFL_MAX / bounds::MAX_WAVE_SPEED * dx;
     let substeps = match vel_n {
-        0..=64 => 4,
-        65..=128 => 6,
-        129..=256 => 8,
-        _ => 10,
+        0..=64 => 6,
+        65..=128 => 10,
+        129..=256 => 12,
+        _ => 16,
     };
     (substeps, dt_sub)
 }
@@ -79,6 +80,7 @@ pub struct CompressibleSolver {
     pad: u32,
     total_n: u32,
     dt_sub: f32,
+    clamp_counts: wgpu::Buffer,
     rk2_pipe: wgpu::ComputePipeline,
     reset_pipe: wgpu::ComputePipeline,
     clear_species_pipe: wgpu::ComputePipeline,
@@ -111,6 +113,13 @@ impl CompressibleSolver {
         let cell_bytes = total_cells as u64 * std::mem::size_of::<[f32; 4]>() as u64;
         let sp_bytes = total_cells as u64 * std::mem::size_of::<[f32; 2]>() as u64;
         let empty = wgpu::BufferUsages::empty();
+        // [rho clamps, pressure/temperature clamps, velocity clamps]
+        let clamp_counts = create_zeroed_storage_buffer(
+            device,
+            "euler-clamp-counts",
+            3 * std::mem::size_of::<u32>() as u64,
+            empty,
+        );
 
         let conserved = PingPongBuffer::new(device, "euler-conserved", cell_bytes, empty);
         let species = PingPongBuffer::new(device, "euler-species", sp_bytes, empty);
@@ -149,7 +158,7 @@ impl CompressibleSolver {
 
         let src = format!(
             "{SOLID_SDF_WGSL}\n{}",
-            include_str!("shaders/compressible.wgsl")
+            bounds::inject_wgsl(include_str!("shaders/compressible.wgsl"))
         );
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("compressible-shader"),
@@ -170,6 +179,7 @@ impl CompressibleSolver {
                 storage_entry(7, true),
                 storage_entry(8, true),
                 storage_entry(9, false),
+                storage_entry(10, false),
             ],
         );
         let rk2_pl = make_pl(device, "euler-rk2-pl", &[Some(&rk2_bgl)]);
@@ -209,6 +219,7 @@ impl CompressibleSolver {
                 storage_entry(2, true),
                 uniform_entry(3),
                 storage_entry(4, false),
+                storage_entry(10, false),
             ],
         );
         let src_pl = make_pl(device, "euler-src-pl", &[Some(&src_bgl)]);
@@ -266,6 +277,7 @@ impl CompressibleSolver {
                     buf_entry(7, sp_pair[es]),
                     buf_entry(8, sp_pair[es]),
                     buf_entry(9, &species_mid),
+                    buf_entry(10, &clamp_counts),
                 ],
             )
         });
@@ -285,6 +297,7 @@ impl CompressibleSolver {
                     buf_entry(7, sp_pair[es]),
                     buf_entry(8, &species_mid),
                     buf_entry(9, sp_pair[1 - es]),
+                    buf_entry(10, &clamp_counts),
                 ],
             )
         });
@@ -311,6 +324,7 @@ impl CompressibleSolver {
                     buf_entry(2, &buffers.solid_fraction),
                     buf_entry(3, source_buf),
                     buf_entry(4, sp_pair[es]),
+                    buf_entry(10, &clamp_counts),
                 ],
             )
         });
@@ -325,6 +339,7 @@ impl CompressibleSolver {
                     buf_entry(2, &buffers.solid_fraction),
                     buf_entry(3, emitter_buf),
                     buf_entry(4, sp_pair[es]),
+                    buf_entry(10, &clamp_counts),
                 ],
             )
         });
@@ -359,6 +374,7 @@ impl CompressibleSolver {
             pad,
             total_n,
             dt_sub,
+            clamp_counts,
             rk2_pipe,
             reset_pipe,
             clear_species_pipe,
@@ -380,6 +396,10 @@ impl CompressibleSolver {
 
     pub fn total_cells(&self) -> usize {
         (self.total_n as usize) * (self.total_n as usize)
+    }
+
+    pub fn clamp_counts_buffer(&self) -> &wgpu::Buffer {
+        &self.clamp_counts
     }
 
     /// Pack a `vel_n * vel_n` visible conserved grid into the padded `(vel_n + 2*pad)^2` layout,
@@ -419,6 +439,7 @@ impl CompressibleSolver {
     }
 
     pub fn encode_reset_ambient(&mut self, encoder: &mut wgpu::CommandEncoder) {
+        encoder.clear_buffer(&self.clamp_counts, 0, None);
         let wg = self.total_n.div_ceil(16);
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("euler-reset-ambient"),

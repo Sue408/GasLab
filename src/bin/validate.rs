@@ -2,6 +2,7 @@
 
 use std::time::Instant;
 
+use gaslab::fluid::bounds::P_MAX;
 use gaslab::validation::{
     GAMMA, P_AMB, PLUME_TARGET_Y, TgDtMode, oblique_post_shock_pressure_ratio,
     oblique_post_shock_rho, order_pairs, order_rows, run_isentropic_vortex, run_plume_arrival,
@@ -380,8 +381,8 @@ fn main() {
             oblique_post_shock_pressure_ratio(mach, beta, GAMMA)
         );
         println!(
-            "SKIPPED: p2={p2:.2} exceeds solver P_MAX=25.0 by {:.2}x; safe_prim/prim_to_cons would clamp the shock state and destroy conservation.",
-            p2 / 25.0
+            "SKIPPED: p2={p2:.2} exceeds solver P_MAX={P_MAX:.1} by {:.2}x; state clamps would truncate the shock state and destroy conservation.",
+            p2 / f64::from(P_MAX)
         );
         println!(
             "Also: solver domain is square [0,1]^2 vs classic [0,4]x[0,1]; follow-up requires lifting/validating state clamps before a standard DMR run (see TODO.md)."

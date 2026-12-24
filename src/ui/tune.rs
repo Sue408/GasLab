@@ -1,6 +1,7 @@
 use egui::{CornerRadius, Frame, Margin, RichText, Ui};
 
 use crate::config::{PressureSolverKind, SimConfig, SolverMode};
+use crate::fluid::bounds;
 use crate::fluid::fields::SimStats;
 use crate::scales::{FlowDiagnostics, MAX_SIM_VISCOSITY, format_nu_cm2s};
 use crate::scene::SceneObjects;
@@ -31,6 +32,19 @@ pub fn draw_physics_contents(
             label_row(ui, pal, "Sound speed c_0", "343 m/s");
             label_row(ui, pal, "Ambient p_∞", "101.3 kPa");
             label_row(ui, pal, "Peak Mach", &format!("{:.2} Ma", stats.max_speed));
+            let clamps =
+                stats.euler_rho_clamps + stats.euler_pressure_clamps + stats.euler_velocity_clamps;
+            let clamps_txt = if clamps > 0.5 {
+                format!(
+                    "{clamps:.0} (ρ {:.0} · p/T {:.0} · u {:.0})",
+                    stats.euler_rho_clamps,
+                    stats.euler_pressure_clamps,
+                    stats.euler_velocity_clamps
+                )
+            } else {
+                "0".to_owned()
+            };
+            label_row(ui, pal, "State clamps", &clamps_txt);
         } else {
             let re_txt = match diag.reynolds {
                 Some(re) if diag.grid_limited => format!("{re:.0} (grid-lim)"),
@@ -142,6 +156,28 @@ pub fn draw_physics_contents(
                         )
                         .size(11.5)
                         .color(pal.mach),
+                    );
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(format!(
+                            "State bounds: ρ {:.2}–{:.0}, p {:.3}–{:.0}, θ≤{:.0}, |u|≤{:.0}; CFL≤{:.2}.",
+                            bounds::RHO_MIN,
+                            bounds::RHO_MAX,
+                            bounds::P_MIN,
+                            bounds::P_MAX,
+                            bounds::THETA_MAX,
+                            bounds::VEL_MAX,
+                            bounds::CFL_MAX,
+                        ))
+                        .size(11.0)
+                        .color(pal.muted),
+                    );
+                    ui.label(
+                        RichText::new(
+                            "Non-conservative terms: radiative cooling (θ > 1.85), sponge/outflow absorption, counted state clamps.",
+                        )
+                        .size(11.0)
+                        .color(pal.muted),
                     );
                 });
         }

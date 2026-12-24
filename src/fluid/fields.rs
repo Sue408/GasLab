@@ -117,6 +117,9 @@ pub struct SimStats {
     pub probe_aux1: f32,
     pub probe_aux2: f32,
     pub probe_solid: f32,
+    pub euler_rho_clamps: f32,
+    pub euler_pressure_clamps: f32,
+    pub euler_velocity_clamps: f32,
 }
 
 #[repr(C)]
@@ -347,7 +350,7 @@ mod tests {
         assert_eq!(std::mem::offset_of!(SourceUniform, color_oklab), 32);
         assert_eq!(std::mem::offset_of!(SourceUniform, mode), 44);
         assert_eq!(std::mem::offset_of!(SourceUniform, dt), 48);
-        assert_eq!(std::mem::size_of::<SimStats>(), 64);
+        assert_eq!(std::mem::size_of::<SimStats>(), 76);
         assert_eq!(std::mem::size_of::<VelPartialBlock>(), 32);
     }
 

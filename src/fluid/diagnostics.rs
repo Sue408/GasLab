@@ -110,7 +110,12 @@ pub struct DiagnosticsPipelines {
 }
 
 impl DiagnosticsPipelines {
-    pub fn new(device: &wgpu::Device, buffers: &FluidBuffers, params_buf: &wgpu::Buffer) -> Self {
+    pub fn new(
+        device: &wgpu::Device,
+        buffers: &FluidBuffers,
+        params_buf: &wgpu::Buffer,
+        clamp_counts: &wgpu::Buffer,
+    ) -> Self {
         let u_pair = [&buffers.u.a, &buffers.u.b];
         let v_pair = [&buffers.v.a, &buffers.v.b];
         let temp_pair = [&buffers.temperature.a, &buffers.temperature.b];
@@ -149,6 +154,7 @@ impl DiagnosticsPipelines {
                 storage_entry(0, true),
                 storage_entry(1, true),
                 storage_entry(2, false),
+                storage_entry(3, true),
             ],
         );
 
@@ -258,6 +264,7 @@ impl DiagnosticsPipelines {
                 buf_entry(0, &buffers.vel_partials),
                 buf_entry(1, &buffers.tracer_partials),
                 buf_entry(2, &buffers.stats),
+                buf_entry(3, clamp_counts),
             ],
         );
 

@@ -2,9 +2,9 @@
 
 use std::f64::consts::PI;
 
-pub const GAMMA: f64 = 1.4;
+pub const GAMMA: f64 = crate::fluid::bounds::GAMMA as f64;
 pub const GM1: f64 = GAMMA - 1.0;
-pub const P_AMB: f64 = 1.0 / GAMMA;
+pub const P_AMB: f64 = crate::fluid::bounds::P_AMB as f64;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Prim {

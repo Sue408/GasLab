@@ -61,12 +61,15 @@ pub fn build_ui(
     let pal = Palette::for_scheme(ui_state.color_scheme);
     let domain_m = projects.active.domain_length_m;
     let project_title = projects.active.title.clone();
-    let telemetry_text = format_topbar_science(sim, scene, stats, domain_m);
-    let telemetry_text = if sim.solver_mode == crate::config::SolverMode::Compressible {
-        format!("{telemetry_text}  |  τ = {:.2}", time_sec)
-    } else {
-        telemetry_text
-    };
+    let mut telemetry_text = format_topbar_science(sim, scene, stats, domain_m);
+    if sim.solver_mode == crate::config::SolverMode::Compressible {
+        telemetry_text = format!("{telemetry_text}  |  τ = {time_sec:.2}");
+        let clamps =
+            stats.euler_rho_clamps + stats.euler_pressure_clamps + stats.euler_velocity_clamps;
+        if clamps > 0.5 {
+            telemetry_text = format!("{telemetry_text}  |  state clamps {clamps:.0}");
+        }
+    }
     let probe_text = format_live_probe(stats, sim.solver_mode, domain_m);
     let mut actions = Vec::new();
 

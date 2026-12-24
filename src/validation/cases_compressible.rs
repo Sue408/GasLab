@@ -5,6 +5,7 @@ use crate::fluid::GpuFluid;
 use crate::fluid::boundary::{
     BoundaryConfig, BoundaryEdge, BoundaryKind, BoundaryPort, InflowMode,
 };
+use crate::fluid::bounds;
 use crate::fluid::fields::{GridDims, SourceUniform};
 use crate::fluid::solid::ShapeGpu;
 
@@ -15,11 +16,12 @@ use super::analytic::{
 use super::fields::{read_conserved, reset_fluid, run_steps, solid_fraction_cpu, upload};
 use super::metrics::{norms, order};
 
-const RHO_MIN: f64 = 0.03;
-const RHO_MAX: f64 = 12.0;
-const P_MIN: f64 = 0.015;
-const P_MAX: f64 = 25.0;
-const VEL_MAX: f64 = 8.0;
+const RHO_MIN: f64 = bounds::RHO_MIN as f64;
+const RHO_MAX: f64 = bounds::RHO_MAX as f64;
+const P_MIN: f64 = bounds::P_MIN as f64;
+const P_MAX: f64 = bounds::P_MAX as f64;
+const THETA_MAX: f64 = bounds::THETA_MAX as f64;
+const VEL_MAX: f64 = bounds::VEL_MAX as f64;
 
 pub(super) fn supersonic_channel(mach: f32) -> BoundaryConfig {
     let port = |edge, kind, speed, inflow_mode| BoundaryPort {
@@ -122,6 +124,7 @@ pub(super) fn saturation_count(prims: &[Prim]) -> (usize, f32, f32, f32, f32) {
         rho_max = rho_max.max(w.rho as f32);
         p_min = p_min.min(w.p as f32);
         p_max = p_max.max(w.p as f32);
+        let p_max = P_MAX.min(w.rho * P_AMB * THETA_MAX);
         if !w.rho.is_finite()
             || !w.u.is_finite()
             || !w.v.is_finite()
@@ -129,7 +132,7 @@ pub(super) fn saturation_count(prims: &[Prim]) -> (usize, f32, f32, f32, f32) {
             || w.rho <= RHO_MIN + 1e-4
             || w.rho >= RHO_MAX - 1e-4
             || w.p <= P_MIN + 1e-4
-            || w.p >= P_MAX - 1e-4
+            || w.p >= p_max - 1e-4
             || w.u.abs() >= VEL_MAX - 1e-3
             || w.v.abs() >= VEL_MAX - 1e-3
         {

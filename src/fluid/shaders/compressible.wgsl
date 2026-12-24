@@ -54,15 +54,7 @@ struct EmitterUniform {
     emitters: array<EmitterGpu, 32>,
 };
 
-const GAMMA: f32 = 1.4;
-const GM1: f32 = 0.4;
-const RHO_AMB: f32 = 1.0;
-const P_AMB: f32 = 1.0 / 1.4;
-const E_AMB: f32 = 1.0 / (1.4 * 0.4);
-const RHO_MIN: f32 = 0.03;
-const RHO_MAX: f32 = 12.0;
-const P_MIN: f32 = 0.015;
-const P_MAX: f32 = 32.0;
+// __EULER_BOUNDS__
 
 // Reactive Euler thermochemistry:
 //   Q_CHEM = 7.2 -> Chapman-Jouguet detonation Ma_CJ ≈ 3.9, self-sustaining even in 2D unconfined clouds.
@@ -71,26 +63,126 @@ const Q_CHEM: f32 = 7.2;
 const T_IGN_REL: f32 = 1.48;
 const K_RXN: f32 = 260.0;
 
-fn cons_to_prim(u: vec4<f32>) -> vec4<f32> {
-    let rho = clamp(u.x, RHO_MIN, RHO_MAX);
-    let inv_r = 1.0 / rho;
-    let vx = clamp(u.y * inv_r, -8.0, 8.0);
-    let vy = clamp(u.z * inv_r, -8.0, 8.0);
-    let p = clamp(GM1 * (u.w - 0.5 * rho * (vx * vx + vy * vy)), P_MIN, P_MAX);
+// State clamps are explicit, counted and surfaced through SimStats: [rho, p/T, vel].
+@group(0) @binding(10) var<storage, read_write> clamp_counts: array<atomic<u32>>;
+
+const CLAMP_RHO: u32 = 1u;
+const CLAMP_PRESSURE: u32 = 2u;
+const CLAMP_VELOCITY: u32 = 4u;
+
+fn clean_finite(v: f32, fallback: f32) -> f32 {
+    return select(fallback, v, v == v && abs(v) < 1e20);
+}
+
+fn all_finite4(v: vec4<f32>) -> bool {
+    return v.x == v.x && v.y == v.y && v.z == v.z && v.w == v.w
+        && abs(v.x) < 1e20 && abs(v.y) < 1e20 && abs(v.z) < 1e20 && abs(v.w) < 1e20;
+}
+
+fn max_pressure_at(rho: f32) -> f32 {
+    return min(P_MAX, rho * P_AMB * THETA_MAX);
+}
+
+fn safe_prim(w: vec4<f32>) -> vec4<f32> {
+    let rho = clamp(clean_finite(w.x, RHO_AMB), RHO_MIN, RHO_MAX);
+    let vx = clamp(clean_finite(w.y, 0.0), -VEL_MAX, VEL_MAX);
+    let vy = clamp(clean_finite(w.z, 0.0), -VEL_MAX, VEL_MAX);
+    let p = clamp(clean_finite(w.w, P_AMB), P_MIN, max_pressure_at(rho));
     return vec4<f32>(rho, vx, vy, p);
 }
 
+fn cons_to_prim(u: vec4<f32>) -> vec4<f32> {
+    let rho = clamp(clean_finite(u.x, RHO_AMB), RHO_MIN, RHO_MAX);
+    let inv_r = 1.0 / rho;
+    let vx = clamp(clean_finite(u.y * inv_r, 0.0), -VEL_MAX, VEL_MAX);
+    let vy = clamp(clean_finite(u.z * inv_r, 0.0), -VEL_MAX, VEL_MAX);
+    let p = GM1 * (clean_finite(u.w, E_AMB) - 0.5 * rho * (vx * vx + vy * vy));
+    return safe_prim(vec4<f32>(rho, vx, vy, p));
+}
+
 fn prim_to_cons(w: vec4<f32>) -> vec4<f32> {
-    let rho = clamp(w.x, RHO_MIN, RHO_MAX);
-    let vx = clamp(w.y, -8.0, 8.0);
-    let vy = clamp(w.z, -8.0, 8.0);
-    let p = clamp(w.w, P_MIN, P_MAX);
-    let e = p / GM1 + 0.5 * rho * (vx * vx + vy * vy);
-    return vec4<f32>(rho, rho * vx, rho * vy, e);
+    let q = safe_prim(w);
+    let e = q.w / GM1 + 0.5 * q.x * (q.y * q.y + q.z * q.z);
+    return vec4<f32>(q.x, q.x * q.y, q.x * q.z, e);
 }
 
 fn sound_speed(w: vec4<f32>) -> f32 {
-    return sqrt(GAMMA * max(w.w, P_MIN) / max(w.x, RHO_MIN));
+    let rho = clamp(w.x, RHO_MIN, RHO_MAX);
+    let p = clamp(w.w, P_MIN, max_pressure_at(rho));
+    return sqrt(GAMMA * p / rho);
+}
+
+fn count_clamp_mask(mask: u32) {
+    if (mask & CLAMP_RHO) != 0u {
+        atomicAdd(&clamp_counts[0], 1u);
+    }
+    if (mask & CLAMP_PRESSURE) != 0u {
+        atomicAdd(&clamp_counts[1], 1u);
+    }
+    if (mask & CLAMP_VELOCITY) != 0u {
+        atomicAdd(&clamp_counts[2], 1u);
+    }
+}
+
+fn prim_state_mask(w: vec4<f32>) -> u32 {
+    if !all_finite4(w) {
+        return 7u;
+    }
+    var mask = 0u;
+    if w.x < RHO_MIN || w.x > RHO_MAX {
+        mask |= CLAMP_RHO;
+    }
+    let rho_safe = clamp(w.x, RHO_MIN, RHO_MAX);
+    if w.y < -VEL_MAX || w.y > VEL_MAX || w.z < -VEL_MAX || w.z > VEL_MAX {
+        mask |= CLAMP_VELOCITY;
+    }
+    if w.w < P_MIN || w.w > max_pressure_at(rho_safe) {
+        mask |= CLAMP_PRESSURE;
+    }
+    return mask;
+}
+
+fn raw_state_mask(u: vec4<f32>) -> u32 {
+    if !all_finite4(u) {
+        return 7u;
+    }
+    var mask = 0u;
+    if u.x < RHO_MIN || u.x > RHO_MAX {
+        mask |= CLAMP_RHO;
+    }
+    let rho_safe = clamp(u.x, RHO_MIN, RHO_MAX);
+    let inv_r = 1.0 / rho_safe;
+    let vx = u.y * inv_r;
+    let vy = u.z * inv_r;
+    if vx != vx || vy != vy || abs(vx) > 1e20 || abs(vy) > 1e20 {
+        return 7u;
+    }
+    if vx < -VEL_MAX || vx > VEL_MAX || vy < -VEL_MAX || vy > VEL_MAX {
+        mask |= CLAMP_VELOCITY;
+    }
+    let p = GM1 * (u.w - 0.5 * rho_safe * (vx * vx + vy * vy));
+    if p != p || abs(p) > 1e20 || p < P_MIN || p > max_pressure_at(rho_safe) {
+        mask |= CLAMP_PRESSURE;
+    }
+    return mask;
+}
+
+fn enforce_conserved_bounds(u: vec4<f32>) -> vec4<f32> {
+    let mask = raw_state_mask(u);
+    if mask == 0u {
+        return u;
+    }
+    count_clamp_mask(mask);
+    return prim_to_cons(cons_to_prim(u));
+}
+
+fn enforce_prim_bounds(w: vec4<f32>) -> vec4<f32> {
+    let mask = prim_state_mask(w);
+    if mask == 0u {
+        return w;
+    }
+    count_clamp_mask(mask);
+    return safe_prim(w);
 }
 
 fn van_leer(a: vec4<f32>, b: vec4<f32>) -> vec4<f32> {
@@ -465,10 +557,6 @@ fn slope_yf_y(i: i32, j: i32, n: i32, pad: i32, yc: f32) -> f32 {
     return van_leer_f(yc - yu, yd - yc) * w_ord;
 }
 
-fn safe_prim(w: vec4<f32>) -> vec4<f32> {
-    return vec4<f32>(clamp(w.x, RHO_MIN, RHO_MAX), clamp(w.y, -8.0, 8.0), clamp(w.z, -8.0, 8.0), clamp(w.w, P_MIN, P_MAX));
-}
-
 @compute @workgroup_size(16, 16)
 fn euler_rk2_stage(@builtin(global_invocation_id) gid: vec3<u32>) {
     let tn = ep.total_n;
@@ -536,6 +624,7 @@ fn euler_rk2_stage(@builtin(global_invocation_id) gid: vec3<u32>) {
     let rhs = -((f_right - f_left) * inv_dx + (g_down - g_up) * inv_dy);
     let u_euler = u_c + ep.dt_sub * rhs;
     var u_next = select(u_euler, 0.5 * (u_orig[idx] + u_euler), ep.stage != 0u);
+    u_next = enforce_conserved_bounds(u_next);
 
     let rhs_y = -((fy_right - fy_left) * inv_dx + (gy_down - gy_up) * inv_dy);
     let ry_euler = sp_c.x + ep.dt_sub * rhs_y;
@@ -600,6 +689,7 @@ fn euler_rk2_stage(@builtin(global_invocation_id) gid: vec3<u32>) {
                 }
             }
         }
+        u_next = enforce_conserved_bounds(u_next);
     }
 
     u_dst[idx] = u_next;
@@ -659,8 +749,8 @@ fn euler_apply_sources(@builtin(global_invocation_id) gid: vec3<u32>) {
     var sp = sp_rw[idx];
     if src_u.mode == 3u {
         let dv = clamp(src_u.delta_uv * (src_u.strength * 26.0 * w_g), vec2<f32>(-2.5), vec2<f32>(2.5));
-        w.y = clamp(w.y + dv.x, -5.0, 5.0);
-        w.z = clamp(w.z + dv.y, -5.0, 5.0);
+        w.y = w.y + dv.x;
+        w.z = w.z + dv.y;
     } else if src_u.mode == 6u {
         let damp = exp(-src_u.strength * 14.0 * w_g * src_u.dt);
         w.y *= damp;
@@ -669,8 +759,8 @@ fn euler_apply_sources(@builtin(global_invocation_id) gid: vec3<u32>) {
         // LMB Heat/Blast: resolution-consistent pressure & energy injection -> sharp blast shockwave
         let res_scale = sqrt(f32(n) / 64.0);
         let dp = src_u.strength * 18.0 * res_scale * w_g * src_u.dt;
-        w.w = clamp(w.w + dp, P_MIN, P_MAX);
-        w.x = clamp(w.x + dp * 0.35, RHO_MIN, RHO_MAX);
+        w.w = w.w + dp;
+        w.x = w.x + dp * 0.35;
     } else if src_u.mode == 5u {
         // RMB Cool/Rarefaction: local pressure drop -> expansion wave
         let res_scale = sqrt(f32(n) / 64.0);
@@ -683,11 +773,12 @@ fn euler_apply_sources(@builtin(global_invocation_id) gid: vec3<u32>) {
         sp.x = mix(sp.x, w.x, alpha);
     } else if src_u.mode == 8u {
         // RMB Spark/Ignite: crisp high-temperature ignition spot (~1350 K) that launches a detonation wave in fuel.
-        let target_p = clamp(w.x * P_AMB * mix(1.0, 4.6, w_g), P_MIN, P_MAX);
+        let target_p = w.x * P_AMB * mix(1.0, 4.6, w_g);
         w.w = max(w.w, target_p);
     }
-    u_rw[idx] = prim_to_cons(w);
-    sp_rw[idx] = vec2<f32>(clamp(sp.x, 0.0, w.x), sp.y);
+    let w_safe = enforce_prim_bounds(w);
+    u_rw[idx] = prim_to_cons(w_safe);
+    sp_rw[idx] = vec2<f32>(clamp(sp.x, 0.0, w_safe.x), sp.y);
 }
 
 @group(0) @binding(3) var<uniform> em_u: EmitterUniform;
@@ -749,11 +840,11 @@ fn euler_apply_emitters(@builtin(global_invocation_id) gid: vec3<u32>) {
             if abs(heat) >= 1e-4 {
                 let p_old = max(w.w, P_MIN * 2.0);
                 let dp = abs(heat) * 15.5 * osc * wg * em_u.dt;
-                let p_new = clamp(p_old + dp, P_MIN * 2.0, P_MAX);
+                let p_new = max(p_old + dp, P_MIN * 2.0);
                 let rho_step = w.x * pow(p_new / p_old, 1.0 / GAMMA);
                 let rho_iso = RHO_AMB * pow(p_new / P_AMB, 1.0 / GAMMA);
                 w.w = p_new;
-                w.x = clamp(mix(rho_step, rho_iso, 0.35 * wg), RHO_MIN * 2.0, RHO_MAX);
+                w.x = max(mix(rho_step, rho_iso, 0.35 * wg), RHO_MIN * 2.0);
                 touched = true;
             }
             if jpwr >= 1e-4 {
@@ -779,7 +870,7 @@ fn euler_apply_emitters(@builtin(global_invocation_id) gid: vec3<u32>) {
                 w.z = mix(w.z, kick_v.y, k_alpha);
                 let target_theta = clamp(1.0 + max(heat, 1.5) * 2.2, 3.6, 5.5);
                 let target_rho = clamp(max(w.x, 2.2), RHO_MIN, RHO_MAX);
-                let tp = clamp(target_rho * P_AMB * target_theta, P_MIN * 2.0, P_MAX);
+                let tp = max(target_rho * P_AMB * target_theta, P_MIN * 2.0);
                 w.x = mix(w.x, target_rho, k_alpha * 0.75);
                 w.w = mix(w.w, max(w.w, tp), k_alpha);
             } else {
@@ -808,8 +899,8 @@ fn euler_apply_emitters(@builtin(global_invocation_id) gid: vec3<u32>) {
                 let cur_theta = clamp(w.w / max(w.x * P_AMB, 1e-5), 0.35, 12.0);
                 let next_theta = mix(cur_theta, 1.0, v_alpha * 0.92);
                 let next_p = mix(w.w, p_inj, v_alpha * 0.72);
-                w.w = clamp(next_p, P_MIN, P_MAX);
-                w.x = clamp(next_p / max(P_AMB * next_theta, 1e-4), RHO_MIN, RHO_MAX);
+                w.w = max(next_p, P_MIN);
+                w.x = max(next_p / max(P_AMB * next_theta, 1e-4), RHO_MIN);
                 if jpwr >= 1e-4 {
                     let tv = e.pos_dir.zw * 1.15;
                     w.y = mix(w.y, tv.x, v_alpha * 0.75);
@@ -841,19 +932,20 @@ fn euler_apply_emitters(@builtin(global_invocation_id) gid: vec3<u32>) {
                 // Combustor pilot / heater: raises pressure & temperature up to theta ~ 3.2..4.5
                 // without stripping density, keeping choked supersonic mass flow strong.
                 let target_theta = clamp(1.0 + heat * 1.9, 1.0, 4.8);
-                let tp = clamp(max(w.x * P_AMB * target_theta, P_AMB * (1.0 + heat * 1.8)), P_MIN * 2.0, P_MAX);
+                let tp = max(max(w.x * P_AMB * target_theta, P_AMB * (1.0 + heat * 1.8)), P_MIN * 2.0);
                 let h_alpha = 1.0 - exp(-36.0 * wg * em_u.dt);
                 w.w = mix(w.w, max(w.w, tp), h_alpha);
             } else {
-                let tp = clamp(P_AMB * max(1.0 + heat * 0.28, 0.15), P_MIN * 2.0, P_MAX);
+                let tp = max(P_AMB * max(1.0 + heat * 0.28, 0.15), P_MIN * 2.0);
                 w.w = mix(w.w, tp, alpha);
             }
             touched = true;
         }
     }
     if touched {
-        u_rw[idx] = prim_to_cons(w);
-        sp_rw[idx] = vec2<f32>(clamp(sp.x, 0.0, w.x), sp.y);
+        let w_safe = enforce_prim_bounds(w);
+        u_rw[idx] = prim_to_cons(w_safe);
+        sp_rw[idx] = vec2<f32>(clamp(sp.x, 0.0, w_safe.x), sp.y);
     }
 }
 

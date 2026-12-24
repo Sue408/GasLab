@@ -1,4 +1,5 @@
 pub mod boundary;
+pub mod bounds;
 mod compressible;
 mod diagnostics;
 pub mod emitter;
@@ -14,6 +15,8 @@ mod step;
 mod tests;
 #[cfg(test)]
 mod tests_bc;
+#[cfg(test)]
+mod tests_bounds;
 #[cfg(test)]
 mod tests_compressible;
 #[cfg(test)]
@@ -135,7 +138,12 @@ impl GpuFluid {
             &boundary_uniform_buf,
             &emitter_uniform_buf,
         );
-        let diagnostics = DiagnosticsPipelines::new(device, &buffers, &params_buf);
+        let diagnostics = DiagnosticsPipelines::new(
+            device,
+            &buffers,
+            &params_buf,
+            compressible.clamp_counts_buffer(),
+        );
         let solid = SolidPipelines::new(device, &buffers, &solid_uniform_buf);
         let emitters = EmitterPipelines::new(device, &buffers, &params_buf, &emitter_uniform_buf);
         let f16_converter = tracer_f16::TracerF16Converter::new(device, &buffers);
