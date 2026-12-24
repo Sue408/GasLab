@@ -128,6 +128,16 @@ fn apply_scene_action(action: SceneAction, c: &mut ActionCtx<'_>) {
         SceneAction::SetSolidAngleDeg { idx, angle_deg } => {
             c.scene.shapes[idx].set_angle_deg(angle_deg);
         }
+        SceneAction::SetSolidMotion { idx, motion } => {
+            if let Some(s) = c.scene.shapes.get_mut(idx) {
+                s.set_motion(motion);
+            }
+        }
+        SceneAction::SetSolidDensity { idx, density_ratio } => {
+            if let Some(s) = c.scene.shapes.get_mut(idx) {
+                s.set_density_ratio(density_ratio);
+            }
+        }
         SceneAction::DeleteSolid(idx) => {
             c.scene.remove_solid(idx);
         }

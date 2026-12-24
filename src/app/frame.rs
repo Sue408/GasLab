@@ -297,6 +297,17 @@ impl App {
         }
         let mut pending_prev_sim_uv = self.s.prev_sim_uv;
         pending_input.update_solid_drag_velocities(&mut self.s.scene, substeps);
+        if substeps > 0 && !self.s.sim.paused {
+            let rigid_dt = frame_step_dt * substeps as f32;
+            crate::fluid::rigid_body::step_rigid_bodies(
+                &mut self.s.scene.shapes,
+                rt.fluid.cached_solid_forces(),
+                rigid_dt,
+                self.s.sim.solver_mode,
+                pending_input.dragged_solid_idx(),
+            );
+            self.s.history.sync_dynamic_poses(&self.s.scene);
+        }
         let dims = rt.fluid.dims();
         let source_step = (substeps > 0).then(|| {
             pending_input.build_source_uniform(

@@ -8,6 +8,7 @@ use crate::fluid::emitter::{
 };
 use crate::fluid::fields::{SimStats, srgb_to_oklab};
 use crate::fluid::forces::SolidForceGpu;
+use crate::fluid::solid::SolidMotion;
 use crate::scales::{
     compute_aero_forces, format_force_nm, format_inflow_setting_explicit, format_torque_nmm,
 };
@@ -96,6 +97,38 @@ pub fn draw_selected_solid(
             }
         }
 
+        // Rigid-body motion constraint: Fixed / Pinned (hinged rotor) / Free (2D FSI)
+        let motion = shape.motion();
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 5.0;
+            let w3 = (ui.available_width() - 10.0) / 3.0;
+            for m in SolidMotion::ALL {
+                if seg_btn(ui, pal, m.label(), motion == m, vec2(w3, 26.0)) && motion != m {
+                    actions.push(UiAction::Scene(SceneAction::SetSolidMotion {
+                        idx,
+                        motion: m,
+                    }));
+                }
+            }
+        });
+        if motion != SolidMotion::Fixed {
+            let rho_rel = shape.density_ratio();
+            let next_rho = slider_row(
+                ui,
+                pal,
+                "Density ρ_s/ρ_f",
+                format!("{rho_rel:.1}×"),
+                rho_rel,
+                0.5..=40.0,
+            );
+            if (next_rho - rho_rel).abs() > 1e-3 {
+                actions.push(UiAction::Scene(SceneAction::SetSolidDensity {
+                    idx,
+                    density_ratio: next_rho,
+                }));
+            }
+        }
+
         if action_btn(
             ui,
             pal,
@@ -139,6 +172,20 @@ pub fn draw_selected_solid(
             );
             if let (Some(cl), Some(cd)) = (aero.cl, aero.cd) {
                 label_row(ui, pal, "C_L / C_D", &format!("{cl:+.2} / {cd:+.2}"));
+            }
+            if shape.is_dynamic() {
+                let rpm = shape.omega() * (60.0 / std::f32::consts::TAU);
+                label_row(ui, pal, "Spin ω", &format!("{rpm:+.0} rpm"));
+                if shape.motion() == SolidMotion::Free {
+                    let v = shape.velocity();
+                    let spd = (v[0] * v[0] + v[1] * v[1]).sqrt();
+                    let spd_str = if solver_mode == SolverMode::Compressible {
+                        format!("Ma {spd:.2}")
+                    } else {
+                        format!("{:.2} m/s", spd * domain_m)
+                    };
+                    label_row(ui, pal, "Speed |v|", &spd_str);
+                }
             }
         });
     }

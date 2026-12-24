@@ -225,6 +225,13 @@ impl CanvasInputState {
         }
     }
 
+    pub fn dragged_solid_idx(&self) -> Option<usize> {
+        match self.drag {
+            DragMode::MoveSolid { idx, .. } | DragMode::RotateSolid { idx } => Some(idx),
+            _ => None,
+        }
+    }
+
     /// Updates per-shape drag velocities before GPU upload so dragged obstacles stir the gas.
     pub fn update_solid_drag_velocities(&mut self, scene: &mut SceneObjects, substeps: u32) {
         scene.clear_solid_velocities();

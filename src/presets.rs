@@ -3,7 +3,7 @@ use crate::fluid::GpuFluid;
 use crate::fluid::boundary::BoundaryConfig;
 use crate::fluid::emitter::{EmitterGpu, MatterKind};
 use crate::fluid::fields::srgb_to_oklab;
-use crate::fluid::solid::ShapeGpu;
+use crate::fluid::solid::{ShapeGpu, SolidMotion};
 use crate::project::{PROJECT_SCHEMA_VERSION, ProjectRecipe};
 use crate::scene::SceneObjects;
 use crate::tool::TRACER_SWATCHES;
@@ -18,6 +18,7 @@ pub enum PresetId {
     VenturiJet,
     TwinJets,
     TubeBank,
+    AutorotatingRotor,
     DeLavalNozzle,
     RocketEngine,
     PulseDetonation,
@@ -27,7 +28,7 @@ pub enum PresetId {
 }
 
 impl PresetId {
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::FreeChamber,
         Self::KarmanVortex,
         Self::ThermalPlume,
@@ -36,6 +37,7 @@ impl PresetId {
         Self::VenturiJet,
         Self::TwinJets,
         Self::TubeBank,
+        Self::AutorotatingRotor,
         Self::DeLavalNozzle,
         Self::RocketEngine,
         Self::PulseDetonation,
@@ -109,6 +111,9 @@ impl PresetId {
             Self::TubeBank => {
                 "Staggered cylinders create coupled wake interference. Swap to Vorticity to see alternating positive/negative eddies."
             }
+            Self::AutorotatingRotor => {
+                "A lower flow deflector drives asymmetric pressure across the Pinned turbine blade, spinning it continuously and shedding rotating vortex streets. Select (4) to tune density or switch to Free."
+            }
             Self::DeLavalNozzle => {
                 "Pressurized plenum chokes the throat to Ma = 1.0 (sharp contour line) and expands into supersonic shock diamonds."
             }
@@ -161,6 +166,7 @@ impl PresetId {
             Self::VenturiJet => "Venturi Jet",
             Self::TwinJets => "Twin Colliding Jets",
             Self::TubeBank => "Tube Bank",
+            Self::AutorotatingRotor => "Wind Rotor",
             Self::DeLavalNozzle => "de Laval Nozzle",
             Self::RocketEngine => "Rocket Exhaust",
             Self::PulseDetonation => "Detonation Tube",
@@ -180,6 +186,7 @@ impl PresetId {
             Self::VenturiJet => "Converging throat · Bernoulli speed-up & low-p core",
             Self::TwinJets => "Closed cavity · opposing fans & shear roll-up",
             Self::TubeBank => "Wind tunnel · staggered 5-cylinder wake interference",
+            Self::AutorotatingRotor => "Two-way FSI · pinned turbine blade & vortex shedding",
             Self::DeLavalNozzle => "Euler · choked throat, Mach > 1.5 & shock diamonds",
             Self::RocketEngine => "Reactive Euler · glowing Mach-diamond bell exhaust",
             Self::PulseDetonation => "Reactive Euler · Ma 3+ detonation wave & muzzle blast",
@@ -322,6 +329,24 @@ impl PresetId {
                 0.45,
                 0.05,
             ),
+            Self::AutorotatingRotor => {
+                let mut blade =
+                    ShapeGpu::rect_rotated(0.48, 0.50, 0.135, 0.018, 28.0_f32.to_radians());
+                blade.set_motion(SolidMotion::Pinned);
+                blade.set_density_ratio(4.0);
+                PresetScene::incomp(
+                    BoundaryConfig::wind_tunnel(1.20),
+                    vec![ShapeGpu::capsule([0.12, 0.68], [0.31, 0.59], 0.028), blade],
+                    vec![
+                        smoke(0.09, 0.36, 0.016, 0.85, 0),
+                        smoke(0.09, 0.44, 0.016, 0.85, 1),
+                        smoke(0.09, 0.52, 0.016, 0.85, 2),
+                    ],
+                    1.60,
+                    0.40,
+                    0.05,
+                )
+            }
             Self::DeLavalNozzle => PresetScene::incomp(
                 BoundaryConfig::rocket_coflow(1.18, 0.30),
                 vec![

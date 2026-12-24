@@ -229,8 +229,10 @@ fn integrate_sample(s: ShapeGpu, k: u32) -> vec3<f32> {
     // Add tangential viscous skin friction when kinematic viscosity is enabled (Low-Mach).
     if fp.viscosity > 1e-7 {
         let v_fluid = sample_vel_mac(sp);
+        let omega = bitcast<f32>(s.kind_flags.z);
+        let v_wall = s.xform.zw + vec2<f32>(-omega * r.y, omega * r.x);
         let wt = vec2<f32>(-wn.y, wn.x);
-        let du_t = dot(v_fluid - s.xform.zw, wt);
+        let du_t = dot(v_fluid - v_wall, wt);
         let tau_w = fp.viscosity * (du_t / max(probe_dist, 1e-5));
         df += tau_w * wt * cs.ds;
     }

@@ -7,6 +7,7 @@ pub mod forces;
 mod incompressible;
 pub mod multigrid;
 mod pipelines;
+pub mod rigid_body;
 pub mod solid;
 mod step;
 #[cfg(test)]

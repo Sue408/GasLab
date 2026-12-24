@@ -23,6 +23,7 @@ impl SceneSnapshot {
                 clean.xform[2] = 0.0;
                 clean.xform[3] = 0.0;
                 clean.meta[1] &= !1u32;
+                clean.meta[2] = 0;
                 clean
             })
             .collect();
@@ -82,6 +83,25 @@ impl UndoHistory {
 
     pub fn can_undo(&self) -> bool {
         self.cursor > 0
+    }
+
+    /// Keeps the active undo snapshot synchronized with autonomous dynamic rigid-body motion
+    /// so spinning rotors and drifting free bodies do not pollute the Undo stack.
+    pub fn sync_dynamic_poses(&mut self, scene: &SceneObjects) {
+        let Some(cur) = self.stack.get_mut(self.cursor) else {
+            return;
+        };
+        if cur.shapes.len() != scene.shapes.len() {
+            return;
+        }
+        for (snap_s, live_s) in cur.shapes.iter_mut().zip(&scene.shapes) {
+            if live_s.is_dynamic() && snap_s.motion() == live_s.motion() {
+                snap_s.geom[0] = live_s.geom[0];
+                snap_s.geom[1] = live_s.geom[1];
+                snap_s.xform[0] = live_s.xform[0];
+                snap_s.xform[1] = live_s.xform[1];
+            }
+        }
     }
 
     pub fn can_redo(&self) -> bool {

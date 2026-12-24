@@ -202,7 +202,9 @@ impl SceneObjects {
 
     pub fn clear_solid_velocities(&mut self) {
         for shape in &mut self.shapes {
-            shape.set_velocity([0.0, 0.0]);
+            if !shape.is_dynamic() {
+                shape.set_velocity([0.0, 0.0]);
+            }
         }
     }
 

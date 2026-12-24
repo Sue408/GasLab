@@ -1,6 +1,7 @@
 use crate::config::{CanvasStyle, PivStyle, PressureSolverKind, SolverMode, ToneMapKind};
 use crate::fluid::boundary::{BoundaryKind, InflowMode};
 use crate::fluid::emitter::{MatterKind, ThermalMode};
+use crate::fluid::solid::SolidMotion;
 use crate::presets::PresetId;
 use crate::tool::{SmokeColorConfig, SolidShapeKind, ToolKind, TracerBrushMode};
 
@@ -175,6 +176,14 @@ pub enum SceneAction {
     SetSolidAngleDeg {
         idx: usize,
         angle_deg: f32,
+    },
+    SetSolidMotion {
+        idx: usize,
+        motion: SolidMotion,
+    },
+    SetSolidDensity {
+        idx: usize,
+        density_ratio: f32,
     },
     DeleteSolid(usize),
     SetBoundarySpan {

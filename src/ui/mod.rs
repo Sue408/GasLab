@@ -80,6 +80,13 @@ pub fn build_ui(
         tool.active == ToolKind::Emitter,
         ui_state.clean_view,
     );
+    overlays::draw_dynamic_solid_markers(
+        ctx,
+        layout,
+        &scene.shapes,
+        sim.canvas_style.is_light(),
+        ui_state.clean_view,
+    );
     overlays::draw_selected_solid_handle(
         ctx,
         layout,

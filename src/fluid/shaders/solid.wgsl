@@ -45,8 +45,9 @@ fn moving_solid_target_vel(p: vec2<f32>) -> vec3<f32> {
     var best_v = vec2<f32>(0.0);
     for (var k = 0u; k < count; k += 1u) {
         let s = solid.shapes[k];
-        let v = s.xform.zw;
-        if dot(v, v) < 1e-6 {
+        let v_lin = s.xform.zw;
+        let omega = bitcast<f32>(s.kind_flags.z);
+        if dot(v_lin, v_lin) < 1e-6 && abs(omega) < 1e-4 {
             continue;
         }
         let d = shape_sdf(p, s);
@@ -54,7 +55,8 @@ fn moving_solid_target_vel(p: vec2<f32>) -> vec3<f32> {
             let w = 1.0 - smoothstep(-solid.dx, halo, d);
             if w > best_w {
                 best_w = w;
-                best_v = v;
+                let r = p - s.geom.xy;
+                best_v = v_lin + vec2<f32>(-omega * r.y, omega * r.x);
             }
         }
     }

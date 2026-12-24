@@ -204,13 +204,16 @@ fn moving_solid_vel(p: vec2<f32>) -> vec2<f32> {
     var best_v = vec2<f32>(0.0);
     for (var k = 0u; k < count; k += 1u) {
         let s = solid.shapes[k];
-        if dot(s.xform.zw, s.xform.zw) < 1e-6 {
+        let v_lin = s.xform.zw;
+        let omega = bitcast<f32>(s.kind_flags.z);
+        if dot(v_lin, v_lin) < 1e-6 && abs(omega) < 1e-4 {
             continue;
         }
         let d = abs(shape_sdf(p, s));
         if d < best_d {
             best_d = d;
-            best_v = s.xform.zw;
+            let r = p - s.geom.xy;
+            best_v = v_lin + vec2<f32>(-omega * r.y, omega * r.x);
         }
     }
     return best_v;
@@ -648,13 +651,15 @@ fn euler_apply_sources(@builtin(global_invocation_id) gid: vec3<u32>) {
         w.y *= damp;
         w.z *= damp;
     } else if src_u.mode == 4u {
-        // LMB Heat/Blast: inject high pressure & energy -> launches sharp blast shockwave (and ignites fuel!)
-        let dp = src_u.strength * 18.0 * w_g * src_u.dt;
+        // LMB Heat/Blast: resolution-consistent pressure & energy injection -> sharp blast shockwave
+        let res_scale = sqrt(f32(n) / 64.0);
+        let dp = src_u.strength * 18.0 * res_scale * w_g * src_u.dt;
         w.w = clamp(w.w + dp, P_MIN, P_MAX);
         w.x = clamp(w.x + dp * 0.35, RHO_MIN, RHO_MAX);
     } else if src_u.mode == 5u {
         // RMB Cool/Rarefaction: local pressure drop -> expansion wave
-        let factor = exp(-src_u.strength * 8.0 * w_g * src_u.dt);
+        let res_scale = sqrt(f32(n) / 64.0);
+        let factor = exp(-src_u.strength * 8.0 * res_scale * w_g * src_u.dt);
         w.w = max(w.w * factor, P_MIN * 2.0);
         w.x = max(w.x * (0.5 + 0.5 * factor), RHO_MIN * 2.0);
     } else if src_u.mode == 7u {

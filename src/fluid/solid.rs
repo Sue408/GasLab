@@ -7,6 +7,37 @@ use crate::tool::SolidShapeKind;
 
 pub const MAX_SOLID_SHAPES: usize = 64;
 pub const DEFAULT_DRAG_TAU_SEC: f32 = 0.004;
+pub const DEFAULT_SOLID_DENSITY_RATIO: f32 = 6.0;
+
+/// Rigid-body motion constraint for an obstacle shape.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[repr(u32)]
+pub enum SolidMotion {
+    #[default]
+    Fixed = 0,
+    Pinned = 1,
+    Free = 2,
+}
+
+impl SolidMotion {
+    pub const ALL: [Self; 3] = [Self::Fixed, Self::Pinned, Self::Free];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Fixed => "Fixed",
+            Self::Pinned => "Pinned",
+            Self::Free => "Free",
+        }
+    }
+
+    pub const fn from_bits(bits: u32) -> Self {
+        match bits & 3 {
+            1 => Self::Pinned,
+            2 => Self::Free,
+            _ => Self::Fixed,
+        }
+    }
+}
 
 /// Single-source WGSL SDF library prepended to solid, display, and compressible shaders.
 pub const SOLID_SDF_WGSL: &str = include_str!("shaders/solid_sdf.wgsl");
@@ -295,6 +326,218 @@ impl ShapeGpu {
         self.xform[2] = vel[0].clamp(-3.5, 3.5);
         self.xform[3] = vel[1].clamp(-3.5, 3.5);
     }
+
+    pub fn motion(self) -> SolidMotion {
+        SolidMotion::from_bits(self.meta[1] >> 1)
+    }
+
+    pub fn set_motion(&mut self, motion: SolidMotion) {
+        self.meta[1] = (self.meta[1] & !(3u32 << 1)) | ((motion as u32) << 1);
+        match motion {
+            SolidMotion::Fixed => {
+                self.set_velocity([0.0, 0.0]);
+                self.set_omega(0.0);
+            }
+            SolidMotion::Pinned => {
+                self.set_velocity([0.0, 0.0]);
+            }
+            SolidMotion::Free => {}
+        }
+    }
+
+    pub fn is_dynamic(self) -> bool {
+        self.motion() != SolidMotion::Fixed
+    }
+
+    /// Angular velocity in rad/s (+ = clockwise in +y-down UV coords, matching `angle_deg`).
+    pub fn omega(self) -> f32 {
+        let w = f32::from_bits(self.meta[2]);
+        if w.is_finite() {
+            w.clamp(-24.0, 24.0)
+        } else {
+            0.0
+        }
+    }
+
+    pub fn set_omega(&mut self, omega: f32) {
+        let clamped = if omega.is_finite() {
+            omega.clamp(-24.0, 24.0)
+        } else {
+            0.0
+        };
+        self.meta[2] = if clamped.abs() < 1e-6 {
+            0
+        } else {
+            clamped.to_bits()
+        };
+    }
+
+    /// Material density relative to ambient fluid (dimensionless rho_solid / rho_fluid).
+    pub fn density_ratio(self) -> f32 {
+        if self.meta[3] == 0 {
+            return DEFAULT_SOLID_DENSITY_RATIO;
+        }
+        let d = f32::from_bits(self.meta[3]);
+        if d.is_finite() && d > 0.0 {
+            d.clamp(0.5, 40.0)
+        } else {
+            DEFAULT_SOLID_DENSITY_RATIO
+        }
+    }
+
+    pub fn set_density_ratio(&mut self, ratio: f32) {
+        self.meta[3] = ratio.clamp(0.5, 40.0).to_bits();
+    }
+
+    /// Analytic 2D area in normalized [0, 1]^2 domain units.
+    pub fn area(self) -> f32 {
+        let (p0, p1) = (self.geom[2].max(1e-4), self.geom[3].max(1e-4));
+        match self.kind() {
+            Some(SolidShapeKind::Circle) => std::f32::consts::PI * p0 * p0,
+            Some(SolidShapeKind::Rect) => 4.0 * p0 * p1,
+            Some(SolidShapeKind::Capsule) => 4.0 * p0 * p1 + std::f32::consts::PI * p1 * p1,
+            Some(SolidShapeKind::Wedge) => 2.0 * p0 * p1,
+            Some(SolidShapeKind::Airfoil) => 2.74 * p0 * p1,
+            None => 1e-4,
+        }
+    }
+
+    /// Dimensionless 2D mass `m = rho_rel * area`.
+    pub fn mass(self) -> f32 {
+        (self.density_ratio() * self.area()).max(1e-5)
+    }
+
+    /// Dimensionless 2D moment of inertia about centroid `I = m * k_g^2`.
+    pub fn moment_of_inertia(self) -> f32 {
+        let (p0, p1) = (self.geom[2].max(1e-4), self.geom[3].max(1e-4));
+        let m = self.mass();
+        let kg2 = match self.kind() {
+            Some(SolidShapeKind::Circle) => 0.5 * p0 * p0,
+            Some(SolidShapeKind::Rect) => (p0 * p0 + p1 * p1) / 3.0,
+            Some(SolidShapeKind::Capsule) => ((p0 + p1).powi(2) + p1 * p1) / 3.2,
+            Some(SolidShapeKind::Wedge) => (p0 * p0 + p1 * p1) / 3.0,
+            Some(SolidShapeKind::Airfoil) => (p0 * p0 + p1 * p1) / 3.4,
+            None => 1e-4,
+        };
+        (m * kg2).max(1e-7)
+    }
+
+    /// Conservative circumradius around `center()` for fast broad-phase contact culling.
+    pub fn bounding_radius(self) -> f32 {
+        let (p0, p1) = (self.geom[2].max(1e-4), self.geom[3].max(1e-4));
+        match self.kind() {
+            Some(SolidShapeKind::Circle) => p0,
+            Some(SolidShapeKind::Rect) | Some(SolidShapeKind::Wedge) => (p0 * p0 + p1 * p1).sqrt(),
+            Some(SolidShapeKind::Capsule) => p0 + p1,
+            Some(SolidShapeKind::Airfoil) => (p0 * p0 + p1 * p1).sqrt(),
+            None => 0.0,
+        }
+    }
+
+    pub fn local_to_world(self, local: [f32; 2]) -> [f32; 2] {
+        let (cs, sn) = (self.xform[0], self.xform[1]);
+        [
+            self.geom[0] + cs * local[0] - sn * local[1],
+            self.geom[1] + sn * local[0] + cs * local[1],
+        ]
+    }
+
+    /// Outward unit normal via central finite differences of `signed_distance`.
+    pub fn sdf_normal(self, uv: [f32; 2]) -> [f32; 2] {
+        let eps = 1.5e-3;
+        let gx =
+            self.signed_distance([uv[0] + eps, uv[1]]) - self.signed_distance([uv[0] - eps, uv[1]]);
+        let gy =
+            self.signed_distance([uv[0], uv[1] + eps]) - self.signed_distance([uv[0], uv[1] - eps]);
+        let len = (gx * gx + gy * gy).sqrt();
+        if len > 1e-6 {
+            [gx / len, gy / len]
+        } else {
+            let dx = uv[0] - self.geom[0];
+            let dy = uv[1] - self.geom[1];
+            let d = (dx * dx + dy * dy).sqrt().max(1e-6);
+            [dx / d, dy / d]
+        }
+    }
+
+    /// Evaluates `count` evenly spaced contour points around the perimeter in world UV coords.
+    pub fn contour_points(self, count: usize) -> Vec<[f32; 2]> {
+        let Some(kind) = self.kind() else {
+            return Vec::new();
+        };
+        let n = count.max(8);
+        let (p0, p1) = (self.geom[2].max(1e-4), self.geom[3].max(1e-4));
+        let mut pts = Vec::with_capacity(n);
+        for k in 0..n {
+            let frac = k as f32 / n as f32;
+            let local = match kind {
+                SolidShapeKind::Circle => {
+                    let a = frac * std::f32::consts::TAU;
+                    [p0 * a.cos(), p0 * a.sin()]
+                }
+                SolidShapeKind::Rect => {
+                    let (w, h) = (2.0 * p0, 2.0 * p1);
+                    let d = frac * 2.0 * (w + h);
+                    if d < w {
+                        [-p0 + d, -p1]
+                    } else if d < w + h {
+                        [p0, -p1 + (d - w)]
+                    } else if d < 2.0 * w + h {
+                        [p0 - (d - w - h), p1]
+                    } else {
+                        [-p0, p1 - (d - 2.0 * w - h)]
+                    }
+                }
+                SolidShapeKind::Capsule => {
+                    let seg = 2.0 * p0;
+                    let arc = std::f32::consts::PI * p1;
+                    let d = frac * 2.0 * (seg + arc);
+                    if d < seg {
+                        [-p0 + d, -p1]
+                    } else if d < seg + arc {
+                        let a =
+                            -std::f32::consts::FRAC_PI_2 + ((d - seg) / arc) * std::f32::consts::PI;
+                        [p0 + p1 * a.cos(), p1 * a.sin()]
+                    } else if d < 2.0 * seg + arc {
+                        [p0 - (d - seg - arc), p1]
+                    } else {
+                        let a = std::f32::consts::FRAC_PI_2
+                            + ((d - 2.0 * seg - arc) / arc) * std::f32::consts::PI;
+                        [-p0 + p1 * a.cos(), p1 * a.sin()]
+                    }
+                }
+                SolidShapeKind::Wedge => {
+                    let l_s = (4.0 * p0 * p0 + p1 * p1).sqrt();
+                    let l_b = 2.0 * p1;
+                    let d = frac * (2.0 * l_s + l_b);
+                    if d < l_s {
+                        let t = d / l_s;
+                        [-p0 + 2.0 * p0 * t, -p1 * t]
+                    } else if d < l_s + l_b {
+                        [p0, -p1 + (d - l_s)]
+                    } else {
+                        let t = (d - l_s - l_b) / l_s;
+                        [p0 - 2.0 * p0 * t, p1 * (1.0 - t)]
+                    }
+                }
+                SolidShapeKind::Airfoil => {
+                    let half = n / 2;
+                    let is_lower = k >= half;
+                    let m = if is_lower { k - half } else { k };
+                    let theta = (m as f32 + 0.5) / half.max(1) as f32 * std::f32::consts::PI;
+                    let u = 0.5 * (1.0 - theta.cos());
+                    let yt = (p1 / 0.10)
+                        * (0.2969 * u.max(1e-6).sqrt() - 0.1260 * u - 0.3516 * u * u
+                            + 0.2843 * u.powi(3)
+                            - 0.1036 * u.powi(4));
+                    let sgn = if is_lower { 1.0 } else { -1.0 };
+                    [-p0 + 2.0 * p0 * u, sgn * yt]
+                }
+            };
+            pts.push(self.local_to_world(local));
+        }
+        pts
+    }
 }
 
 #[repr(C)]
@@ -346,7 +589,7 @@ impl SolidUniform {
         );
         let has_moving = shapes.iter().any(|s| {
             let v = s.velocity();
-            v[0] * v[0] + v[1] * v[1] > 1e-6
+            v[0] * v[0] + v[1] * v[1] > 1e-6 || s.omega().abs() > 1e-4
         });
         let mut out = Self {
             vel_n,

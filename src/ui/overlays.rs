@@ -2,7 +2,7 @@ use crate::config::SolverMode;
 use crate::fluid::emitter::{EmitterGpu, MatterKind, ThermalMode};
 use crate::fluid::fields::SimStats;
 use crate::fluid::forces::SolidForceGpu;
-use crate::fluid::solid::ShapeGpu;
+use crate::fluid::solid::{ShapeGpu, SolidMotion};
 use crate::input::solid_rot_handle_uv;
 use crate::layout::WorkspaceLayout;
 use crate::scales::compute_aero_forces;
@@ -236,6 +236,74 @@ pub fn draw_emitter_overlays(
             }
             if let Some(p) = preview {
                 draw_single_emitter(&painter, sim, p, true, false, false, true);
+            }
+        });
+}
+
+/// Draws compact mechanical bearing pins on `Pinned` rotors and subtle markers on `Free` bodies.
+pub fn draw_dynamic_solid_markers(
+    ctx: &Context,
+    layout: &WorkspaceLayout,
+    shapes: &[ShapeGpu],
+    is_light_chamber: bool,
+    clean_view: bool,
+) {
+    if clean_view || !shapes.iter().any(|s| s.is_dynamic()) {
+        return;
+    }
+    let sim = layout.sim_viewport.to_egui();
+    let pin_bg = if is_light_chamber {
+        Color32::from_rgba_unmultiplied(245, 245, 245, 225)
+    } else {
+        Color32::from_rgba_unmultiplied(24, 26, 30, 230)
+    };
+    let pin_ring = if is_light_chamber {
+        Color32::from_rgb(30, 41, 59)
+    } else {
+        Color32::from_rgb(226, 232, 240)
+    };
+    let free_col = if is_light_chamber {
+        Color32::from_rgb(15, 118, 110)
+    } else {
+        Color32::from_rgb(45, 212, 191)
+    };
+
+    Area::new(Id::unique("dynamic_solid_markers"))
+        .fixed_pos(sim.min)
+        .order(Order::Background)
+        .interactable(false)
+        .show(ctx, |ui| {
+            ui.set_min_size(sim.size());
+            ui.set_max_size(sim.size());
+            let painter = ui.painter().with_clip_rect(sim);
+            for &s in shapes {
+                let c_uv = s.center();
+                let c = pos2(
+                    sim.min.x + c_uv[0] * sim.width(),
+                    sim.min.y + c_uv[1] * sim.height(),
+                );
+                match s.motion() {
+                    SolidMotion::Pinned => {
+                        painter.circle_filled(c, 5.2, pin_bg);
+                        painter.circle_stroke(c, 5.2, Stroke::new(1.4, pin_ring));
+                        painter.circle_filled(c, 2.0, pin_ring);
+                    }
+                    SolidMotion::Free => {
+                        let d = 4.2;
+                        let pts = vec![
+                            pos2(c.x, c.y - d),
+                            pos2(c.x + d, c.y),
+                            pos2(c.x, c.y + d),
+                            pos2(c.x - d, c.y),
+                        ];
+                        painter.add(Shape::convex_polygon(
+                            pts,
+                            pin_bg,
+                            Stroke::new(1.2, free_col),
+                        ));
+                    }
+                    SolidMotion::Fixed => {}
+                }
             }
         });
 }
