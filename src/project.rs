@@ -72,6 +72,13 @@ impl ProjectRecipe {
         }
     }
 
+    pub fn normalize_for_mode(&mut self) {
+        self.boundary.normalize_for_mode(self.solver_mode);
+        for emitter in &mut self.emitters {
+            emitter.normalize_for_solver_mode(self.solver_mode);
+        }
+    }
+
     pub fn capture_from(
         base: &ProjectRecipe,
         title: String,
@@ -99,7 +106,16 @@ impl ProjectRecipe {
                 clean
             })
             .collect();
-        let emitters = scene.emitters.clone();
+        let mut boundary = scene.boundary.clone();
+        boundary.normalize_for_mode(sim.solver_mode);
+        let mut emitters: Vec<EmitterGpu> = scene
+            .emitters
+            .iter()
+            .map(|&e| e.stable_snapshot())
+            .collect();
+        for emitter in &mut emitters {
+            emitter.normalize_for_solver_mode(sim.solver_mode);
+        }
         let subtitle = format!(
             "Saved {} · {} obstacles · {} emitters",
             if sim.solver_mode == SolverMode::Compressible {
@@ -123,7 +139,7 @@ impl ProjectRecipe {
             vorticity: sim.vorticity,
             temp_relax: sim.temp_relax,
             viscosity: sim.viscosity,
-            boundary: scene.boundary.clone(),
+            boundary,
             shapes,
             emitters,
         }
@@ -165,6 +181,7 @@ impl ProjectRecipe {
         scene.shapes = self.shapes.clone();
         scene.emitters = self.emitters.clone();
         scene.selection = None;
+        scene.normalize_for_mode(self.solver_mode);
 
         fluid.solver_mode = self.solver_mode;
         fluid.boundary = scene.boundary.clone();
@@ -210,15 +227,7 @@ impl LiveBaseline {
         let emitters = scene
             .emitters
             .iter()
-            .map(|&e| {
-                let mut clean = e;
-                if clean.is_rainbow() {
-                    clean.color_rate[0] = 0.0;
-                    clean.color_rate[1] = 0.0;
-                    clean.color_rate[2] = 0.0;
-                }
-                clean
-            })
+            .map(|&e| e.stable_snapshot())
             .collect();
         Self {
             sim: sim.clone(),
@@ -342,7 +351,8 @@ impl ProjectStore {
     }
 
     pub fn select_builtin(&mut self, id: PresetId) -> ProjectRecipe {
-        let recipe = id.to_recipe();
+        let mut recipe = id.to_recipe();
+        recipe.normalize_for_mode();
         self.active = recipe.clone();
         self.active_preset = Some(id);
         self.active_saved_idx = None;
@@ -351,7 +361,8 @@ impl ProjectStore {
     }
 
     pub fn select_saved(&mut self, idx: usize) -> Option<ProjectRecipe> {
-        let recipe = self.saved.get(idx)?.recipe.clone();
+        let mut recipe = self.saved.get(idx)?.recipe.clone();
+        recipe.normalize_for_mode();
         self.active = recipe.clone();
         self.active_preset = None;
         self.active_saved_idx = Some(idx);
@@ -360,7 +371,8 @@ impl ProjectStore {
     }
 
     pub fn select_blank(&mut self, mode: SolverMode) -> ProjectRecipe {
-        let recipe = ProjectRecipe::blank(mode);
+        let mut recipe = ProjectRecipe::blank(mode);
+        recipe.normalize_for_mode();
         self.active = recipe.clone();
         self.active_preset = None;
         self.active_saved_idx = None;

@@ -175,6 +175,7 @@ fn channel_boundary(inflow_speed: f32) -> BoundaryConfig {
         kind,
         speed,
         inflow_mode: InflowMode::TotalPressurePlenum,
+        mach_saved: false,
     };
     BoundaryConfig {
         ports: vec![

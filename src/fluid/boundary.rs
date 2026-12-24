@@ -1,6 +1,8 @@
 use bytemuck::{Pod, Zeroable};
 use serde::{Deserialize, Serialize};
 
+use crate::config::SolverMode;
+
 pub const EDGE_BINS: usize = 64;
 const EDGE_BINS_U8: u8 = 64;
 
@@ -71,6 +73,10 @@ pub struct BoundaryPort {
     pub kind: BoundaryKind,
     pub speed: f32,
     pub inflow_mode: InflowMode,
+    /// Remembers that this inflow was Mach-number driven before a Low-Mach normalization,
+    /// so switching back to Supersonic restores MachFreestream instead of a plenum pressure ratio.
+    #[serde(default)]
+    pub mach_saved: bool,
 }
 
 impl BoundaryPort {
@@ -155,6 +161,7 @@ impl BoundaryConfig {
                     kind: BoundaryKind::Inflow,
                     speed: inflow_speed.clamp(0.10, 2.50),
                     inflow_mode,
+                    mach_saved: inflow_mode == InflowMode::MachFreestream,
                 },
                 BoundaryPort {
                     edge: BoundaryEdge::Right,
@@ -163,6 +170,7 @@ impl BoundaryConfig {
                     kind: BoundaryKind::Outflow,
                     speed: 0.0,
                     inflow_mode: InflowMode::default(),
+                    mach_saved: false,
                 },
             ],
         }
@@ -170,6 +178,34 @@ impl BoundaryConfig {
 
     pub fn wind_tunnel_mach(mach: f32) -> Self {
         Self::wind_tunnel_mode(mach, InflowMode::MachFreestream)
+    }
+
+    /// Normalizes every inflow port for the active solver mode at a single entry point:
+    /// Low-Mach hides Mach-freestream encoding and clamps speed to its input range, while
+    /// Compressible restores Mach-freestream for ports that were Mach-driven before the switch.
+    pub fn normalize_for_mode(&mut self, mode: SolverMode) {
+        for port in &mut self.ports {
+            if port.kind != BoundaryKind::Inflow {
+                continue;
+            }
+            port.speed = port.speed.clamp(0.10, 2.50);
+            match mode {
+                SolverMode::Incompressible => {
+                    if port.inflow_mode == InflowMode::MachFreestream {
+                        port.mach_saved = true;
+                    }
+                    port.inflow_mode = InflowMode::TotalPressurePlenum;
+                }
+                SolverMode::Compressible => {
+                    if port.mach_saved || port.inflow_mode == InflowMode::MachFreestream {
+                        port.mach_saved = true;
+                        port.inflow_mode = InflowMode::MachFreestream;
+                    } else {
+                        port.inflow_mode = InflowMode::TotalPressurePlenum;
+                    }
+                }
+            }
+        }
     }
 
     pub fn open_top() -> Self {
@@ -181,6 +217,7 @@ impl BoundaryConfig {
                 kind: BoundaryKind::Outflow,
                 speed: 0.0,
                 inflow_mode: InflowMode::default(),
+                mach_saved: false,
             }],
         }
     }
@@ -198,6 +235,7 @@ impl BoundaryConfig {
                     kind: BoundaryKind::Outflow,
                     speed: 0.0,
                     inflow_mode: InflowMode::default(),
+                    mach_saved: false,
                 })
                 .collect(),
         }
@@ -215,6 +253,7 @@ impl BoundaryConfig {
                     kind: BoundaryKind::Outflow,
                     speed: 0.0,
                     inflow_mode: InflowMode::default(),
+                    mach_saved: false,
                 },
                 BoundaryPort {
                     edge: BoundaryEdge::Left,
@@ -223,6 +262,7 @@ impl BoundaryConfig {
                     kind: BoundaryKind::Outflow,
                     speed: 0.0,
                     inflow_mode: InflowMode::default(),
+                    mach_saved: false,
                 },
                 BoundaryPort {
                     edge: BoundaryEdge::Right,
@@ -231,6 +271,7 @@ impl BoundaryConfig {
                     kind: BoundaryKind::Outflow,
                     speed: 0.0,
                     inflow_mode: InflowMode::default(),
+                    mach_saved: false,
                 },
             ],
         }
@@ -250,6 +291,7 @@ impl BoundaryConfig {
                     kind: BoundaryKind::Inflow,
                     speed: coflow_plenum.clamp(0.10, 2.50),
                     inflow_mode: InflowMode::TotalPressurePlenum,
+                    mach_saved: false,
                 },
                 BoundaryPort {
                     edge: BoundaryEdge::Left,
@@ -258,6 +300,7 @@ impl BoundaryConfig {
                     kind: BoundaryKind::Inflow,
                     speed: plenum_speed.clamp(0.10, 2.50),
                     inflow_mode: InflowMode::TotalPressurePlenum,
+                    mach_saved: false,
                 },
                 BoundaryPort {
                     edge: BoundaryEdge::Left,
@@ -266,6 +309,7 @@ impl BoundaryConfig {
                     kind: BoundaryKind::Inflow,
                     speed: coflow_plenum.clamp(0.10, 2.50),
                     inflow_mode: InflowMode::TotalPressurePlenum,
+                    mach_saved: false,
                 },
                 BoundaryPort {
                     edge: BoundaryEdge::Right,
@@ -274,6 +318,7 @@ impl BoundaryConfig {
                     kind: BoundaryKind::Outflow,
                     speed: 0.0,
                     inflow_mode: InflowMode::default(),
+                    mach_saved: false,
                 },
                 BoundaryPort {
                     edge: BoundaryEdge::Top,
@@ -282,6 +327,7 @@ impl BoundaryConfig {
                     kind: BoundaryKind::Outflow,
                     speed: 0.0,
                     inflow_mode: InflowMode::default(),
+                    mach_saved: false,
                 },
                 BoundaryPort {
                     edge: BoundaryEdge::Bottom,
@@ -290,6 +336,7 @@ impl BoundaryConfig {
                     kind: BoundaryKind::Outflow,
                     speed: 0.0,
                     inflow_mode: InflowMode::default(),
+                    mach_saved: false,
                 },
             ],
         }
@@ -306,6 +353,7 @@ impl BoundaryConfig {
                     kind: BoundaryKind::Outflow,
                     speed: 0.0,
                     inflow_mode: InflowMode::default(),
+                    mach_saved: false,
                 },
                 BoundaryPort {
                     edge: BoundaryEdge::Top,
@@ -314,6 +362,7 @@ impl BoundaryConfig {
                     kind: BoundaryKind::Outflow,
                     speed: 0.0,
                     inflow_mode: InflowMode::default(),
+                    mach_saved: false,
                 },
                 BoundaryPort {
                     edge: BoundaryEdge::Bottom,
@@ -322,6 +371,7 @@ impl BoundaryConfig {
                     kind: BoundaryKind::Outflow,
                     speed: 0.0,
                     inflow_mode: InflowMode::default(),
+                    mach_saved: false,
                 },
             ],
         }
@@ -352,6 +402,7 @@ impl BoundaryConfig {
             && port.kind == BoundaryKind::Inflow
         {
             port.inflow_mode = inflow_mode;
+            port.mach_saved = inflow_mode == InflowMode::MachFreestream;
         }
     }
 
@@ -474,6 +525,7 @@ impl BoundaryConfig {
                     0.0
                 },
                 inflow_mode: InflowMode::default(),
+                mach_saved: false,
             };
             newly_merged = Some(port);
             next.push(port);

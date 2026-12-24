@@ -1,13 +1,14 @@
 use winit::keyboard::{KeyCode, ModifiersState};
 
 use super::*;
-use crate::config::{PressureSolverKind, SolverMode, ToneMapKind};
+use crate::config::{PressureSolverKind, SimConfig, SolverMode, ToneMapKind, ViewLayoutState};
 use crate::fluid::GpuFluid;
 use crate::fluid::boundary::{BoundaryConfig, BoundaryEdge, BoundaryKind, InflowMode};
-use crate::fluid::emitter::{EmitterGpu, MatterKind, ThermalMode};
+use crate::fluid::emitter::{EmitterGpu, EmitterModMode, MatterKind, ThermalMode};
 use crate::fluid::fields::GridDims;
 use crate::fluid::solid::ShapeGpu;
 use crate::presets::PresetId;
+use crate::project::ProjectRecipe;
 use crate::tool::{SmokeColorConfig, SolidShapeKind, TracerBrushMode};
 use crate::ui::state::{SceneAction, SimAction, ToolAction};
 
@@ -276,6 +277,7 @@ fn scene_actions_edit_shapes_boundaries_and_emitters() {
     apply(&mut session, SceneAction::DeleteSolid(0));
     assert!(session.scene.shapes.is_empty());
 
+    session.sim.solver_mode = SolverMode::Compressible;
     session
         .scene
         .paint_boundary_span(BoundaryEdge::Left, 4, 20, BoundaryKind::Inflow, 0.8);
@@ -760,4 +762,229 @@ fn select_tool_cross_picks_solids_emitters_and_boundaries_without_creating_objec
     assert_eq!(session.scene.selection, None);
     assert_eq!(session.scene.shapes.len(), 1);
     assert_eq!(session.scene.emitters.len(), 1);
+}
+
+fn session_with_recipe(recipe: ProjectRecipe) -> crate::session::AppSession {
+    let mut session = crate::session::AppSession::default();
+    session.sim.solver_mode = recipe.solver_mode;
+    session.projects.active = recipe.clone();
+    session.projects.active_preset = None;
+    session.scene.boundary = recipe.boundary.clone();
+    session.scene.shapes = recipe.shapes.clone();
+    session.scene.emitters = recipe.emitters.clone();
+    session.history.reset_to(&session.scene);
+    session
+}
+
+fn assert_low_mach_inflow_safe(boundary: &BoundaryConfig) {
+    for port in boundary
+        .ports
+        .iter()
+        .filter(|p| p.kind == BoundaryKind::Inflow)
+    {
+        assert_eq!(port.inflow_mode, InflowMode::TotalPressurePlenum);
+        assert!((0.10..=2.50).contains(&port.speed));
+    }
+    let uniform = boundary.to_uniform(None, None);
+    for edge in BoundaryEdge::ALL {
+        let bin = uniform.bins[0][edge as usize];
+        assert!(
+            !(10.0..=12.5).contains(&bin),
+            "Low-Mach boundary must not encode MACH_BIN_OFFSET: bin={bin}"
+        );
+    }
+}
+
+#[test]
+fn solver_mode_switch_then_reset_normalizes_boundary_for_low_mach() {
+    let recipe = PresetId::SupersonicWedge.to_recipe();
+    assert_eq!(
+        recipe.boundary.ports[0].inflow_mode,
+        InflowMode::MachFreestream
+    );
+    let mut session = session_with_recipe(recipe);
+    let apply = |session: &mut crate::session::AppSession, action: UiAction| {
+        apply_ui_action(action, &mut session.action_ctx())
+    };
+
+    apply(
+        &mut session,
+        UiAction::SetSolverMode(SolverMode::Incompressible),
+    );
+    assert_low_mach_inflow_safe(&session.scene.boundary);
+    assert_eq!(
+        session.projects.active.solver_mode,
+        SolverMode::Incompressible
+    );
+    assert_eq!(session.projects.active.boundary, session.scene.boundary);
+    assert_eq!(session.sim.solver_mode, SolverMode::Incompressible);
+
+    apply(&mut session, UiAction::ResetCurrentScene);
+    let reset_recipe = session.pending_recipe.take().expect("reset recipe queued");
+    assert_eq!(reset_recipe.solver_mode, SolverMode::Incompressible);
+    assert_low_mach_inflow_safe(&reset_recipe.boundary);
+}
+
+#[test]
+fn project_recipe_apply_normalizes_stale_boundary_and_emitters_for_low_mach() {
+    let (device, _queue) = crate::test_support::create_headless_device();
+    let mut recipe = PresetId::SupersonicWedge.to_recipe();
+    recipe
+        .emitters
+        .push(EmitterGpu::acoustic_source([0.5, 0.5], 0.02, 1.5, 6.0, 0.0));
+    recipe.solver_mode = SolverMode::Incompressible;
+    assert_eq!(
+        recipe.boundary.ports[0].inflow_mode,
+        InflowMode::MachFreestream
+    );
+    assert!(recipe.emitters.iter().any(|e| e.is_acoustic()));
+
+    let mut fluid = GpuFluid::new(&device, GridDims::new(64, 64));
+    let mut sim = SimConfig::default();
+    let mut views = ViewLayoutState::default();
+    let mut scene = crate::scene::SceneObjects::default();
+    let mut enc = device.create_command_encoder(&Default::default());
+    recipe.apply(&mut sim, &mut views, &mut fluid, &mut scene, &mut enc);
+
+    assert_eq!(sim.solver_mode, SolverMode::Incompressible);
+    assert_low_mach_inflow_safe(&scene.boundary);
+    assert_eq!(fluid.boundary, scene.boundary);
+    assert!(scene.emitters.iter().all(|e| !e.is_acoustic()));
+    assert!(
+        scene
+            .emitters
+            .iter()
+            .all(|e| e.mod_mode() == EmitterModMode::Continuous)
+    );
+}
+
+#[test]
+fn solver_mode_switch_then_undo_keeps_boundary_normalized_for_current_mode() {
+    let mut session = session_with_recipe(PresetId::SupersonicWedge.to_recipe());
+    let apply = |session: &mut crate::session::AppSession, action: UiAction| {
+        apply_ui_action(action, &mut session.action_ctx())
+    };
+    apply(
+        &mut session,
+        UiAction::SetSolverMode(SolverMode::Incompressible),
+    );
+    assert!(
+        session.history.commit_if_changed(&session.scene),
+        "mode switch must be committed before Undo restores the Mach snapshot"
+    );
+    apply(&mut session, UiAction::Undo);
+    assert_eq!(session.sim.solver_mode, SolverMode::Incompressible);
+    assert_low_mach_inflow_safe(&session.scene.boundary);
+    apply(&mut session, UiAction::Redo);
+    assert_low_mach_inflow_safe(&session.scene.boundary);
+}
+
+#[test]
+fn solver_mode_roundtrip_restores_mach_and_keeps_plenum_origin() {
+    let mut mach_session = session_with_recipe(PresetId::SupersonicWedge.to_recipe());
+    let apply = |session: &mut crate::session::AppSession, action: UiAction| {
+        apply_ui_action(action, &mut session.action_ctx())
+    };
+    apply(
+        &mut mach_session,
+        UiAction::SetSolverMode(SolverMode::Incompressible),
+    );
+    assert_low_mach_inflow_safe(&mach_session.scene.boundary);
+    apply(
+        &mut mach_session,
+        UiAction::SetSolverMode(SolverMode::Compressible),
+    );
+    let port = mach_session.scene.boundary.ports[0];
+    assert_eq!(port.inflow_mode, InflowMode::MachFreestream);
+    assert!((port.speed - 2.0).abs() < 1e-5);
+    assert_eq!(
+        mach_session.scene.boundary.to_uniform(None, None).bins[0][0],
+        crate::fluid::boundary::MACH_BIN_OFFSET + 2.0
+    );
+    assert_eq!(
+        mach_session.projects.active.boundary,
+        mach_session.scene.boundary
+    );
+
+    let plenum_recipe = PresetId::RocketEngine.to_recipe();
+    let plenum_speeds: Vec<f32> = plenum_recipe
+        .boundary
+        .ports
+        .iter()
+        .filter(|p| p.kind == BoundaryKind::Inflow)
+        .map(|p| p.speed)
+        .collect();
+    let mut plenum_session = session_with_recipe(plenum_recipe);
+    apply(
+        &mut plenum_session,
+        UiAction::SetSolverMode(SolverMode::Incompressible),
+    );
+    apply(
+        &mut plenum_session,
+        UiAction::SetSolverMode(SolverMode::Compressible),
+    );
+    let after: Vec<(InflowMode, f32)> = plenum_session
+        .scene
+        .boundary
+        .ports
+        .iter()
+        .filter(|p| p.kind == BoundaryKind::Inflow)
+        .map(|p| (p.inflow_mode, p.speed))
+        .collect();
+    assert!(
+        after
+            .iter()
+            .all(|(mode, _)| *mode == InflowMode::TotalPressurePlenum)
+    );
+    for ((_, after_speed), before_speed) in after.iter().zip(plenum_speeds) {
+        assert!((after_speed - before_speed).abs() < 1e-5);
+    }
+}
+
+#[test]
+fn low_mach_normalizes_acoustic_emitters_and_tool_mode() {
+    let recipe = PresetId::AcousticDoubleSlit.to_recipe();
+    assert!(recipe.emitters.iter().any(|e| e.is_acoustic()));
+    let mut session = session_with_recipe(recipe);
+    session.tool.emitter_mod_mode = EmitterModMode::Acoustic;
+    session.tool.emitter_thermal = ThermalMode::Heat;
+
+    apply_ui_action(
+        UiAction::SetSolverMode(SolverMode::Incompressible),
+        &mut session.action_ctx(),
+    );
+    assert!(session.scene.emitters.iter().all(|e| !e.is_acoustic()));
+    assert!(
+        session
+            .scene
+            .emitters
+            .iter()
+            .all(|e| e.mod_mode() == EmitterModMode::Continuous)
+    );
+    assert_eq!(session.tool.emitter_mod_mode, EmitterModMode::Continuous);
+    assert!(
+        session
+            .projects
+            .active
+            .emitters
+            .iter()
+            .all(|e| !e.is_acoustic())
+    );
+
+    apply_ui_action(
+        UiAction::Scene(SceneAction::SetEmitterModMode {
+            idx: 0,
+            mode: EmitterModMode::Acoustic,
+        }),
+        &mut session.action_ctx(),
+    );
+    assert_eq!(
+        session.scene.emitters[0].mod_mode(),
+        EmitterModMode::Continuous
+    );
+    apply_ui_action(
+        UiAction::Tool(ToolAction::SetEmitterModMode(EmitterModMode::Acoustic)),
+        &mut session.action_ctx(),
+    );
+    assert_eq!(session.tool.emitter_mod_mode, EmitterModMode::Continuous);
 }

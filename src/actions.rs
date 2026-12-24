@@ -3,6 +3,7 @@ use winit::keyboard::{KeyCode, ModifiersState};
 use crate::config::{CanvasStyle, SimConfig, SolverMode, ViewLayoutState};
 use crate::fluid::GpuFluid;
 use crate::fluid::boundary::{BoundaryConfig, BoundaryKind, InflowMode};
+use crate::fluid::emitter::EmitterModMode;
 use crate::history::UndoHistory;
 use crate::input::CanvasInputState;
 use crate::project::{ProjectRecipe, ProjectStore};
@@ -27,7 +28,17 @@ pub struct ActionCtx<'a> {
     pub pending_recipe: &'a mut Option<ProjectRecipe>,
 }
 
+fn normalize_tool_for_solver_mode(tool: &mut ToolState, mode: SolverMode) {
+    if mode == SolverMode::Incompressible {
+        tool.boundary_brush_mode = InflowMode::TotalPressurePlenum;
+        if tool.emitter_mod_mode == EmitterModMode::Acoustic {
+            tool.emitter_mod_mode = EmitterModMode::Continuous;
+        }
+    }
+}
+
 fn queue_recipe(c: &mut ActionCtx<'_>, recipe: ProjectRecipe, toast: String) {
+    normalize_tool_for_solver_mode(c.tool, recipe.solver_mode);
     if recipe.prefers_dark_chamber && c.sim.canvas_style.is_light() {
         c.sim.canvas_style = CanvasStyle::Darkroom;
     }
@@ -107,9 +118,17 @@ fn apply_tool_action(action: ToolAction, c: &mut ActionCtx<'_>) {
             thermal,
             jet,
             mod_mode,
-        } => c
-            .tool
-            .apply_emitter_template(matter, thermal, jet, mod_mode),
+        } => {
+            let mod_mode = if c.sim.solver_mode == SolverMode::Incompressible
+                && mod_mode == EmitterModMode::Acoustic
+            {
+                EmitterModMode::Continuous
+            } else {
+                mod_mode
+            };
+            c.tool
+                .apply_emitter_template(matter, thermal, jet, mod_mode);
+        }
         ToolAction::SetEmitterMatter(v) => c.tool.emitter_matter = v,
         ToolAction::SetEmitterColor(v) => c.tool.emitter_color = v,
         ToolAction::SetEmitterMatterRate(v) => c.tool.emitter_matter_rate = v,
@@ -123,10 +142,15 @@ fn apply_tool_action(action: ToolAction, c: &mut ActionCtx<'_>) {
         ToolAction::SetEmitterJetPower(v) => c.tool.emitter_jet_power = v,
         ToolAction::SetEmitterRadiusPx(v) => c.tool.emitter_radius_px = v,
         ToolAction::SetEmitterModMode(v) => {
-            c.tool.emitter_mod_mode = v;
-            if v == crate::fluid::emitter::EmitterModMode::Acoustic
-                && c.tool.emitter_heat_power < 0.2
+            let v = if c.sim.solver_mode == SolverMode::Incompressible
+                && v == EmitterModMode::Acoustic
             {
+                EmitterModMode::Continuous
+            } else {
+                v
+            };
+            c.tool.emitter_mod_mode = v;
+            if v == EmitterModMode::Acoustic && c.tool.emitter_heat_power < 0.2 {
                 c.tool.emitter_heat_power = 1.5;
             }
         }
@@ -169,6 +193,11 @@ fn apply_scene_action(action: SceneAction, c: &mut ActionCtx<'_>) {
             c.scene.selection = next.map(Selection::Boundary);
         }
         SceneAction::SetBoundaryInflowMode { idx, mode } => {
+            let mode = if c.sim.solver_mode == SolverMode::Incompressible {
+                InflowMode::TotalPressurePlenum
+            } else {
+                mode
+            };
             c.scene.boundary.set_port_inflow_mode(idx, mode);
             c.tool.boundary_brush_mode = mode;
         }
@@ -204,6 +233,7 @@ fn apply_scene_action(action: SceneAction, c: &mut ActionCtx<'_>) {
                 c.tool.boundary_brush_speed,
                 c.tool.boundary_brush_mode,
             );
+            c.scene.normalize_for_mode(c.sim.solver_mode);
             c.scene.selection = Some(Selection::Boundary(0));
         }
         SceneAction::ApplyOpenTopBoundary => {
@@ -237,9 +267,15 @@ fn apply_scene_action(action: SceneAction, c: &mut ActionCtx<'_>) {
             c.scene.emitters[idx].set_signed_heat(signed_heat);
         }
         SceneAction::SetEmitterModMode { idx, mode } => {
+            let mode = if c.sim.solver_mode == SolverMode::Incompressible
+                && mode == EmitterModMode::Acoustic
+            {
+                EmitterModMode::Continuous
+            } else {
+                mode
+            };
             c.scene.emitters[idx].set_mod_mode(mode);
-            if mode == crate::fluid::emitter::EmitterModMode::Acoustic
-                && c.scene.emitters[idx].signed_heat().abs() <= 1e-4
+            if mode == EmitterModMode::Acoustic && c.scene.emitters[idx].signed_heat().abs() <= 1e-4
             {
                 c.scene.emitters[idx].set_signed_heat(1.25);
             }
@@ -341,13 +377,12 @@ pub fn apply_ui_action(action: UiAction, c: &mut ActionCtx<'_>) -> bool {
             c.ui.close_popovers();
             if c.sim.solver_mode != mode {
                 c.sim.solver_mode = mode;
+                c.scene.normalize_for_mode(mode);
+                normalize_tool_for_solver_mode(c.tool, mode);
                 c.projects.active.solver_mode = mode;
-                if mode == SolverMode::Incompressible {
-                    // Mach-freestream bin encoding is compressible-only; normalize against incompressible inflows.
-                    c.scene.boundary.ports.iter_mut().for_each(|p| {
-                        p.inflow_mode = InflowMode::TotalPressurePlenum;
-                    });
-                    c.tool.boundary_brush_mode = InflowMode::TotalPressurePlenum;
+                c.projects.active.boundary = c.scene.boundary.clone();
+                for emitter in &mut c.projects.active.emitters {
+                    emitter.normalize_for_solver_mode(mode);
                 }
                 let msg = match mode {
                     SolverMode::Compressible => {
@@ -439,12 +474,16 @@ pub fn apply_ui_action(action: UiAction, c: &mut ActionCtx<'_>) -> bool {
         }
         UiAction::Undo => {
             if c.history.undo(c.scene) {
+                c.scene.normalize_for_mode(c.sim.solver_mode);
+                normalize_tool_for_solver_mode(c.tool, c.sim.solver_mode);
                 c.canvas_input.cancel_interaction();
                 c.ui.show_toast("Undid scene edit");
             }
         }
         UiAction::Redo => {
             if c.history.redo(c.scene) {
+                c.scene.normalize_for_mode(c.sim.solver_mode);
+                normalize_tool_for_solver_mode(c.tool, c.sim.solver_mode);
                 c.canvas_input.cancel_interaction();
                 c.ui.show_toast("Redid scene edit");
             }

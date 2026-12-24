@@ -1,6 +1,7 @@
 use bytemuck::{Pod, Zeroable};
 use serde::{Deserialize, Serialize};
 
+use crate::config::SolverMode;
 use crate::fluid::fields::FluidBuffers;
 use crate::fluid::pipelines::{
     buf_entry, make_bg, make_bgl, make_compute, make_pl, make_wgsl, storage_entry, uniform_entry,
@@ -311,6 +312,24 @@ impl EmitterGpu {
     }
     pub fn is_acoustic(self) -> bool {
         self.mod_mode() == EmitterModMode::Acoustic
+    }
+
+    /// Keeps snapshot/project comparisons stable while a rainbow emitter's RGB changes each frame.
+    pub fn stable_snapshot(self) -> Self {
+        let mut clean = self;
+        if clean.is_rainbow() {
+            clean.color_rate[0] = 0.0;
+            clean.color_rate[1] = 0.0;
+            clean.color_rate[2] = 0.0;
+        }
+        clean
+    }
+
+    /// Acoustic modulation is Supersonic-only; Low-Mach normalizes affected emitters to steady output.
+    pub fn normalize_for_solver_mode(&mut self, mode: SolverMode) {
+        if mode == SolverMode::Incompressible && self.is_acoustic() {
+            self.set_mod_mode(EmitterModMode::Continuous);
+        }
     }
     pub fn mod_freq(self) -> f32 {
         if self.mod_ctrl[1] > 1e-4 {

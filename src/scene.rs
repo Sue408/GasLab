@@ -1,3 +1,4 @@
+use crate::config::SolverMode;
 use crate::fluid::boundary::{
     BoundaryConfig, BoundaryEdge, BoundaryKind, BoundaryPort, EdgeHit, InflowMode,
 };
@@ -257,6 +258,13 @@ impl SceneObjects {
             if !shape.is_dynamic() {
                 shape.set_velocity([0.0, 0.0]);
             }
+        }
+    }
+
+    pub fn normalize_for_mode(&mut self, mode: SolverMode) {
+        self.boundary.normalize_for_mode(mode);
+        for emitter in &mut self.emitters {
+            emitter.normalize_for_solver_mode(mode);
         }
     }
 

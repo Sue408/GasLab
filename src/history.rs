@@ -30,7 +30,11 @@ impl SceneSnapshot {
         Self {
             boundary: scene.boundary.clone(),
             shapes,
-            emitters: scene.emitters.clone(),
+            emitters: scene
+                .emitters
+                .iter()
+                .map(|&e| e.stable_snapshot())
+                .collect(),
         }
     }
 
@@ -130,6 +134,33 @@ impl UndoHistory {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rainbow_emitter_color_animation_does_not_pollute_undo_history() {
+        let mut scene = SceneObjects::default();
+        let em = EmitterGpu::smoke([0.4, 0.5], 0.04, 0.8, [0.4, 0.5, 0.6]).with_rainbow(true);
+        scene.push_emitter(em);
+        let mut hist = UndoHistory::default();
+        hist.reset_to(&scene);
+        let initial_color = scene.emitters[0].color_rgb_u8();
+        for frame in 1..=30 {
+            scene.tick_rainbow_emitters(frame as f32 * 0.12);
+            assert_ne!(
+                scene.emitters[0].color_rgb_u8(),
+                initial_color,
+                "rainbow emitter should animate its live color"
+            );
+            assert!(
+                !hist.commit_if_changed(&scene),
+                "rainbow color animation must not push undo snapshots"
+            );
+        }
+        // Real edits still commit and undo cleanly.
+        scene.emitters[0].set_radius_uv(0.075);
+        assert!(hist.commit_if_changed(&scene));
+        assert!(hist.undo(&mut scene));
+        assert!(scene.emitters[0].is_rainbow());
+    }
 
     #[test]
     fn undo_redo_tracks_scene_changes_and_ignores_selection_only_clicks() {

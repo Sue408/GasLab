@@ -550,11 +550,7 @@ pub fn draw_emitter_create_cards(
     });
 
     // Trigger schedule for newly created emitters
-    let trig_active = if tool.emitter_mod_mode == EmitterModMode::Acoustic {
-        EmitterModMode::Continuous
-    } else {
-        tool.emitter_mod_mode
-    };
+    let trig_active = tool.emitter_mod_mode;
     surface_card(ui, pal, "Trigger", Some(trig_active.label()), |ui| {
         let w3 = (ui.available_width() - 12.0) / 3.0;
         ui.horizontal(|ui| {
@@ -815,11 +811,7 @@ pub fn draw_selected_emitter(
                 EmitterModMode::OneShot,
                 EmitterModMode::Pulse,
             ];
-            let trig_active = if mod_mode == EmitterModMode::Acoustic {
-                EmitterModMode::Continuous
-            } else {
-                mod_mode
-            };
+            let trig_active = mod_mode;
             label_row(ui, pal, "Trigger", trig_active.label());
             let w3 = (ui.available_width() - 12.0) / 3.0;
             ui.horizontal(|ui| {

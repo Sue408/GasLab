@@ -31,6 +31,7 @@ pub(super) fn supersonic_channel(mach: f32) -> BoundaryConfig {
         kind,
         speed,
         inflow_mode,
+        mach_saved: inflow_mode == InflowMode::MachFreestream,
     };
     BoundaryConfig {
         ports: vec![

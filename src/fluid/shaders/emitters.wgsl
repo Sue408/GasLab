@@ -60,6 +60,9 @@ fn emitter_mod_gain(e: EmitterGpu) -> f32 {
         return select(0.0, 1.0, fract(em.sim_time * freq + e.mod_ctrl.z) < duty);
     }
     if mode == 3u {
+        if params.solver_mode != 1u {
+            return 1.0;
+        }
         let freq = max(e.mod_ctrl.y, 0.15);
         return sin(6.2831853 * (em.sim_time * freq + e.mod_ctrl.z));
     }
