@@ -62,6 +62,22 @@ pub(super) fn piv_timing(
     }
 }
 
+/// GI is only consumed by Tracer panels: the main viewport or a visible Lenses diagnostic card.
+pub(super) fn gi_has_consumer(
+    sim: &crate::config::SimConfig,
+    views: &crate::config::ViewLayoutState,
+    layout: &WorkspaceLayout,
+) -> bool {
+    if !sim.gi_enabled {
+        return false;
+    }
+    if views.main == crate::config::ViewKind::Tracer {
+        return true;
+    }
+    layout.diag_cards.iter().any(Option::is_some)
+        && views.diag_slots.contains(&crate::config::ViewKind::Tracer)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum AcquireDecision {
     Present,
@@ -459,7 +475,7 @@ impl App {
             corner_radius_px: panel_uniforms[0].corner_radius_px,
         };
         let gi_cfg = crate::render::radiance::GiFrameConfig {
-            enabled: self.s.sim.gi_enabled,
+            enabled: gi_has_consumer(&self.s.sim, &self.s.views, &rt.layout),
             chamber_light: self.s.sim.gi_chamber_light,
             shadow_depth: self.s.sim.gi_shadow_depth,
             fire_gi: self.s.sim.gi_fire_gain,
@@ -644,5 +660,37 @@ mod tests {
             (step_dt * 2.0, 1.0 / 60.0)
         );
         assert_eq!(piv_timing(step_dt, 3, true, 1.0 / 60.0), (0.0, 0.0));
+    }
+    #[test]
+    fn gi_runs_only_when_a_tracer_panel_can_consume_it() {
+        let mut sim = crate::config::SimConfig::default();
+        let mut views = crate::config::ViewLayoutState {
+            main: crate::config::ViewKind::Pressure,
+            diag_slots: [
+                crate::config::ViewKind::Velocity,
+                crate::config::ViewKind::Tracer,
+                crate::config::ViewKind::Vorticity,
+                crate::config::ViewKind::Temperature,
+            ],
+        };
+        let lenses = WorkspaceLayout::compute_with_panes(1240.0, 880.0, true, true, true);
+        let other_tab = WorkspaceLayout::compute_with_panes(1240.0, 880.0, true, true, false);
+        assert!(gi_has_consumer(&sim, &views, &lenses));
+        assert!(!gi_has_consumer(&sim, &views, &other_tab));
+
+        views.diag_slots = [
+            crate::config::ViewKind::Velocity,
+            crate::config::ViewKind::Pressure,
+            crate::config::ViewKind::Vorticity,
+            crate::config::ViewKind::Temperature,
+        ];
+        assert!(!gi_has_consumer(&sim, &views, &lenses));
+
+        views.main = crate::config::ViewKind::Tracer;
+        assert!(gi_has_consumer(&sim, &views, &lenses));
+        assert!(gi_has_consumer(&sim, &views, &other_tab));
+
+        sim.gi_enabled = false;
+        assert!(!gi_has_consumer(&sim, &views, &other_tab));
     }
 }

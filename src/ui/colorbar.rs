@@ -113,7 +113,7 @@ fn colorbar_ticks(
             )
         }
         (SolverMode::Compressible, ViewKind::Vorticity) => {
-            ("−∇ρ".into(), "0".into(), "+∇ρ".into(), None)
+            ("low".into(), "|∇ρ|".into(), "high".into(), None)
         }
         (SolverMode::Compressible, ViewKind::Temperature) => {
             let t = stats.min_temp.abs().max(stats.max_temp.abs()).max(0.25);
@@ -287,6 +287,24 @@ fn bar_diverging_style(style: CanvasStyle, view: ViewKind, v: f32) -> [f32; 3] {
     }
 }
 
+const SCHLIEREN_GRAD_GAIN: f32 = 0.09;
+const SCHLIEREN_LEGEND_MAG_MAX: f32 = 12.0;
+
+/// CPU mirror of `colormap_schlieren` for the qualitative |∇ρ| legend (low magnitude bright, high dark).
+fn schlieren_knife(grad_x: f32, grad_mag: f32, is_light: bool) -> [f32; 3] {
+    let knife_x = grad_x * SCHLIEREN_GRAD_GAIN;
+    let mag_s = grad_mag * SCHLIEREN_GRAD_GAIN;
+    if is_light {
+        let knife =
+            (0.925 + 0.11 * knife_x.tanh() - 0.82 * (1.0 - (-mag_s).exp())).clamp(0.04, 0.99);
+        [knife, knife * 0.996, knife * 0.986]
+    } else {
+        let knife =
+            (0.68 + 0.14 * knife_x.tanh() - 0.58 * (1.0 - (-mag_s).exp())).clamp(0.03, 0.96);
+        [knife * 0.94, knife * 0.97, knife]
+    }
+}
+
 fn sample_colorbar(view: ViewKind, mode: SolverMode, style: CanvasStyle, t: f32) -> Color32 {
     let is_light = style.is_light();
     let c = match (mode, view) {
@@ -304,12 +322,7 @@ fn sample_colorbar(view: ViewKind, mode: SolverMode, style: CanvasStyle, t: f32)
             }
         },
         (SolverMode::Compressible, ViewKind::Vorticity) => {
-            let v = if is_light {
-                0.08 + 0.88 * t
-            } else {
-                0.06 + 0.86 * t
-            };
-            [v, v, v]
+            schlieren_knife(0.0, t * SCHLIEREN_LEGEND_MAG_MAX, is_light)
         }
         (_, ViewKind::Velocity) => match style {
             CanvasStyle::Publication => bar_viridis(t),
@@ -327,4 +340,87 @@ fn sample_colorbar(view: ViewKind, mode: SolverMode, style: CanvasStyle, t: f32)
         (_, ViewKind::Tracer) => [0.978, 0.974, 0.960],
     };
     rgb_u8(c)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn schlieren_legend_matches_shader_formula_and_darkens_with_gradient() {
+        let src = include_str!("../render/shaders/display_colormaps.wgsl");
+        assert!(src.contains(
+            "clamp(0.925 + 0.11 * tanh(knife_x) - 0.82 * (1.0 - exp(-mag_s)), 0.04, 0.99)"
+        ));
+        assert!(src.contains(
+            "clamp(0.68 + 0.14 * tanh(knife_x) - 0.58 * (1.0 - exp(-mag_s)), 0.03, 0.96)"
+        ));
+        assert!(src.contains("let knife_x = gx * grad_gain;"));
+        assert!(src.contains("let mag_s = length(vec2<f32>(gx, gy)) * grad_gain;"));
+        assert!(
+            include_str!("../render/shaders/display.wgsl")
+                .contains("eval_schlieren_classic(sample_density_grad(uv), 0.09, is_light)")
+        );
+        assert_eq!(SCHLIEREN_GRAD_GAIN, 0.09);
+        assert_eq!(schlieren_knife(0.0, 0.0, true)[0], 0.925);
+        assert_eq!(schlieren_knife(0.0, 0.0, false)[2], 0.68);
+
+        let low_light = sample_colorbar(
+            ViewKind::Vorticity,
+            SolverMode::Compressible,
+            CanvasStyle::Publication,
+            0.0,
+        );
+        let high_light = sample_colorbar(
+            ViewKind::Vorticity,
+            SolverMode::Compressible,
+            CanvasStyle::Publication,
+            1.0,
+        );
+        assert!(low_light.r() > 220 && high_light.r() < low_light.r().saturating_sub(100));
+
+        let low_dark = sample_colorbar(
+            ViewKind::Vorticity,
+            SolverMode::Compressible,
+            CanvasStyle::Darkroom,
+            0.0,
+        );
+        let high_dark = sample_colorbar(
+            ViewKind::Vorticity,
+            SolverMode::Compressible,
+            CanvasStyle::Darkroom,
+            1.0,
+        );
+        assert!(low_dark.r() > 150 && high_dark.r() < low_dark.r().saturating_sub(60));
+
+        let mut prev = 255u8;
+        for step in 0..=10 {
+            let c = sample_colorbar(
+                ViewKind::Vorticity,
+                SolverMode::Compressible,
+                CanvasStyle::Publication,
+                step as f32 / 10.0,
+            );
+            assert!(
+                c.r() <= prev,
+                "legend must darken monotonically with gradient magnitude"
+            );
+            prev = c.r();
+        }
+    }
+
+    #[test]
+    fn compressible_schlieren_labels_are_qualitative_magnitude() {
+        let (min_lbl, mid_lbl, max_lbl, mark) = colorbar_ticks(
+            ViewKind::Vorticity,
+            SolverMode::Compressible,
+            SimStats::default(),
+            1.0,
+        );
+        assert_eq!(
+            (min_lbl.as_str(), mid_lbl.as_str(), max_lbl.as_str()),
+            ("low", "|∇ρ|", "high")
+        );
+        assert_eq!(mark, None);
+    }
 }

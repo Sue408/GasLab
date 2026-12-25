@@ -24,8 +24,9 @@ fn format_metric(
             ("max", format!("{:.2} Ma", stats.max_speed))
         }
         (SolverMode::Compressible, ViewKind::Pressure) => {
-            let p_hi = comp_pressure_kpa(stats.max_pressure);
-            ("peak", format!("{p_hi:.0} kPa"))
+            let p_lo = comp_pressure_kpa(stats.pressure_min);
+            let p_hi = comp_pressure_kpa(stats.pressure_max);
+            ("p", format!("{p_lo:.0}…{p_hi:.0} kPa"))
         }
         (SolverMode::Compressible, ViewKind::Vorticity) => {
             ("|∇ρ|", format!("{:.0}", stats.max_vort))
@@ -37,10 +38,11 @@ fn format_metric(
         }
         (_, ViewKind::Tracer) => ("smoke", format!("{:.2}", stats.max_smoke)),
         (_, ViewKind::Velocity) => ("max", format!("{:.2} m/s", stats.max_speed * domain_m)),
-        (_, ViewKind::Pressure) => (
-            "Δp",
-            format!("{:.2} Pa", low_mach_dp_pa(stats.max_pressure, domain_m)),
-        ),
+        (_, ViewKind::Pressure) => {
+            let p_lo = low_mach_dp_pa(stats.pressure_min, domain_m);
+            let p_hi = low_mach_dp_pa(stats.pressure_max, domain_m);
+            ("Δp", format!("{p_lo:+.2}…{p_hi:+.2} Pa"))
+        }
         (_, ViewKind::Vorticity) => ("peak", format!("{:.0} s⁻¹", stats.max_vort)),
         (_, ViewKind::Temperature) => {
             let t_lo = low_mach_temp_c(stats.min_temp);
@@ -331,5 +333,42 @@ fn draw_lenses_overlays(
             StrokeKind::Inside,
         );
         resp.on_hover_text("Click to swap with main viewport");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pressure_card_shows_signed_pressure_range_instead_of_mirrored_peak() {
+        let stats = SimStats {
+            max_pressure: 0.20,
+            pressure_min: -0.10,
+            pressure_max: 0.20,
+            ..Default::default()
+        };
+        let (key, value) = format_metric(ViewKind::Pressure, SolverMode::Compressible, stats, 1.0);
+        let expected = format!(
+            "{:.0}…{:.0} kPa",
+            comp_pressure_kpa(-0.10),
+            comp_pressure_kpa(0.20)
+        );
+        assert_eq!(key, "p");
+        assert_eq!(value, expected);
+        assert_ne!(
+            value,
+            format!("peak {:.0} kPa", comp_pressure_kpa(stats.max_pressure))
+        );
+
+        let low = SimStats {
+            pressure_min: -2.0,
+            pressure_max: 1.0,
+            ..Default::default()
+        };
+        let (key, value) = format_metric(ViewKind::Pressure, SolverMode::Incompressible, low, 1.0);
+        assert_eq!(key, "Δp");
+        assert!(value.contains(&format!("{:+.2}", low_mach_dp_pa(-2.0, 1.0))));
+        assert!(value.contains(&format!("{:+.2}", low_mach_dp_pa(1.0, 1.0))));
     }
 }

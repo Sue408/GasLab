@@ -159,15 +159,15 @@ fn diverging_map(val: f32, norm: f32, mid: vec3<f32>, neg_c: vec3<f32>, pos_c: v
     return select(mix(mid, pos_c, v), mix(mid, neg_c, -v), v < 0.0);
 }
 
-fn colormap_schlieren(gx: f32, gy: f32, is_light: bool) -> vec3<f32> {
-    let mag = length(vec2<f32>(gx, gy));
+fn colormap_schlieren(gx: f32, gy: f32, grad_gain: f32, is_light: bool) -> vec3<f32> {
+    let knife_x = gx * grad_gain;
+    let mag_s = length(vec2<f32>(gx, gy)) * grad_gain;
     if is_light {
         // Classic bright NASA wind-tunnel schlieren photograph: silver-paper field + dark crisp shocks
-        let paper = 0.925;
-        let knife = clamp(paper + 0.11 * tanh(gx * 0.095) - 0.82 * (1.0 - exp(-mag * 0.095)), 0.04, 0.99);
+        let knife = clamp(0.925 + 0.11 * tanh(knife_x) - 0.82 * (1.0 - exp(-mag_s)), 0.04, 0.99);
         return vec3<f32>(knife, knife * 0.996, knife * 0.986);
     }
-    let knife = clamp(0.68 + 0.14 * tanh(gx * 0.09) - 0.58 * (1.0 - exp(-mag * 0.085)), 0.03, 0.96);
+    let knife = clamp(0.68 + 0.14 * tanh(knife_x) - 0.58 * (1.0 - exp(-mag_s)), 0.03, 0.96);
     return vec3<f32>(knife * 0.94, knife * 0.97, knife);
 }
 

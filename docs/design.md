@@ -10,6 +10,8 @@
 >
 > **刚体状态与力回读**：Undo/Redo 快照保留动态刚体位姿、线速度与角速度；连续刚体运动只同步当前游标不产生历史步，拖拽实体或存在非动态差异时跳过同步；保存项目与剪贴板复制/粘贴统一经 `rest_state()` 清零速度/角速度。`ForceBalance` 异步回读每次仅消费一次（消费后标记 stale，不重复施加旧力），非有限回读拒绝并显示 toast/stderr，shape 数量减少时清零缓存尾部。拖拽期间冻结刚体角速度（旋转手柄同时冻结线速度）。
 
+> **发射器、时间与诊断口径（2026-12-25）**：One-Shot 发射器窗口（`ONE_SHOT_IGNITE_WINDOW = 0.13` 模拟秒）从该发射器的装订时间起算；放置、切换为 1-Shot、粘贴/复制时按当前 `sim_time` 装订，模拟重置归零重新装订，超窗后 UI 标记 `Fired`/变灰并提示重新装订。Supersonic 的 `sim_time` 为声学时间（顶部显示 `τ_ac`）；PIV 粒子平流使用本帧实际消费的模拟时间（`frame_step_dt * substeps`，暂停/0 子步为 0），寿命/拖尾老化与 LIC 动画使用墙钟时间（暂停冻结），其中 LIC 动画时间在重置时归零。Supersonic 速度着色使用 Mach，PIV/LIC 速度归一化使用独立的 `max_velocity = max|u|`（`SimStats` 与 `max_speed` 分离）。Pressure 诊断卡显示有符号压力范围（Supersonic 绝对 kPa、Low-Mach 相对均值的 Δp）；Schlieren 色标为定性灰度图例（|∇ρ| 越大越暗，刀口方向略不对称）；GI 仅在主视图或可见 Lenses 诊断卡中存在 Tracer 面板时计算，无消费者时跳过全部 radiance pass。
+
 > **体制切换归一化**：`BoundaryConfig::normalize_for_mode` 统一处理边界：Low-Mach 将 Mach-freestream 入口归一化为 Plenum（保留 `mach_saved` 以便切回 Supersonic 恢复 Mach），Plenum 来源保持不变；`ProjectRecipe::apply`、项目载入、`SetSolverMode`、Reset 与 Undo/Redo 均走该入口，`SetSolverMode` 同步 `projects.active.boundary`。`paint_span`/`update_port_span`/`toggle_port_kind` 保留端口 `inflow_mode`/`mach_saved`（合并冲突时 Mach 优先）。Low-Mach 下 Acoustic 发射器与工具调制模式归一到 Continuous（含剪贴板粘贴/复制；`emitters.wgsl` 亦在 Low-Mach 退化 mode 3）。Rainbow 发射器的时间派生 RGB 从 Undo/项目基线快照中剥离，实时颜色仍由 `tick_rainbow_emitters` 驱动。
 >
 > [`ui-demo.html`](./ui-demo.html) 已标记为历史原型，不是当前实现真源；当前 UI 以 `src/ui/` 为准。

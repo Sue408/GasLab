@@ -2,7 +2,7 @@
 
 更新日期：2026-12-25  
 基线：`main` @ `a095db4`（2026-12-25 00:31）；P0-01–09 已完成于分支 `fix/p0-trust-debt`（2026-12-25）。  
-验证基线：本轮本地 `cargo test --release` **150/150 通过**（19.99s）；修复 P0-01–09 后 `cargo test` **173 lib + 1 bench 通过**；修复 P1-01–06 后 **185 lib + 1 bench 通过**；修复 P1-11–17 后 `cargo test` 当前 **199 lib + 1 bench 通过**。四份只读子代理审查（求解器物理 / 应用交互 / 渲染性能 / 测试验证文档）均为静态审查，未运行 `validate` / `bench`，也未做实时交互视觉验收。
+验证基线：本轮本地 `cargo test --release` **150/150 通过**（19.99s）；修复 P0-01–09 后 `cargo test` **173 lib + 1 bench 通过**；修复 P1-01–06 后 **185 lib + 1 bench 通过**；修复 P1-11–17 后 **199 lib + 1 bench 通过**；修复 P1-08、P1-18、P1-20–24 后 `cargo test` 当前 **210 lib + 1 bench 通过**。四份只读子代理审查（求解器物理 / 应用交互 / 渲染性能 / 测试验证文档）均为静态审查，未运行 `validate` / `bench`，也未做实时交互视觉验收。
 
 ## 当前方针
 
@@ -155,10 +155,11 @@
   方向：`paint_span` 合并/重建时继承参与合并 port 的 `inflow_mode`（明确冲突规则）；`update_port_span`/`toggle_port_kind` 传入原 mode；补保留 `MachFreestream` 回归测试。  
   - **已确认解决（P0-05/06/07，2026-12-25）**：`paint_span_with_mode` 合并同 kind 端口时继承参与端口 `inflow_mode`/`mach_saved`（冲突规则 Mach 优先，`mach_saved` OR），`update_port_span`/`toggle_port_kind` 传入原 mode；`span_edit_and_toggle_preserve_inflow_mode_and_mach_saved_across_modes` 覆盖 span 编辑/kind 切换/切回 Supersonic 恢复 Mach。
 
-- [ ] **P1-08 One-Shot 发射器窗口写死且过期后永久静默无效**  
+- [x] **P1-08 One-Shot 发射器窗口写死且过期后永久静默无效**  
   位置：`compressible.wgsl:718`（0.13）、`emitters.wgsl:55`（0.25）、`emitter.rs:17`（`ONE_SHOT_IGNITE_WINDOW=0.13` 无引用）；UI `inspector.rs:520` 附近。  
   现象：运行超过窗口后新建或改为 1-Shot 的发射器两个 shader 都直接跳过，UI 仍显示 active；`sim_time` 加发射器不归零；同一“1-Shot”双模式窗口与物理语义不同（Low-Mach 恒强度发射 vs Supersonic 定向爆燃+尾部吹扫）。  
-  方向：窗口做成每发射器字段或记录起始 `sim_time`（或注入 uniform 共享常量），双模式统一；超窗后在 UI 标灰/提示。
+  方向：窗口做成每发射器字段或记录起始 `sim_time`（或注入 uniform 共享常量），双模式统一；超窗后在 UI 标灰/提示。  
+  - **完成（2026-12-25，`fix/p1-state-ui`）**：`EmitterGpu.mod_extra` 记录运行时 one-shot 起始模拟时间（不序列化、不参与配置相等比较），`ONE_SHOT_IGNITE_WINDOW=0.13` 经 `EmitterUniform.one_shot_window` 共享给两个 shader，窗口按 `sim_time - start` 双模式统一判定；放置/切换为 1-Shot/粘贴/复制时按当前 `sim_time` 装订，模拟重置归零重新装订。Inspector 超窗显示 `Fired` 与重新装订提示，overlay 过期标记变灰；补 helper、action、scene、Low-Mach 与 Supersonic GPU 超窗/晚放置回归测试。
 
 - [x] **P1-09 Low-Mach 下 Acoustic 发射器是半成品语义**  
   位置：`emitters.wgsl:49-67, 105, 156, 230`；`inspector.rs:818-835`。  
@@ -218,40 +219,46 @@
 
 ### 渲染 / 性能 / 读数
 
-- [ ] **P1-18 GI 默认开启且固定 7 个 compute pass，没有 Tracer 消费点时照样全跑**  
+- [x] **P1-18 GI 默认开启且固定 7 个 compute pass，没有 Tracer 消费点时照样全跑**  
   位置：`config.rs:295`；`app/frame.rs:436-437, 100`；`render/radiance.rs:620-673`；`radiance.wgsl:162-163, 170-199, 234-241`；`display.wgsl:210, 431, 531`；`layout.rs:110`。  
   现象：主视图切到 Velocity/Pressure/Vorticity/Temperature 或右栏不可见/不在 Lenses 页时，没有任何像素消费 GI，仍每帧执行 bake+4 级 cascade+resolve+smooth（约 2700 万次采样上限）；这些 pass 无 profiler 槽位、不进 bench。  
-  方向：`GiFrameConfig.enabled = sim.gi_enabled && (main==Tracer || (右栏可见且 Lenses 且有 Tracer 诊断卡))`；GI/PIV 纳入 profiler 或提供质量档。
+  方向：`GiFrameConfig.enabled = sim.gi_enabled && (main==Tracer || (右栏可见且 Lenses 且有 Tracer 诊断卡))`；GI/PIV 纳入 profiler 或提供质量档。  
+  - **完成（2026-12-25，`fix/p1-state-ui`）**：`gi_has_consumer` 仅在 `sim.gi_enabled` 且主视图为 Tracer，或可见 Lenses 诊断卡含 Tracer 时置 `GiFrameConfig.enabled`；无消费者时 `RadianceRenderer::encode_update` 关闭 GI display uniform 并跳过 bake/4 级 cascade/resolve/smooth，测试覆盖主视图/诊断卡/非 Lenses/关闭四类组合。profiler/bench 槽位归 P1-19，未动。
 
 - [ ] **P1-19 bench 对 Supersonic 显示路径与新渲染 pass 失明**  
   位置：`src/bin/bench/runner.rs:256-270, 351-368`；`src/gpu/profiler.rs:5-7, 213-226`；`bench-results/` 全部停在 12-24/25 凌晨。  
   现象：bench 的 panel flags 不带 `bit7=compressible` 和 tone 位，Supersonic case 实际走 Low-Mach 显示分支；调 `encode_frame_profiled(..., None, None, ..)`，GI/PIV 不执行、LIC 关闭，默认 app 每帧执行的 GI 未计入 `frame_total`；场景矩阵缺 FSI/力读数/反应/RDE/sponge；TODO 旧“默认性能已达成”数字不再代表 HEAD。  
   方向：bench 补 compressible/tone flags、gi/piv/lic 开关与 FSI/反应 case；profiler 加 GI/PIV 槽位；在 HEAD 重跑 baseline 并记录命令/HEAD/日志路径。
 
-- [ ] **P1-20 PIV 时间步用 `substeps.max(1)`，与流场脱节**  
+- [x] **P1-20 PIV 时间步用 `substeps.max(1)`，与流场脱节**  
   位置：`app/frame.rs:422-426, 286-294`；`particles.wgsl:146`。  
   现象：>120Hz（144/165/240）或 0 子步帧物理未推进，PIV 仍按一个完整步推进；144Hz 下粒子比流场快约 20%，轨迹与烟不一致。  
-  方向：传入实际消费的模拟时间 `frame_step_dt * substeps`，substeps=0 时 dt=0。
+  方向：传入实际消费的模拟时间 `frame_step_dt * substeps`，substeps=0 时 dt=0。  
+  - **完成（2026-12-25，`fix/p1-state-ui`）**：`piv_timing` 返回本帧实际消费的模拟时间 `frame_step_dt * substeps` 作为平流 `dt`（暂停或 0 子步为 0），`substeps.max(1)` 移除；`piv_timing` 单元测试覆盖 0 子步、2 子步与暂停。
 
-- [ ] **P1-21 Supersonic PIV 寿命/拖尾按声学时间，LIC 动画也慢约 6 倍**  
+- [x] **P1-21 Supersonic PIV 寿命/拖尾按声学时间，LIC 动画也慢约 6 倍**  
   位置：`app/frame.rs:293, 422-426`；`compressible.rs:55-65, 417-419`；`particles.wgsl:95-96, 146`；`particles.rs:427-428`；`display.wgsl:175-176`；`ui/mod.rs:66`。  
   现象：n=512 每帧仅约 2.7e-3 声学秒，PIV 寿命 1.6–4.8 变成 10–30 真实秒，trail 纹理长时间累积覆盖全屏；`sim_time` 驱动 LIC 波动和顶部 τ 显示也只有 Low-Mach 的 ~1/6。  
-  方向：PIV age/life 与 LIC 动画改用墙钟时间，或单独换算；至少在 UI/文档明确 Supersonic 时间语义。
+  方向：PIV age/life 与 LIC 动画改用墙钟时间，或单独换算；至少在 UI/文档明确 Supersonic 时间语义。  
+  - **完成（2026-12-25，`fix/p1-state-ui`）**：`ParticleParams.age_dt` 独立驱动 PIV 年龄/寿命（墙钟帧 dt，暂停为 0；0 子步帧仍按墙钟老化），平流仍用实际消费模拟时间；`RuntimeState.anim_time` 墙钟驱动 LIC 动画（暂停冻结、重置归零），顶部 Supersonic 时钟明确标为 `τ_ac`；`docs/design.md` 补充时间语义。
 
-- [ ] **P1-22 Supersonic Schlieren 色标与着色映射相反/不符**  
+- [x] **P1-22 Supersonic Schlieren 色标与着色映射相反/不符**  
   位置：`display_optics.wgsl:235-244`；`colorbar.rs:115-117, 306-313`。  
   现象：着色器里 ∇ρ=0 最亮（Publication 0.925 / 其余 0.68），大 |∇ρ| 两端变暗；色标却把 0 画在中间色、亮端标成 +∇ρ，按色标会读反。  
-  方向：Schlieren 改定性灰度图例（|∇ρ| 越大越暗、刀口方向略不对称），或改着色器与色标一致；补 CPU 色标表 ↔ WGSL 归一化一致性测试。
+  方向：Schlieren 改定性灰度图例（|∇ρ| 越大越暗、刀口方向略不对称），或改着色器与色标一致；补 CPU 色标表 ↔ WGSL 归一化一致性测试。  
+  - **完成（2026-12-25，`fix/p1-state-ui`）**：着色器统一走 `colormap_schlieren`（Publication 0.925 / 暗色 0.68 基底，大 |∇ρ| 变暗，刀口方向保留轻微不对称），`eval_schlieren_classic` 调用它；CPU `schlieren_knife` 与色标改为同一映射的定性灰度图例，标签 `low / |∇ρ| / high`。新增 CPU 色标表 ↔ WGSL 公式/增益/端点一致性测试。
 
-- [ ] **P1-23 Supersonic PIV/LIC 速度归一化错把 Mach 当速度**  
+- [x] **P1-23 Supersonic PIV/LIC 速度归一化错把 Mach 当速度**  
   位置：`display.wgsl:160`；`particles.wgsl:220`；`compressible.wgsl:74-94`；`reduce.wgsl:98`。  
   现象：`stats.max_speed` 在可压缩下是 Mach，而 `sample_vel` 返回以 c0 归一的速度 u；高温区 `|u|=M·sqrt(T/T0)` 可达 2.4×，速度着色/遮罩饱和或错位。  
-  方向：Supersonic 时单独归约 `max|u|` 传给 PIV/LIC，或还原 `Ma·c`。
+  方向：Supersonic 时单独归约 `max|u|` 传给 PIV/LIC，或还原 `Ma·c`。  
+  - **完成（2026-12-25，`fix/p1-state-ui`）**：`VelPartialBlock`/`SimStats` 增加独立 `max_velocity`（格子速度幅值最大值，与 Mach 的 `max_speed` 分离），PIV `max_speed` 与 LIC 速度遮罩改用 `max_velocity`；GPU 统计回归验证 `max_velocity` 匹配场速度且不同于 Mach。
 
-- [ ] **P1-24 可压缩 Pressure 诊断卡 “peak” 可能是镜像压力**  
+- [x] **P1-24 可压缩 Pressure 诊断卡 “peak” 可能是镜像压力**  
   位置：`ui/diag.rs:26-29`；`reduce.wgsl:280-284`。  
   现象：`max_pressure = max(|max_p|, |min_p|)`，膨胀/吸力主导时卡片显示场里不存在的正高压（如真实 142/30 kPa 显示成 172 kPa）。  
-  方向：stats 保留有符号 max/min 分别显示，或把 key 改成 `peak |Δp|` 并给换算后的绝对值。
+  方向：stats 保留有符号 max/min 分别显示，或把 key 改成 `peak |Δp|` 并给换算后的绝对值。  
+  - **完成（2026-12-25，`fix/p1-state-ui`）**：`SimStats` 增加有符号 `pressure_min`/`pressure_max`（Supersonic 相对环境、Low-Mach 相对均值），`max_pressure` 继续作为 `max(|min|,|max|)` 供着色/色标；Pressure 诊断卡改为显示实际压力范围（Supersonic `p lo…hi kPa`、Low-Mach `Δp lo…hi Pa`），不再镜像负压；补 reduce GPU 统计与诊断卡格式测试。
 
 ---
 

@@ -233,14 +233,7 @@ fn eval_soap_film_hdr(
 // --- Classic Knife-Edge Schlieren Optics (darkroom silver-halide / bright-field lab paper) ---
 
 fn eval_schlieren_classic(grad: vec2<f32>, grad_gain: f32, is_light: bool) -> vec3<f32> {
-    let knife_x = grad.x * grad_gain;
-    let mag_s = length(grad) * grad_gain;
-    if is_light {
-        let knife = clamp(0.925 + 0.11 * tanh(knife_x) - 0.82 * (1.0 - exp(-mag_s)), 0.04, 0.99);
-        return vec3<f32>(knife, knife * 0.996, knife * 0.986);
-    }
-    let knife = clamp(0.68 + 0.14 * tanh(knife_x) - 0.58 * (1.0 - exp(-mag_s)), 0.03, 0.96);
-    return vec3<f32>(knife * 0.94, knife * 0.97, knife);
+    return colormap_schlieren(grad.x, grad.y, grad_gain, is_light);
 }
 
 // --- Fine High-Frequency Procedural Noise for Silky Animated LIC ---
