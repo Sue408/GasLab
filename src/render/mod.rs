@@ -1,4 +1,6 @@
 pub mod bloom;
+#[cfg(test)]
+mod golden_tests;
 pub mod norm;
 pub mod panels;
 pub mod particles;
