@@ -279,8 +279,10 @@ impl ForceBalance {
         &self.cached
     }
 
+    /// Latest valid readback for display/readouts; remains available after `take()` consumes
+    /// freshness for physics, and only clears on non-finite readback or explicit reset.
     pub fn cached_force(&self, idx: usize) -> Option<SolidForceGpu> {
-        (self.fresh && idx < self.cached_count as usize).then(|| self.cached[idx])
+        (idx < self.cached_count as usize).then(|| self.cached[idx])
     }
 
     pub fn is_fresh(&self) -> bool {
@@ -360,6 +362,11 @@ mod tests {
         assert_eq!(fb.cached[3], SolidForceGpu::default());
         assert_eq!(fb.take()[2].fx, 3.0);
         assert!(!fb.is_fresh());
+        assert_eq!(
+            fb.cached_force(2).map(|f| f.fx),
+            Some(3.0),
+            "UI cached force must stay available after physics consumed the fresh readback"
+        );
         assert_eq!(
             fb.take()[2].fx,
             0.0,
