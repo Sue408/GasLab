@@ -278,6 +278,7 @@ impl App {
         }
         if reset_piv {
             self.s.sim_time = 0.0;
+            self.s.scene.rearm_one_shot_emitters();
         }
         rt.fluid.solver_mode = self.s.sim.solver_mode;
         rt.fluid.pressure_solver = self.s.sim.pressure_solver;

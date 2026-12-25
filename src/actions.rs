@@ -29,6 +29,7 @@ pub struct ActionCtx<'a> {
     pub last_paste_uv: &'a mut Option<[f32; 2]>,
     pub paste_cascade: &'a mut u32,
     pub scene_edit_pending: &'a mut bool,
+    pub sim_time: &'a mut f32,
 }
 
 fn normalize_tool_for_solver_mode(tool: &mut ToolState, mode: SolverMode) {
@@ -303,6 +304,7 @@ fn apply_scene_action(action: SceneAction, c: &mut ActionCtx<'_>) {
             {
                 c.scene.emitters[idx].set_signed_heat(1.25);
             }
+            c.scene.emitters[idx].arm_one_shot(*c.sim_time);
         }
         SceneAction::SetEmitterModFreq { idx, freq } => {
             c.scene.emitters[idx].set_mod_freq(freq);
@@ -553,7 +555,7 @@ pub fn apply_ui_action(action: UiAction, c: &mut ActionCtx<'_>) -> bool {
                         None
                     }
                 };
-                if let Some(lbl) = c.scene.paste_item(item, target_uv) {
+                if let Some(lbl) = c.scene.paste_item(item, target_uv, *c.sim_time) {
                     c.scene.normalize_for_mode(c.sim.solver_mode);
                     // Update stored clipboard position so pointer-less repeated Ctrl+V cascades too.
                     if let Some(updated) = c.scene.copy_selected() {
@@ -569,7 +571,7 @@ pub fn apply_ui_action(action: UiAction, c: &mut ActionCtx<'_>) -> bool {
         }
         UiAction::DuplicateSelection => {
             if let Some(item) = c.scene.copy_selected() {
-                if let Some(lbl) = c.scene.paste_item(item, None) {
+                if let Some(lbl) = c.scene.paste_item(item, None, *c.sim_time) {
                     c.scene.normalize_for_mode(c.sim.solver_mode);
                     keep_selection_with_active_tool(c);
                     c.history.commit_if_changed(c.scene);

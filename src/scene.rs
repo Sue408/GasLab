@@ -178,6 +178,7 @@ impl SceneObjects {
         &mut self,
         item: ClipboardItem,
         target_uv: Option<[f32; 2]>,
+        sim_time: f32,
     ) -> Option<&'static str> {
         match item {
             ClipboardItem::Solid(mut s) => {
@@ -195,6 +196,7 @@ impl SceneObjects {
                     [(cur[0] + 0.045).min(0.95), (cur[1] + 0.045).min(0.95)]
                 });
                 e.set_pos(c);
+                e.arm_one_shot(sim_time);
                 self.push_emitter(e).map(|_| "Emitter")
             }
         }
@@ -236,6 +238,13 @@ impl SceneObjects {
         self.shapes.clear();
         if matches!(self.selection, Some(Selection::Solid(_))) {
             self.selection = None;
+        }
+    }
+
+    /// Restarts one-shot trigger windows when simulation time resets to zero.
+    pub fn rearm_one_shot_emitters(&mut self) {
+        for emitter in &mut self.emitters {
+            emitter.arm_one_shot(0.0);
         }
     }
 
@@ -368,5 +377,18 @@ mod tests {
         assert!(scene.delete_selected_for_tool(ToolKind::Solid));
         assert!(scene.shapes.is_empty());
         assert!(scene.emitters.len() == 1 && scene.boundary.ports.len() == 1);
+    }
+
+    #[test]
+    fn rearm_one_shot_emitters_restarts_trigger_window_at_zero() {
+        let mut scene = SceneObjects::default();
+        let mut em = EmitterGpu::smoke([0.4, 0.5], 0.04, 0.8, [0.5, 0.5, 0.5]).with_one_shot(true);
+        em.arm_one_shot(5.0);
+        scene.push_emitter(em);
+        scene.rearm_one_shot_emitters();
+        let em = scene.emitters[0];
+        assert_eq!(em.one_shot_start(), 0.0);
+        assert!(em.is_one_shot_active(0.05));
+        assert!(em.is_one_shot_expired(0.2));
     }
 }

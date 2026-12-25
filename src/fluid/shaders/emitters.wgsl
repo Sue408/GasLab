@@ -25,6 +25,7 @@ struct EmitterGpu {
     color_rate: vec4<f32>, // oklab_L, oklab_a, oklab_b, matter_rate (0..2.5)
     geom_heat: vec4<f32>,  // radius_uv, matter_kind (0=none,1=smoke,2=fuel), signed_heat (-3..+3), active
     mod_ctrl: vec4<f32>,   // mod_mode (0=const,1=one_shot,2=pulse,3=acoustic), freq, phase_turns, duty
+    mod_extra: vec4<f32>,  // one_shot_start_sim_time, reserved x3
 };
 
 struct EmitterUniform {
@@ -33,7 +34,7 @@ struct EmitterUniform {
     dt: f32,
     count: u32,
     sim_time: f32,
-    _pad0: u32,
+    one_shot_window: f32,
     _pad1: u32,
     _pad2: u32,
     emitters: array<EmitterGpu, 32>,
@@ -52,7 +53,8 @@ fn emitter_mod_gain(e: EmitterGpu) -> f32 {
     }
     let mode = u32(round(max(e.mod_ctrl.x, 0.0)));
     if mode == 1u {
-        return select(0.0, 1.0, em.sim_time <= 0.25);
+        let elapsed = em.sim_time - e.mod_extra.x;
+        return select(0.0, 1.0, elapsed >= 0.0 && elapsed < em.one_shot_window);
     }
     if mode == 2u {
         let freq = max(e.mod_ctrl.y, 0.15);

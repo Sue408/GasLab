@@ -6,10 +6,10 @@ use crate::fluid::fields::{GridDims, SourceUniform, srgb_to_oklab};
 
 #[test]
 fn emitter_uniform_matches_wgsl_layout_and_drag_rules() {
-    assert_eq!(std::mem::size_of::<EmitterGpu>(), 64);
+    assert_eq!(std::mem::size_of::<EmitterGpu>(), 80);
     assert_eq!(
         std::mem::size_of::<EmitterUniform>(),
-        32 + MAX_EMITTERS * 64
+        32 + MAX_EMITTERS * 80
     );
 
     let passive = EmitterGpu::from_drag(
@@ -415,5 +415,73 @@ fn pulsed_emitter_modulates_on_and_off_in_low_mach() {
     assert!(
         max_on > 0.35,
         "pulsed emitter must fire vigorously during on-duty phase: max_on={max_on:.4}"
+    );
+}
+
+#[test]
+fn one_shot_window_arms_from_placement_time_and_expires() {
+    let mut em = EmitterGpu::smoke([0.4, 0.5], 0.04, 0.8, [0.5, 0.5, 0.5]).with_one_shot(true);
+    assert_eq!(em.one_shot_start(), 0.0);
+    em.arm_one_shot(5.0);
+    assert_eq!(em.one_shot_start(), 5.0);
+    assert!(em.is_one_shot_active(5.05));
+    assert!(!em.is_one_shot_expired(5.05));
+    assert!(!em.is_one_shot_active(5.20));
+    assert!(em.is_one_shot_expired(5.20));
+    em.arm_one_shot(0.0);
+    assert!(em.is_one_shot_active(0.13 - 1e-4));
+    assert!(em.is_one_shot_expired(crate::fluid::emitter::ONE_SHOT_IGNITE_WINDOW));
+    assert!(!em.is_one_shot_expired(0.0));
+}
+
+#[test]
+fn one_shot_emitter_fires_after_placing_it_late_in_low_mach() {
+    let (device, queue) = create_headless_device();
+    let dims = GridDims::new(64, 64);
+    let mut fluid = GpuFluid::new(&device, dims);
+    fluid.pressure_solver = PressureSolverKind::Multigrid;
+
+    let cyan = srgb_to_oklab([98.0 / 255.0, 234.0 / 255.0, 211.0 / 255.0]);
+    let mut em = EmitterGpu::smoke([0.45, 0.50], 0.05, 1.0, cyan).with_one_shot(true);
+    em.arm_one_shot(5.0);
+
+    // Late placement after sim time already exceeded the old hard-coded 0.25 window.
+    let mut enc = device.create_command_encoder(&Default::default());
+    fluid.write_emitter_uniform_at(&queue, FIXED_DT, 5.30, &[em]);
+    fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.0, 0.0, SourceUniform::default());
+    for _ in 0..12 {
+        fluid.encode_step(&mut enc, 0.0, 0.0, false);
+    }
+    queue.submit(std::iter::once(enc.finish()));
+    let late: Vec<[f32; 4]> = readback_vec(
+        &device,
+        &queue,
+        fluid.buffers.tracer.read(),
+        dims.tracer_cells(),
+    );
+    let late_max = late.iter().fold(0.0_f32, |m, c| m.max(c[3]));
+    assert!(
+        late_max < 1e-4,
+        "expired one-shot must stay silent: late_max={late_max:.6}"
+    );
+
+    // Inside the window measured from its own arming time it fires normally.
+    let mut enc = device.create_command_encoder(&Default::default());
+    fluid.write_emitter_uniform_at(&queue, FIXED_DT, 5.05, &[em]);
+    fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.0, 0.0, SourceUniform::default());
+    for _ in 0..12 {
+        fluid.encode_step(&mut enc, 0.0, 0.0, false);
+    }
+    queue.submit(std::iter::once(enc.finish()));
+    let early: Vec<[f32; 4]> = readback_vec(
+        &device,
+        &queue,
+        fluid.buffers.tracer.read(),
+        dims.tracer_cells(),
+    );
+    let early_max = early.iter().fold(0.0_f32, |m, c| m.max(c[3]));
+    assert!(
+        early_max > 0.25,
+        "newly placed one-shot must fire inside its own window: early_max={early_max:.4}"
     );
 }

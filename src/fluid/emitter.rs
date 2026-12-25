@@ -14,7 +14,8 @@ pub const MAX_JET_POWER: f32 = 2.5;
 pub const MAX_MOD_FREQ: f32 = 12.0;
 pub const EMITTER_RADIUS_UV_MIN: f32 = 0.008;
 pub const EMITTER_RADIUS_UV_MAX: f32 = 0.16;
-/// Acoustic-time window during which a one-shot pre-detonator fires after start/reset.
+/// Simulation-time window during which a one-shot emitter fires after arming (placement,
+/// mode change, or simulation reset).
 pub const ONE_SHOT_IGNITE_WINDOW: f32 = 0.13;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -92,11 +93,11 @@ impl ThermalMode {
     }
 }
 
-/// GPU-ready orthogonal 3-channel interior emitter (64 bytes, 16-byte aligned).
+/// GPU-ready orthogonal 3-channel interior emitter (80 bytes, 16-byte aligned).
 /// Channels combine freely: Matter (None/Smoke/Fuel) x Thermal (Off/Heat/Cool) x Jet (0..MAX_JET_POWER),
 /// with optional time modulation (`mod_ctrl`: Continuous / One-Shot / Pulse / Acoustic Sine).
 #[repr(C)]
-#[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable, Default, Serialize, Deserialize)]
 pub struct EmitterGpu {
     /// `[cx, cy, jet_vx, jet_vy]`: jet vector length = jet power in `[0, MAX_JET_POWER]`.
     pub pos_dir: [f32; 4],
@@ -107,6 +108,18 @@ pub struct EmitterGpu {
     /// `[mod_mode (0=const,1=one_shot,2=pulse,3=acoustic), freq, phase_turns (0..1), duty (0.05..0.95)]`.
     #[serde(default)]
     pub mod_ctrl: [f32; 4],
+    /// Runtime-only `[one_shot_start_sim_time, 0, 0, 0]`; excluded from serialized projects.
+    #[serde(skip)]
+    pub mod_extra: [f32; 4],
+}
+
+impl PartialEq for EmitterGpu {
+    fn eq(&self, other: &Self) -> bool {
+        self.pos_dir == other.pos_dir
+            && self.color_rate == other.color_rate
+            && self.geom_heat == other.geom_heat
+            && self.mod_ctrl == other.mod_ctrl
+    }
 }
 
 impl EmitterGpu {
@@ -116,6 +129,7 @@ impl EmitterGpu {
             color_rate: [0.0; 4],
             geom_heat: [0.0; 4],
             mod_ctrl: [0.0; 4],
+            mod_extra: [0.0; 4],
         }
     }
 
@@ -154,6 +168,7 @@ impl EmitterGpu {
                 1.0,
             ],
             mod_ctrl: [0.0, 2.0, 0.0, 0.30],
+            mod_extra: [0.0; 4],
         }
     }
 
@@ -312,6 +327,25 @@ impl EmitterGpu {
     }
     pub fn is_acoustic(self) -> bool {
         self.mod_mode() == EmitterModMode::Acoustic
+    }
+    pub fn one_shot_start(self) -> f32 {
+        self.mod_extra[0]
+    }
+    /// Stamps the trigger start time when the emitter is currently in One-Shot mode.
+    pub fn arm_one_shot(&mut self, sim_time: f32) {
+        if self.is_one_shot() {
+            self.mod_extra[0] = sim_time.max(0.0);
+        }
+    }
+    pub fn one_shot_elapsed(self, sim_time: f32) -> f32 {
+        sim_time - self.mod_extra[0]
+    }
+    pub fn is_one_shot_active(self, sim_time: f32) -> bool {
+        let elapsed = self.one_shot_elapsed(sim_time);
+        self.is_one_shot() && (0.0..ONE_SHOT_IGNITE_WINDOW).contains(&elapsed)
+    }
+    pub fn is_one_shot_expired(self, sim_time: f32) -> bool {
+        self.is_one_shot() && self.one_shot_elapsed(sim_time) >= ONE_SHOT_IGNITE_WINDOW
     }
 
     /// Keeps snapshot/project comparisons stable while a rainbow emitter's RGB changes each frame.
@@ -618,7 +652,7 @@ pub struct EmitterUniform {
     pub dt: f32,
     pub count: u32,
     pub sim_time: f32,
-    pub _pad0: u32,
+    pub one_shot_window: f32,
     pub _pad1: u32,
     pub _pad2: u32,
     pub emitters: [EmitterGpu; MAX_EMITTERS],
@@ -632,7 +666,7 @@ impl Default for EmitterUniform {
             dt: 1.0 / 120.0,
             count: 0,
             sim_time: 0.0,
-            _pad0: 0,
+            one_shot_window: ONE_SHOT_IGNITE_WINDOW,
             _pad1: 0,
             _pad2: 0,
             emitters: [EmitterGpu::none(); MAX_EMITTERS],
@@ -664,7 +698,7 @@ impl EmitterUniform {
             dt,
             count: emitters.len() as u32,
             sim_time,
-            _pad0: 0,
+            one_shot_window: ONE_SHOT_IGNITE_WINDOW,
             _pad1: 0,
             _pad2: 0,
             emitters: [EmitterGpu::none(); MAX_EMITTERS],

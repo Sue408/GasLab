@@ -569,7 +569,7 @@ pub fn draw_emitter_create_cards(
         });
         let hint = match trig_active {
             EmitterModMode::Continuous => "Steady output while running.",
-            EmitterModMode::OneShot => "Fires once on start/reset, then turns off (RDE starter).",
+            EmitterModMode::OneShot => "Fires once for 0.13 s after placement (RDE starter).",
             EmitterModMode::Pulse => "Periodic on/off bursts (vortex rings / PDE spark).",
             EmitterModMode::Acoustic => "",
         };
@@ -620,7 +620,13 @@ pub fn draw_selected_emitter(
     if !em.is_active() {
         return;
     }
-    let summary = em.summary_label();
+    let summary_base = em.summary_label();
+    let expired = em.is_one_shot_expired(time_sec);
+    let summary = if expired {
+        format!("{summary_base} · Fired")
+    } else {
+        summary_base
+    };
 
     surface_card(ui, pal, "Selected Emitter", Some(&summary), |ui| {
         let w3 = (ui.available_width() - 12.0) / 3.0;
@@ -829,8 +835,11 @@ pub fn draw_selected_emitter(
             });
             let trig_hint = match trig_active {
                 EmitterModMode::Continuous => "Steady output while running (all active channels).",
+                EmitterModMode::OneShot if expired => {
+                    "Trigger window elapsed. Toggle trigger mode to re-arm."
+                }
                 EmitterModMode::OneShot => {
-                    "Single pulse at start/reset, then turns off (RDE starter)."
+                    "Fires for 0.13 s after placement or mode change, then turns off (RDE starter)."
                 }
                 EmitterModMode::Pulse => {
                     "Repeats on/off bursts by Frequency & Duty (PDE / vortex rings)."

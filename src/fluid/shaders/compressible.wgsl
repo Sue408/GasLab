@@ -41,6 +41,7 @@ struct EmitterGpu {
     color_rate: vec4<f32>,
     geom_heat: vec4<f32>,
     mod_ctrl: vec4<f32>,
+    mod_extra: vec4<f32>,  // one_shot_start_sim_time, reserved x3
 };
 struct EmitterUniform {
     vel_n: u32,
@@ -48,7 +49,7 @@ struct EmitterUniform {
     dt: f32,
     count: u32,
     sim_time: f32,
-    _pad0: u32,
+    one_shot_window: f32,
     _pad1: u32,
     _pad2: u32,
     emitters: array<EmitterGpu, 32>,
@@ -830,7 +831,8 @@ fn euler_apply_emitters(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
         let mod_mode = u32(round(max(e.mod_ctrl.x, 0.0)));
         let is_one_shot = mod_mode == 1u;
-        if is_one_shot && em_u.sim_time > 0.13 {
+        let one_shot_elapsed = em_u.sim_time - e.mod_extra.x;
+        if is_one_shot && (one_shot_elapsed < 0.0 || one_shot_elapsed >= em_u.one_shot_window) {
             continue;
         }
         if mod_mode == 2u {

@@ -1200,3 +1200,33 @@ fn pasting_clipboard_type_with_incompatible_tool_switches_to_select() {
         session.scene.selection
     );
 }
+
+#[test]
+fn one_shot_mode_change_and_paste_arm_from_current_sim_time() {
+    let mut session = crate::session::AppSession {
+        sim_time: 5.0,
+        ..Default::default()
+    };
+    let mut em = EmitterGpu::smoke([0.4, 0.5], 0.04, 0.8, [0.5, 0.5, 0.5]);
+    em.arm_one_shot(0.0);
+    session.scene.push_emitter(em);
+    apply_ui_action(
+        UiAction::Scene(SceneAction::SetEmitterModMode {
+            idx: 0,
+            mode: EmitterModMode::OneShot,
+        }),
+        &mut session.action_ctx(),
+    );
+    let em = session.scene.emitters[0];
+    assert!(em.is_one_shot());
+    assert_eq!(em.one_shot_start(), 5.0);
+    assert!(em.is_one_shot_active(5.05));
+    assert!(em.is_one_shot_expired(5.20));
+
+    session.sim_time = 9.0;
+    session.clipboard = Some(crate::scene::ClipboardItem::Emitter(em));
+    apply_ui_action(UiAction::PasteClipboard, &mut session.action_ctx());
+    let pasted = *session.scene.emitters.last().unwrap();
+    assert_eq!(pasted.one_shot_start(), 9.0);
+    assert!(pasted.is_one_shot_active(9.05));
+}

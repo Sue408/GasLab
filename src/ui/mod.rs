@@ -84,6 +84,7 @@ pub fn build_ui(
         hovered_emitter,
         scene_tool,
         ui_state.clean_view,
+        time_sec,
     );
     overlays::draw_dynamic_solid_markers(
         ctx,

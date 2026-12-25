@@ -145,6 +145,7 @@ impl CanvasInputState {
         em.set_mod_freq(tool.emitter_mod_freq);
         em.set_mod_phase_deg(tool.emitter_mod_phase_deg);
         em.set_mod_duty(tool.emitter_mod_duty);
+        em.arm_one_shot(time_sec);
         Some(em)
     }
 

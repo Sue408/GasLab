@@ -1072,3 +1072,46 @@ fn auto_cycling_pulse_detonation_fires_multiple_distinct_blasts() {
         "auto-cycling PDE must fire blast 1, refill cold fuel, and fire blast 2: b1={cycle1_peak_burn:.2}, refill_fuel={refill_peak_fuel:.2}, b2={cycle2_peak_burn:.2}"
     );
 }
+
+#[test]
+fn compressible_one_shot_emitter_fires_after_placing_it_late_and_expires() {
+    let (device, queue) = create_headless_device();
+    let dims = GridDims::new(64, 64);
+
+    let run = |sim_time: f32| -> f32 {
+        let mut fluid = GpuFluid::new(&device, dims);
+        fluid.solver_mode = SolverMode::Compressible;
+        fluid.boundary = BoundaryConfig::closed();
+        fluid.write_boundary_uniform(&queue, None, None);
+        fluid.write_solid_uniform(&queue, 0.02, &[], None);
+        let mut ign =
+            super::emitter::EmitterGpu::one_shot_igniter([0.50, 0.50], [1.0, 0.0], 0.06, 2.4);
+        ign.arm_one_shot(5.0);
+        let step_dt = fluid.step_dt();
+        fluid.write_emitter_uniform_at(&queue, step_dt, sim_time, &[ign]);
+        fluid.write_step_uniforms(&queue, step_dt, 0.0, 0.0, 0.0, SourceUniform::default());
+        let mut enc = device.create_command_encoder(&Default::default());
+        for _ in 0..8 {
+            fluid.encode_step(&mut enc, 0.0, 0.0, false);
+        }
+        queue.submit(std::iter::once(enc.finish()));
+        let temp: Vec<[f32; 4]> = readback_vec(
+            &device,
+            &queue,
+            fluid.buffers.temperature.read(),
+            dims.vel_cells(),
+        );
+        temp.iter().fold(0.0_f32, |m, c| m.max(c[0]))
+    };
+
+    let late = run(5.30);
+    let early = run(5.05);
+    assert!(
+        late < 1e-4,
+        "expired compressible one-shot must stay silent after old 0.13 window: late={late:.6}"
+    );
+    assert!(
+        early > 0.5,
+        "late-placed compressible one-shot must fire inside its own window: early={early:.4}"
+    );
+}

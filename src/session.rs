@@ -122,6 +122,7 @@ impl AppSession {
             last_paste_uv: &mut self.last_paste_uv,
             paste_cascade: &mut self.paste_cascade,
             scene_edit_pending: &mut self.scene_edit_pending,
+            sim_time: &mut self.sim_time,
         }
     }
 

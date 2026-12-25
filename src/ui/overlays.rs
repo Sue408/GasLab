@@ -61,6 +61,7 @@ fn paint_arrowhead(
     ));
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_single_emitter(
     painter: &Painter,
     sim: egui::Rect,
@@ -69,6 +70,7 @@ fn draw_single_emitter(
     is_selected: bool,
     is_hovered: bool,
     tool_active: bool,
+    expired: bool,
 ) {
     if !e.is_active() {
         return;
@@ -76,16 +78,25 @@ fn draw_single_emitter(
     let [u, v] = e.pos();
     let center = pos2(sim.min.x + u * sim.width(), sim.min.y + v * sim.height());
     let radius = (e.radius_uv() * sim.width()).max(6.0);
-    let [r, g, b] = emitter_rgb(e);
+    let [r, g, b] = if expired {
+        [148, 163, 184]
+    } else {
+        emitter_rgb(e)
+    };
     let interactive = is_preview || is_selected || is_hovered || tool_active;
 
     if !interactive {
         // Understated scientific instrument reticle in observation mode: zero disc wash,
         // subtle thin ring + tiny center core + crisp miniature directional arrow.
-        let ring_col =
-            Color32::from_rgba_unmultiplied(r, g, b, if e.is_one_shot() { 95 } else { 118 });
-        let core_col =
-            Color32::from_rgba_unmultiplied(r, g, b, if e.is_one_shot() { 145 } else { 175 });
+        let (ring_a, core_a) = if expired {
+            (58, 88)
+        } else if e.is_one_shot() {
+            (95, 145)
+        } else {
+            (118, 175)
+        };
+        let ring_col = Color32::from_rgba_unmultiplied(r, g, b, ring_a);
+        let core_col = Color32::from_rgba_unmultiplied(r, g, b, core_a);
         let tr = radius.min(14.0);
         if e.is_one_shot() || e.is_pulsed() {
             paint_dashed_circle(painter, center, tr, Stroke::new(1.0, ring_col));
@@ -235,6 +246,7 @@ pub fn draw_emitter_overlays(
     hovered_idx: Option<usize>,
     emitter_tool_active: bool,
     clean_view: bool,
+    time_sec: f32,
 ) {
     if (clean_view && preview.is_none()) || (emitters.is_empty() && preview.is_none()) {
         return;
@@ -258,11 +270,12 @@ pub fn draw_emitter_overlays(
                         selected_idx == Some(idx),
                         hovered_idx == Some(idx),
                         emitter_tool_active,
+                        e.is_one_shot_expired(time_sec),
                     );
                 }
             }
             if let Some(p) = preview {
-                draw_single_emitter(&painter, sim, p, true, false, false, true);
+                draw_single_emitter(&painter, sim, p, true, false, false, true, false);
             }
         });
 }
