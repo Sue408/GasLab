@@ -469,3 +469,13 @@ GUI 与交互已按 [`ui-demo.html`](./ui-demo.html) 确定：5 视图（主视�
 | 高清 `1024 / 2048`（单步） | MG (`9 lvls x 4 V`) | 1 | 3.952 / 4.007 | 2.822 | 0.317 | 0.009 | 4.281 / 4.342 | `0.00308 / 0.00011` |
 
 > 关键优化验证：首次实测发现 `4x4` 最粗层的 48 次红黑 dispatch barrier 造成明显小网格启动开销；将其合并为单 workgroup 共享内存求解（`mg_solve_coarsest`，数学等价）后，默认 `512 / 1024`（2 substeps）GPU 总帧时由 `3.891 ms` 降至 `3.111 ms`，且单步 MG (`0.965 ms`) 已快于 64 轮 RB-SOR (`1.000 ms`)，同时将 RMS 散度残差降低了约 **3,100 倍**。
+
+
+## 10. P2 清理与硬编码上限（2026-12-25，`fix/p2-cleanup`）
+
+- **显示归一化**：`src/render/norm.rs` 是色标与面板着色器共享的下限来源，经 `// __DISPLAY_NORMS__` 注入 `display_colormaps.wgsl`。下限：可压温度 0.5、Low-Mach 速度 0.25、压力 0.05、涡量 1.0、温度 0.5；可压速度色标上限 Mach 2.6。诊断卡（Lenses）显示场实测极值，Pressure 仍按 P1-24 显示有符号范围，不套用显示下限。
+- **渲染上限**：GI media 网格 `MEDIA_DIM = 256²`（薄于 1/256 的特征不在 GI 中解析）；PIV trail 纹理 `TRAIL_RES = 1024²`；HDR/Bloom 目标边长上限 `MAX_HDR_DIM = 2048`（超限时控制台打印一次并在应用内 toast 提示，Display 面板常驻标注）。Publication 风格按设计跳过 HDR/Bloom，`CanvasStyle::supports_bloom()` 为单一判据，其 Bloom 滑杆禁用并说明。
+- **刚体常量**（`src/fluid/rigid_body.rs`，仅在 solver 归一化单位下）：`CONTOUR_SAMPLES=24`、`WALL_MARGIN=0.012`、`CONTACT_RESTITUTION=0.58`、`LINEAR_DAMP_RATE=0.16`、`ANGULAR_DAMP_RATE=0.30`、`MAX_LIN_ACCEL=240`、`MAX_ANG_ACCEL=480`、`CONTACT_ITERS=3`；其中加速度/接触/阻尼常量在 Motion 卡与代码注释中可见。
+- **发射器调制**：Rust 与两个发射器 shader 共用 `MOD_FREQ_MIN=0.15`、`MOD_FREQ_MAX=12`、`MOD_FREQ_DEFAULT=2.0`、`MOD_DUTY_MIN=0.05`、`MOD_DUTY_MAX=0.95`、`MOD_DUTY_DEFAULT=0.30`（声学默认 6.0 Hz）；常量与归一化函数经 `// __EMITTER_MOD_CONSTS__` 注入 `emitters.wgsl` 与 `compressible.wgsl`。
+- **气动力轮廓积分**：`forces.wgsl` 对落域外/落入相邻固体的跳过采样记 0 权重，按 `128 / valid_count` 归一化剩余轮廓；全有效时与原值一致（`validate --cases aero,fsi` 复测不变）。
+- **其他**：`FlowDiagnostics` 用 `max_velocity` 计算特征速度（不再把可压 Mach 当速度）；窗口失焦清空 `ModifiersState`；profiler `paused_reduce` 不再累加陈旧子步槽位；`validate --cases dmr` 明确标为未运行阻塞项。

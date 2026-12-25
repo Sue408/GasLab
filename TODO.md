@@ -2,7 +2,7 @@
 
 更新日期：2026-12-25  
 基线：`main` @ `a095db4`（2026-12-25 00:31）；P0-01–09 已完成于分支 `fix/p0-trust-debt`（2026-12-25）。  
-验证基线：本轮本地 `cargo test --release` **150/150 通过**（19.99s）；修复 P0-01–09 后 `cargo test` **173 lib + 1 bench 通过**；修复 P1-01–06 后 **185 lib + 1 bench 通过**；修复 P1-11–17 后 **199 lib + 1 bench 通过**；修复 P1-08、P1-18、P1-20–24 后 **210 lib + 1 bench 通过**；P1-19 完成并新增 bench 回归后 `cargo test` 当前 **210 lib + 2 bench 通过**。四份只读子代理审查（求解器物理 / 应用交互 / 渲染性能 / 测试验证文档）均为静态审查，未运行 `validate` / `bench`，也未做实时交互视觉验收。
+验证基线：本轮本地 `cargo test --release` **150/150 通过**（19.99s）；修复 P0-01–09 后 `cargo test` **173 lib + 1 bench 通过**；修复 P1-01–06 后 **185 lib + 1 bench 通过**；修复 P1-11–17 后 **199 lib + 1 bench 通过**；修复 P1-08、P1-18、P1-20–24 后 **210 lib + 1 bench 通过**；P1-19 完成并新增 bench 回归后 **210 lib + 2 bench 通过**；P2-01–08、P2-10–11 完成于分支 `fix/p2-cleanup` 后 `cargo test` 当前 **218 lib + 2 bench 通过**（另重跑 `validate --cases aero,fsi` 确认力积分未回归）。四份只读子代理审查（求解器物理 / 应用交互 / 渲染性能 / 测试验证文档）均为静态审查，未运行 `validate` / `bench`，也未做实时交互视觉验收。
 
 ## 当前方针
 
@@ -265,17 +265,26 @@
 
 ## 三、P2 · 清理与小问题（顺手修）
 
-- [ ] **P2-01 色标与着色器归一化下限不一致**：可压温度 shader `max(...,0.5)`（`display.wgsl:634`）vs 色标 `0.25`（`colorbar.rs:119`）；Low-Mach 速度/压力色标钳到 `0.25/0.05`（`colorbar.rs:128,137`），`diag.rs:39-43` 用未钳制值。统一共用 norm 函数。
-- [ ] **P2-02 滑块/Prompt 焦点小问题**：`Focused(false)` 不清 `ModifiersState`（`app.rs:171-173, 222`）；`PendingClears::reset_all` 全仓无位置 true（`actions.rs:607, 617-624`）；`actions.rs:647-655` boundaries/emitters 分支不置 `any`。
-- [ ] **P2-03 profiler `paused_reduce` 未跳过子步循环**：`profiler.rs:157-164, 205-211` 会把陈旧槽位累加进 `sim_total`。
-- [ ] **P2-04 静默上限/硬编码**：`MEDIA_DIM=256`（`radiance.rs:5`，薄壁 <1/256 在 GI 里消失）、`TRAIL_RES=1024`（`particles.rs:8`）、bloom 2048 只 stdout 一次（`bloom.rs:253-264`）；`MAX_LIN_ACCEL 240 / MAX_ANG_ACCEL 480 / CONTACT_RESTITUTION 0.58 / 阻尼 / WALL_MARGIN 0.012 / CONTOUR_SAMPLES 24 / CONTACT_ITERS 3` 都没有 UI/说明（`force_gain` 已随 P0-04 删除）。
-- [ ] **P2-05 死字段/注释与实现不符**：`PanelUniform.flags` bit8 `chamber_light` 未读（`input.rs:94`、`display.wgsl:11-13`）；`GiFrameConfig.is_light` 只打包未消费（`radiance.rs:17, 600`、`radiance_bake.wgsl:86`）；`emitters.wgsl`/`compressible.wgsl` 默认频率 0.15/duty 与 Rust `mod_freq=2.0/mod_duty=0.30` 分叉（`emitter.rs:315-334`、`emitters.wgsl:58-59`、`compressible.wgsl:722-723`）；`euler_apply_sources` 对非改动格也回写夹断（`compressible.wgsl:689-690`）；One-Shot 延迟注释与实现不符（`compressible.wgsl:770-771`）。
-- [ ] **P2-06 静默采样丢弃/夹断**：`forces.wgsl:219-224` 轮廓采样落域外/墙抗锯齿带直接 return 0 不归一，贴墙/尖前缘会缺一段积分产生净伪力；`emitter.rs:197, 242` 的 `signed_heat` / `cold_fuel_jet` 下限 0.1、`set_mod_freq` 下限 0.15 静默抬高；`presets.rs:476, 503, 515, 533, 561` 的 `PresetScene::incomp` 命名与 Supersonic 预设混用。
-- [ ] **P2-07 Publication 风格下 Bloom 滑杆无效但仍可拖**：`ui/mod.rs:171`、`display.wgsl:506-538` 早退，`display_tab.rs:229-239` 滑杆未禁用/说明。
-- [ ] **P2-08 读数/字段语义重载**：`reduce.wgsl:98, 113, 179, 280-307` 的 `max_speed←Mach`、`max_vort←|∇ρ|` 等按模式变；`scales.rs:141, 170` 的 `FlowDiagnostics` 仍把 `max_speed` 当速度算 Re/Ri（当前 UI 在 Supersonic 隐藏）；`diag.rs` 的 smoke / |∇ρ| 无量纲卡片缺 `(sim)` 标注。
-- [ ] **P2-09 LIC 成本高且无档位**：`display.wgsl:157-197, 650-653` 每像素 9×2 次 `sample_vel`；默认关闭（`config.rs:288`），开启后无 profiler 槽位/半分辨率档。
-- [ ] **P2-10 验证工具小项**：`validate --cases dmr`（`validate.rs`）是退出码 0 的纯打印 no-op，应在输出/help 标明“未运行阻塞项”（`validate.rs` 与 `cases_wedge.rs` 的 `probe_x` 双真源已在 P0-08 修复）；`.gitignore` 只有 `/target`、`/bench-results/`、`*.log`，`projects/*.gaslab` 未忽略；仓库无 `README.md`。
-- [ ] **P2-11 f16 测试静默跳过**：`render/tests.rs:400-402` 在无 `SHADER_F16` 适配器上直接 `return` 记为通过，没有 skip 报告。
+- [x] **P2-01 色标与着色器归一化下限不一致**：可压温度 shader `max(...,0.5)`（`display.wgsl:634`）vs 色标 `0.25`（`colorbar.rs:119`）；Low-Mach 速度/压力色标钳到 `0.25/0.05`（`colorbar.rs:128,137`），`diag.rs:39-43` 用未钳制值。统一共用 norm 函数。
+  - **完成（2026-12-25，`fix/p2-cleanup` @ `c36ad38`）**：新增 `src/render/norm.rs` 作为唯一下限来源，经 `// __DISPLAY_NORMS__` 注入 `display_colormaps.wgsl`：可压温度下限统一为 0.5，Low-Mach 速度 0.25 / 压力 0.05 / 涡量 1.0 / 温度 0.5，Mach 上限 2.6；`colorbar_ticks` 与 `display.wgsl` / `display_optics.wgsl` 共用同一函数/常量。诊断卡保留实测物理极值（Pressure 仍按 P1-24 显示有符号范围），不走色标下限；补 norm 单测与 shader 字符串一致性测试。
+- [x] **P2-02 滑块/Prompt 焦点小问题**：`Focused(false)` 不清 `ModifiersState`（`app.rs:171-173, 222`）；`PendingClears::reset_all` 全仓无位置 true（`actions.rs:607, 617-624`）；`actions.rs:647-655` boundaries/emitters 分支不置 `any`。
+  - **完成（2026-12-25，`fix/p2-cleanup` @ `976ca44`）**：`WindowEvent::Focused(false)` 改走 `AppSession::on_focus_lost()`，清空 `ModifiersState` 并取消指针/拖拽状态；删除无调用方的 `PendingClears::reset_all`；boundaries/emitters 清理分支设置 `any = true`，确保随后触发 reduce/stats 回读。补焦点丢失回归测试。
+- [x] **P2-03 profiler `paused_reduce` 未跳过子步循环**：`profiler.rs:157-164, 205-211` 会把陈旧槽位累加进 `sim_total`。
+  - **完成（2026-12-25，`fix/p2-cleanup` @ `976ca44`）**：时间码解析拆为纯函数 `decode_frame_timings`，`paused_reduce` 为真时只读取 step 0 的 cleanup/stats 槽位并跳过子步循环；补陈旧子步槽位不累加与活动帧槽位求和单测。
+- [x] **P2-04 静默上限/硬编码**：`MEDIA_DIM=256`（`radiance.rs:5`，薄壁 <1/256 在 GI 里消失）、`TRAIL_RES=1024`（`particles.rs:8`）、bloom 2048 只 stdout 一次（`bloom.rs:253-264`）；`MAX_LIN_ACCEL 240 / MAX_ANG_ACCEL 480 / CONTACT_RESTITUTION 0.58 / 阻尼 / WALL_MARGIN 0.012 / CONTOUR_SAMPLES 24 / CONTACT_ITERS 3` 都没有 UI/说明（`force_gain` 已随 P0-04 删除）。
+  - **完成（2026-12-25，`fix/p2-cleanup` @ `2842ec6`）**：数值不改，只做具名、说明与告警：`MEDIA_DIM` / `TRAIL_RES` / `MAX_HDR_DIM` 改为公开文档常量，Display 面板分别标注 GI 256² 网格、PIV 1024² trail、HDR/Bloom 2048 px 上限；`BloomPipeline` 新增 `cap_warning()`，超限时经 `Renderer::bloom_cap_warning()` 在应用内弹 toast（stdout 仍只打印一次）；刚体加速度/接触/阻尼/边界余量常量公开加文档注释，并在 Motion 卡显示限制行；`docs/design.md` 补上限表。
+- [x] **P2-05 死字段/注释与实现不符**：`PanelUniform.flags` bit8 `chamber_light` 未读（`input.rs:94`、`display.wgsl:11-13`）；`GiFrameConfig.is_light` 只打包未消费（`radiance.rs:17, 600`、`radiance_bake.wgsl:86`）；`emitters.wgsl`/`compressible.wgsl` 默认频率 0.15/duty 与 Rust `mod_freq=2.0/mod_duty=0.30` 分叉（`emitter.rs:315-334`、`emitters.wgsl:58-59`、`compressible.wgsl:722-723`）；`euler_apply_sources` 对非改动格也回写夹断（`compressible.wgsl:689-690`）；One-Shot 延迟注释与实现不符（`compressible.wgsl:770-771`）。
+  - **完成（2026-12-25，`fix/p2-cleanup` @ `2842ec6`）**：删除 `panel_flags` 未读 bit8/`chamber_light` 参数与 `GiFrameConfig.is_light` 打包字段；发射器调制频率/占空比默认值与上下界收敛到 `emitter.rs` 常量并经 `// __EMITTER_MOD_CONSTS__` 注入 `emitters.wgsl` 与 `compressible.wgsl`，Rust `mod_freq`/`mod_duty` 共用同一归一化函数；鼠标源 `euler_apply_sources` 仅在状态实际变化时夹断回写；One-Shot 注释改为按已装订起始时间的窗口语义。补 emitter 单源回归测试。
+- [x] **P2-06 静默采样丢弃/夹断**：`forces.wgsl:219-224` 轮廓采样落域外/墙抗锯齿带直接 return 0 不归一，贴墙/尖前缘会缺一段积分产生净伪力；`emitter.rs:197, 242` 的 `signed_heat` / `cold_fuel_jet` 下限 0.1、`set_mod_freq` 下限 0.15 静默抬高；`presets.rs:476, 503, 515, 533, 561` 的 `PresetScene::incomp` 命名与 Supersonic 预设混用。
+  - **完成（2026-12-25，`fix/p2-cleanup` @ `2842ec6`）**：`integrate_sample` 返回带有效样本权重的 `vec4`，被跳过样本权重为 0，`compute_solid_forces` 以 `128/valid_count` 重新归一化剩余轮廓（全有效时系数为 1，既有 `validate --cases aero,fsi` 读数不变）；移除 `cold_fuel_jet` / `one_shot_igniter` / `pulsed_igniter` / `acoustic_source` 与工具 `emitter_signed_heat` 的隐藏下限抬高；`MOD_FREQ_MIN`/`MOD_DUTY_MIN`/`MOD_DUTY_MAX` 统一供 shader 与 Inspector 滑杆使用；`PresetScene::incomp` 更名为 `new`。
+- [x] **P2-07 Publication 风格下 Bloom 滑杆无效但仍可拖**：`ui/mod.rs:171`、`display.wgsl:506-538` 早退，`display_tab.rs:229-239` 滑杆未禁用/说明。
+  - **完成（2026-12-25，`fix/p2-cleanup` @ `c36ad38`）**：新增 `CanvasStyle::supports_bloom()` 单源，render/bloom 门控、bench 活动标记与 Display 面板共用；Publication 下 Bloom 滑杆禁用并标注原因。
+- [x] **P2-08 读数/字段语义重载**：`reduce.wgsl:98, 113, 179, 280-307` 的 `max_speed←Mach`、`max_vort←|∇ρ|` 等按模式变；`scales.rs:141, 170` 的 `FlowDiagnostics` 仍把 `max_speed` 当速度算 Re/Ri（当前 UI 在 Supersonic 隐藏）；`diag.rs` 的 smoke / |∇ρ| 无量纲卡片缺 `(sim)` 标注。
+  - **完成（2026-12-25，`fix/p2-cleanup` @ `c36ad38`）**：`SimStats` 字段补模式语义注释；`FlowDiagnostics` 改用 `max_velocity`（物理速度）计算特征速度与 Re/Ri，补混合字段回归测试；诊断卡 smoke 与 `|∇ρ|` 补 `(sim)` 标注。
+- [x] **P2-10 验证工具小项**：`validate --cases dmr`（`validate.rs`）是退出码 0 的纯打印 no-op，应在输出/help 标明“未运行阻塞项”（`validate.rs` 与 `cases_wedge.rs` 的 `probe_x` 双真源已在 P0-08 修复）；`.gitignore` 只有 `/target`、`/bench-results/`、`*.log`，`projects/*.gaslab` 未忽略；仓库无 `README.md`。
+  - **完成（2026-12-25，`fix/p2-cleanup` @ `d99b841`）**：`validate --help` 与 `--cases dmr` 输出明确标 `BLOCKED (not run)`；`.gitignore` 增 `/projects/*.gaslab`；新增 `README.md` 入口（运行/测试/验证/基准命令与文档入口）。
+- [x] **P2-11 f16 测试静默跳过**：`render/tests.rs:400-402` 在无 `SHADER_F16` 适配器上直接 `return` 记为通过，没有 skip 报告。
+  - **完成（2026-12-25，`fix/p2-cleanup` @ `d99b841`）**：新增 `test_support::report_skip`，无 `SHADER_F16` 时打印 `[skip] <test>: adapter does not expose SHADER_F16` 后再返回。
 
 ---
 
@@ -289,7 +298,7 @@
 
 - [ ] **DOC-01 `docs/design.md` 按 HEAD 重写**：仍写“不做可压缩/声波/激波/爆炸、真实粘度、场景存档撤销”，工具表只有 1–4、缺 S/O/V/H/X/B/E/P/F/Ctrl+C/V/D 等键位，模块树含不存在文件（`fluid/sources.rs`、`pressure.rs`、`advect.rs`），无反应 Euler/sponge/FSI/力天平/GI/LIC/PIV/CanvasStyle/Select/剪贴板/RDE；`design.md:121-123` 仍写“以 ui-demo.html 为准”，与文件头“历史原型”矛盾。
 - [ ] **DOC-02 `UI_UX_PLAN.md` 归档或并入设计文档**：U1–U4 已全部落地，但文档仍以“计划”状态挂着，验收条（52 项单测、<500 行、11 预设）过期；U4 要求的“正弦剪切波 $e^{-\nu k^2 t}$ 解析衰减精度测试”实际 `tests_u4.rs:17-69` 只断言 `viscous_peak < inviscid_peak*0.72`，需补进测试缺口。
-- [ ] **DOC-03 测试/验证文档**：`bench-results/` 报告无统一索引/HEAD；`docs/ui-demo.html` 已标历史原型，保持即可；补 `README.md` 入口命令（`cargo run --release`、validate/bench、`GASLAB_TEST_ADAPTER`）。
+- [ ] **DOC-03 测试/验证文档**：`bench-results/` 报告无统一索引/HEAD；`docs/ui-demo.html` 已标历史原型，保持即可；README 入口命令已随 P2-10 补齐。
 - [ ] **DOC-04 提交规范与里程碑 tag**：后续按单一能力拆分提交并写 body；当前只有 `baseline-2026-12-24`（`ba636d9`），补 M1–M4 里程碑 tag；`TODO.md` 分支状态不再是 `feat/realtime-accuracy`，用户将另开分支。
 
 ### 测试与验证基础设施
@@ -303,6 +312,7 @@
 
 ## 五、暂缓 / 已搁置（本轮不做，保留原因）
 
+- **LIC 性能档位 / 半分辨率与 profiler 槽位（原 P2-09）**：LIC 默认关闭，每像素 9×2 次 `sample_vel`；补齐 profiler 槽位与半分辨率档属于新的渲染档位工作，用户确认本轮暂缓。
 - **新功能开发整体推迟**：引导式实验/任务卡、测量与导出（CSV/FFT/GIF/录屏）、新物理（真实湍流/多相/自由表面等）、时间轴/参数扫描、新渲染特性等，本轮不立项；先恢复可信基线。
 - **其余 M3 求解器优化**：MG faces 缓存、divergence/rhs 融合、标量 BFECC 回溯复用/归约融合、HLLC 瓦片化。原因：复杂度高、回归风险大；P1-19 已按 HEAD 当前实现重测默认档（C1 GPU frame median 3.75/3.51 ms，含 GI；C12/C15 含 GI+PIV+LIC 约 3.74/3.55 ms），是否继续优化需重新授权。
 - **自适应 CFL 调度 / 分帧 / 稳帧器 / Max FPS / Quality 档位 / 慢放调度 / 速度倍率控制**：原因：产品决策暂缓，当前单一实时模式、不提供速度倍率；注意：为消除 P0-01 静默夹断所需的子步/上界收口不在暂缓范围内。
