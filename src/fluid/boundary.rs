@@ -609,8 +609,13 @@ impl BoundaryConfig {
                 },
                 BoundaryKind::Outflow => -1.0,
             };
-            for k in usize::from(p.b0)..usize::from(p.b1).min(EDGE_BINS) {
-                u.bins[k][edge_idx] = val;
+            for bin in u
+                .bins
+                .iter_mut()
+                .take(usize::from(p.b1).min(EDGE_BINS))
+                .skip(usize::from(p.b0))
+            {
+                bin[edge_idx] = val;
             }
         }
 
