@@ -24,8 +24,8 @@ fn scene_target(p: vec2<f32>) -> vec2<f32> {
     var moving = false;
     if best_k < count {
         let s = solid.shapes[best_k];
-        moving = dot(s.xform.zw, s.xform.zw) > 1e-6
-            || abs(bitcast<f32>(s.kind_flags.z)) > 1e-4;
+        // flags bits 1..2 hold SolidMotion (0=Fixed, 1=Pinned, 2=Free).
+        moving = ((s.kind_flags.y >> 1u) & 3u) != 0u;
     }
     // Smooth 1-cell edge anti-aliasing for partial solid cells; deep interior reaches 1.0 cleanly.
     let half_band = 0.65 * solid.dx;

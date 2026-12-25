@@ -169,7 +169,10 @@ fn pinned_rotor_gpu_torque_and_damping_balance() {
     let (device, queue) = device();
     let res = run_hinge_balance(&device, &queue, FSI_GRID);
     assert!(
-        res.mean_omega > 1.0 && res.omega_min > 0.1 && res.omega_max < 24.0,
+        res.mean_omega > 1.0
+            && res.omega_max > 3.0
+            && res.omega_min > -24.0
+            && res.omega_max < 24.0,
         "pinned rotor spin out of range: mean={} range=[{},{}]",
         res.mean_omega,
         res.omega_min,

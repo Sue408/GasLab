@@ -355,4 +355,32 @@ fn moving_rigid_shape_tracks_sdf_without_soft_landing_lag() {
         "static shape should keep soft landing progression, got s={}",
         s_buf[static_center_idx]
     );
+
+    // Resting Pinned/Free shapes (zero linear/angular velocity, e.g. angle edit or fresh placement)
+    // still track the SDF immediately because motion mode, not velocity, defines a rigid body.
+    let mut resting_pinned = ShapeGpu::circle(0.50, 0.50, 0.12);
+    resting_pinned.set_motion(crate::fluid::solid::SolidMotion::Pinned);
+    resting_pinned.set_angle_deg(30.0);
+    let shapes = [resting_pinned, static_shape];
+    let mut enc = device.create_command_encoder(&Default::default());
+    fluid.write_solid_uniform(&queue, 0.08, &shapes, None);
+    fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.0, 0.0, SourceUniform::default());
+    fluid.encode_step(&mut enc, 0.0, 0.0, false);
+    queue.submit(std::iter::once(enc.finish()));
+    let s_buf: Vec<f32> = readback_vec(
+        &device,
+        &queue,
+        &fluid.buffers.solid_fraction,
+        dims.vel_cells(),
+    );
+    assert!(
+        s_buf[center_idx] >= 0.999,
+        "resting dynamic rigid shape must not soft-land, got s={}",
+        s_buf[center_idx]
+    );
+    assert!(
+        s_buf[static_center_idx] < 0.5,
+        "static shape should still be soft-landing, got s={}",
+        s_buf[static_center_idx]
+    );
 }

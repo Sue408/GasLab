@@ -6,7 +6,7 @@
 >
 > **FSI 力耦合**：刚体在两种体制下都直接使用 GPU 原始气动力/力矩按 `F / m`、`τ / I` 积分，无模式增益；UI Aerodynamics 读数对同一份原始力只做物理单位换算（N/m、N·m/m）。
 
-> **固体浸入边界近似（非守恒）**：当前固体是 cut-cell-less 的软分数/ghost 浸入边界，不做部分体积通量。Supersonic 下非活动流体格（固体内部）在每个 RK 子步写回静止环境态，运动/变形固体附近的质量与能量不守恒、不计入守恒账本；刚体形状（`is_dynamic()`）的 `solid_fraction` 直接跟踪当前 SDF、不再经过 `tau_land` 软化滞后，静止形状仍使用软落地；`solid.dt` 由当前体制的 `GpuFluid::step_dt()` 统一提供（Low-Mach 为 `FIXED_DT`，Supersonic 为外步声学时间）。部分体积守恒通量仍是长期项，见 `TODO.md`。
+> **固体浸入边界近似（非守恒）**：当前固体是 cut-cell-less 的软分数/ghost 浸入边界，不做部分体积通量。Supersonic 下非活动流体格（固体内部）在每个 RK 子步写回静止环境态，运动/变形固体附近的质量与能量不守恒、不计入守恒账本；刚体形状（`is_dynamic()`，按运动模式位判定而不是速度/角速度是否为零）的 `solid_fraction` 直接跟踪当前 SDF、不再经过 `tau_land` 软化滞后，静止形状仍使用软落地；`solid.dt` 由当前体制的 `GpuFluid::step_dt()` 统一提供（Low-Mach 为 `FIXED_DT`，Supersonic 为外步声学时间）。部分体积守恒通量仍是长期项，见 `TODO.md`。
 >
 > **刚体状态与力回读**：Undo/Redo 快照保留动态刚体位姿、线速度与角速度；连续刚体运动只同步当前游标不产生历史步，拖拽实体或存在非动态差异时跳过同步；保存项目与剪贴板复制/粘贴统一经 `rest_state()` 清零速度/角速度。`ForceBalance` 异步回读每次仅消费一次（消费后标记 stale，不重复施加旧力），非有限回读拒绝并显示 toast/stderr，shape 数量减少时清零缓存尾部。拖拽期间冻结刚体角速度（旋转手柄同时冻结线速度）。
 
