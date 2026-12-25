@@ -149,25 +149,28 @@
 
 ### 边界 / 发射器 / 双模式
 
-- [ ] **P1-07 `BoundaryConfig::paint_span` 静默重置 `InflowMode`**  
+- [x] **P1-07 `BoundaryConfig::paint_span` 静默重置 `InflowMode`**  
   位置：`boundary.rs:466-477, 385-395, 366-383`；`scene.rs:98`。  
   现象：改 Inflow port 的 Center/Width、切换 kind 再切回、或边界刷同位置再涂一下，`inflow_mode` 被重置为 `TotalPressurePlenum`；Ma 2.0 风洞入口变成约 13.8× 总压入口，无提示。  
-  方向：`paint_span` 合并/重建时继承参与合并 port 的 `inflow_mode`（明确冲突规则）；`update_port_span`/`toggle_port_kind` 传入原 mode；补保留 `MachFreestream` 回归测试。
+  方向：`paint_span` 合并/重建时继承参与合并 port 的 `inflow_mode`（明确冲突规则）；`update_port_span`/`toggle_port_kind` 传入原 mode；补保留 `MachFreestream` 回归测试。  
+  - **已确认解决（P0-05/06/07，2026-12-25）**：`paint_span_with_mode` 合并同 kind 端口时继承参与端口 `inflow_mode`/`mach_saved`（冲突规则 Mach 优先，`mach_saved` OR），`update_port_span`/`toggle_port_kind` 传入原 mode；`span_edit_and_toggle_preserve_inflow_mode_and_mach_saved_across_modes` 覆盖 span 编辑/kind 切换/切回 Supersonic 恢复 Mach。
 
 - [ ] **P1-08 One-Shot 发射器窗口写死且过期后永久静默无效**  
   位置：`compressible.wgsl:718`（0.13）、`emitters.wgsl:55`（0.25）、`emitter.rs:17`（`ONE_SHOT_IGNITE_WINDOW=0.13` 无引用）；UI `inspector.rs:520` 附近。  
   现象：运行超过窗口后新建或改为 1-Shot 的发射器两个 shader 都直接跳过，UI 仍显示 active；`sim_time` 加发射器不归零；同一“1-Shot”双模式窗口与物理语义不同（Low-Mach 恒强度发射 vs Supersonic 定向爆燃+尾部吹扫）。  
   方向：窗口做成每发射器字段或记录起始 `sim_time`（或注入 uniform 共享常量），双模式统一；超窗后在 UI 标灰/提示。
 
-- [ ] **P1-09 Low-Mach 下 Acoustic 发射器是半成品语义**  
+- [x] **P1-09 Low-Mach 下 Acoustic 发射器是半成品语义**  
   位置：`emitters.wgsl:49-67, 105, 156, 230`；`inspector.rs:818-835`。  
   现象：mode 3 直接返回有符号 sin；tracer 只取正半周；`alpha = 1 - exp(-rate·gain·w·dt)` 在 gain<0 时 `alpha<0`，`mix` 反向且幅度更大，温度通道产生净降温漂移；与 Supersonic 等熵单极子不是同一物理；没有 Low-Mach Acoustic 测试。  
-  方向：Low-Mach 下禁用 Acoustic 并注明仅 Supersonic 可用，或改为对称小量源项（`alpha≈rate·gain·w·dt`、tracer 用 `abs(gain)`）并补测试。
+  方向：Low-Mach 下禁用 Acoustic 并注明仅 Supersonic 可用，或改为对称小量源项（`alpha≈rate·gain·w·dt`、tracer 用 `abs(gain)`）并补测试。  
+  - **已确认解决（P0-05/06/07，2026-12-25）**：采用“Low-Mach 禁用 Acoustic”方案：`EmitterGpu::normalize_for_solver_mode`、`actions` 的模式切换/工具/模板/粘贴/复制与 Undo/Redo 均归一到 Continuous；`emitters.wgsl` mode 3 在 `params.solver_mode != 1u`（Low-Mach）退化为恒 1 连续输出；`low_mach_normalizes_acoustic_emitters_and_tool_mode`、`low_mach_paste_and_duplicate_normalize_acoustic_emitter` 覆盖。
 
-- [ ] **P1-10 高节流 plenum 入口密度被静默夹到 `RHO_MAX=12`**  
+- [x] **P1-10 高节流 plenum 入口密度被静默夹到 `RHO_MAX=12`**  
   位置：`compressible.wgsl:329-334`；`boundary.rs:156, 346, 472`。  
   现象：port speed 允许到 2.50，`speed ≳ 2.38` 时 `rho_in > 12` 被夹，节流上限突然不再增长。  
-  方向：下调 port speed 上限并在 UI 提示，或标记为夹断（随 P0-01 计数）。**现状（2026-12-25）**：plenum 入口密度上界夹断已纳入 `euler_rho_clamps` 并在 UI 显示。
+  方向：下调 port speed 上限并在 UI 提示，或标记为夹断（随 P0-01 计数）。**现状（2026-12-25）**：plenum 入口密度上界夹断已纳入 `euler_rho_clamps` 并在 UI 显示。  
+  - **已确认解决（P0-01，2026-12-25）**：`boundary_ghost` plenum 分支的 `gr = rho_in` 经 `enforce_prim_bounds` 夹断并 `count_clamp_mask(CLAMP_RHO)` 计入 `SimStats.euler_rho_clamps`，状态栏/Tune 显示总夹断与分项。
 
 ### 状态与交互
 
