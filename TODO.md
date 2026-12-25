@@ -2,7 +2,7 @@
 
 更新日期：2026-12-25  
 基线：`main` @ `a095db4`（2026-12-25 00:31）；P0-01–09 已完成于分支 `fix/p0-trust-debt`（2026-12-25）。  
-验证基线：本轮本地 `cargo test --release` **150/150 通过**（19.99s）；修复 P0-01–09 后 `cargo test` **173 lib + 1 bench 通过**；修复 P1-01–06 后 **185 lib + 1 bench 通过**；修复 P1-11–17 后 **199 lib + 1 bench 通过**；修复 P1-08、P1-18、P1-20–24 后 `cargo test` 当前 **210 lib + 1 bench 通过**。四份只读子代理审查（求解器物理 / 应用交互 / 渲染性能 / 测试验证文档）均为静态审查，未运行 `validate` / `bench`，也未做实时交互视觉验收。
+验证基线：本轮本地 `cargo test --release` **150/150 通过**（19.99s）；修复 P0-01–09 后 `cargo test` **173 lib + 1 bench 通过**；修复 P1-01–06 后 **185 lib + 1 bench 通过**；修复 P1-11–17 后 **199 lib + 1 bench 通过**；修复 P1-08、P1-18、P1-20–24 后 **210 lib + 1 bench 通过**；P1-19 完成并新增 bench 回归后 `cargo test` 当前 **210 lib + 2 bench 通过**。四份只读子代理审查（求解器物理 / 应用交互 / 渲染性能 / 测试验证文档）均为静态审查，未运行 `validate` / `bench`，也未做实时交互视觉验收。
 
 ## 当前方针
 
@@ -225,10 +225,11 @@
   方向：`GiFrameConfig.enabled = sim.gi_enabled && (main==Tracer || (右栏可见且 Lenses 且有 Tracer 诊断卡))`；GI/PIV 纳入 profiler 或提供质量档。  
   - **完成（2026-12-25，`fix/p1-state-ui`）**：`gi_has_consumer` 仅在 `sim.gi_enabled` 且主视图为 Tracer，或可见 Lenses 诊断卡含 Tracer 时置 `GiFrameConfig.enabled`；无消费者时 `RadianceRenderer::encode_update` 关闭 GI display uniform 并跳过 bake/4 级 cascade/resolve/smooth，测试覆盖主视图/诊断卡/非 Lenses/关闭四类组合。profiler/bench 槽位归 P1-19，未动。
 
-- [ ] **P1-19 bench 对 Supersonic 显示路径与新渲染 pass 失明**  
+- [x] **P1-19 bench 对 Supersonic 显示路径与新渲染 pass 失明**  
   位置：`src/bin/bench/runner.rs:256-270, 351-368`；`src/gpu/profiler.rs:5-7, 213-226`；`bench-results/` 全部停在 12-24/25 凌晨。  
   现象：bench 的 panel flags 不带 `bit7=compressible` 和 tone 位，Supersonic case 实际走 Low-Mach 显示分支；调 `encode_frame_profiled(..., None, None, ..)`，GI/PIV 不执行、LIC 关闭，默认 app 每帧执行的 GI 未计入 `frame_total`；场景矩阵缺 FSI/力读数/反应/RDE/sponge；TODO 旧“默认性能已达成”数字不再代表 HEAD。  
-  方向：bench 补 compressible/tone flags、gi/piv/lic 开关与 FSI/反应 case；profiler 加 GI/PIV 槽位；在 HEAD 重跑 baseline 并记录命令/HEAD/日志路径。
+  方向：bench 补 compressible/tone flags、gi/piv/lic 开关与 FSI/反应 case；profiler 加 GI/PIV 槽位；在 HEAD 重跑 baseline 并记录命令/HEAD/日志路径。  
+  - **完成（2026-12-25，`fix/p1-state-ui` @ `ceaea17`）**：bench panel flags 改由 `CanvasInputState::panel_flags` 生成并合并 f16/half-res 位；接入 `GiFrameConfig`/`PivFrameConfig` 与 LIC/optics/flags 配置，GI/PIV 计入 `frame_total`；新增 `RenderTsWriter::compute_writes` 与 GI（7 pass）/PIV（2 pass）时间戳槽位，`FrameTimingsMs` 增加 `render_gi`/`render_piv` 与 `RenderPassActivity`；新增 C8 FSI pinned rotor + 每帧力回读/刚体积分、C9 Scramjet 反应、C10 RDE、C11 sponge、C12/C13/C14 GI+PIV+LIC 与 Publication/Filmic/f16/half-res 组合；默认每帧 schedule/begin stats 回读，固定矩阵拆到 `src/bin/bench/cases.rs`。在 HEAD 跑完两次完整基准并写入本地 `bench-results/p1-19-baseline-head.md`、`p1-19-baseline-head.raw.log`、`p1-19-baseline-head.run2.raw.log`；默认 C1 GPU frame median 3.830 / 3.700 ms（含 GI），C12/C13 PIV 约 0.11/0.10 ms；C9 Scramjet 256/512 命中已知 P0 预置热点 p-clamp（报告已注明）。
 
 - [x] **P1-20 PIV 时间步用 `substeps.max(1)`，与流场脱节**  
   位置：`app/frame.rs:422-426, 286-294`；`particles.wgsl:146`。  
@@ -303,7 +304,7 @@
 ## 五、暂缓 / 已搁置（本轮不做，保留原因）
 
 - **新功能开发整体推迟**：引导式实验/任务卡、测量与导出（CSV/FFT/GIF/录屏）、新物理（真实湍流/多相/自由表面等）、时间轴/参数扫描、新渲染特性等，本轮不立项；先恢复可信基线。
-- **其余 M3 求解器优化**：MG faces 缓存、divergence/rhs 融合、标量 BFECC 回溯复用/归约融合、HLLC 瓦片化。原因：复杂度高、回归风险大；默认性能目标已达成，需重新授权。
+- **其余 M3 求解器优化**：MG faces 缓存、divergence/rhs 融合、标量 BFECC 回溯复用/归约融合、HLLC 瓦片化。原因：复杂度高、回归风险大；P1-19 已按 HEAD 当前实现重测默认档（C1 GPU frame median 3.83/3.70 ms，含 GI；C12/C14 含 GI+PIV+LIC 约 4.07/4.03 ms），是否继续优化需重新授权。
 - **自适应 CFL 调度 / 分帧 / 稳帧器 / Max FPS / Quality 档位 / 慢放调度 / 速度倍率控制**：原因：产品决策暂缓，当前单一实时模式、不提供速度倍率；注意：为消除 P0-01 静默夹断所需的子步/上界收口不在暂缓范围内。
 - **标准双 Mach 反射（Mach 10，60°）**：当前 `p2≈62.38` 超过 `P_MAX=16`（约 3.90×，结论仍是阻塞），且只有正方形 `[0,1]^2` 域，与经典 `[0,4]×[0,1]` 不匹配；`validate --cases dmr` 仍跳过。阻塞于域宽高比与更高状态上界支持。
 - **喷管准一维激波位置解析对照**：现有 De Laval 预设是胶囊形固体通道，非标准面积律喷管；需要新建几何与算例，工作量中等偏大；楔形已覆盖斜激波几何验证。
