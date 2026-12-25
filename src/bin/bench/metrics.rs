@@ -408,24 +408,10 @@ mod tests {
     use gaslab::fluid::fields::GridDims;
 
     fn headless_device() -> (wgpu::Device, wgpu::Queue) {
-        let instance =
-            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            compatible_surface: None,
-            force_fallback_adapter: false,
-            ..Default::default()
-        }))
-        .expect("bench metrics test requires a GPU adapter");
-        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            label: Some("bench-metrics-test-device"),
-            required_features: wgpu::Features::empty(),
-            required_limits: wgpu::Limits::default(),
-            experimental_features: wgpu::ExperimentalFeatures::disabled(),
-            memory_hints: wgpu::MemoryHints::Performance,
-            trace: wgpu::Trace::Off,
-        }))
-        .expect("bench metrics test device creation failed")
+        let (device, queue, _, _) =
+            gaslab::gpu::adapter::create_headless_device("bench-metrics-test-device", false, false)
+                .expect("bench metrics test device creation failed");
+        (device, queue)
     }
 
     #[test]

@@ -63,6 +63,12 @@ fn check_golden(name: &str, rgba: &[u8]) {
     let (w, h, expected) = decode_ppm(&bytes);
     assert_eq!((w, h), (SIZE_USIZE, SIZE_USIZE), "golden {name} size");
     let actual = &rgb[format!("P6\n{SIZE} {SIZE}\n255\n").len()..];
+    assert_eq!(
+        expected.len(),
+        SIZE_USIZE * SIZE_USIZE * 3,
+        "golden {name} byte length must match {SIZE}x{SIZE} RGB"
+    );
+    assert_eq!(actual.len(), expected.len(), "golden {name} actual length");
     let mut sum = 0u64;
     let mut max = 0u8;
     let mut changed = 0usize;

@@ -2,6 +2,8 @@
 
 > 状态日期：2026-12-25（分支 `chore/docs-tests`，基线在 `fix/p2-cleanup` 之后）。
 > 本文档以当前 HEAD 实现为准；历史原型 [`ui-demo.html`](./ui-demo.html) 仅保留作视觉记录，历史计划已归档到 [`docs/archive/UI_UX_PLAN.md`](./archive/UI_UX_PLAN.md)。待办与暂缓项见根目录 [`TODO.md`](../TODO.md)，本地基准报告索引见 `bench-results/INDEX.md`（已 gitignore）。
+>
+> **固体浸入边界近似（非守恒）**：当前固体是 cut-cell-less 的软分数/ghost 浸入边界，不做部分体积通量。Supersonic 下非活动流体格（固体内部）在每个 RK 子步写回静止环境态，运动/变形固体附近的质量与能量不守恒、不计入守恒账本；刚体形状（`is_dynamic()`，按运动模式位判定而非速度/角速度是否为零）的 `solid_fraction` 直接跟踪当前 SDF、不再经过 `tau_land` 软化滞后，静止形状仍使用软落地；`solid.dt` 由当前体制的 `GpuFluid::step_dt()` 统一提供（Low-Mach 为 `FIXED_DT`，Supersonic 为外步声学时间）。部分体积守恒通量仍暂缓，见 `TODO.md`。
 
 ## 1. 项目定位与范围
 
@@ -44,6 +46,7 @@ src/
   layout.rs               WorkspaceLayout（三栏/顶栏/视图/诊断卡/模拟域映射）
   gpu/
     mod.rs                窗口 surface/device/queue（GpuContext）
+    adapter.rs            无头适配器/设备创建与 GASLAB_TEST_ADAPTER=fallback|software|cpu
     buffers.rs            PingPongBuffer
     profiler.rs           GPU timestamp 槽位与帧时解码（含 paused_reduce 跳过）
   fluid/
@@ -52,11 +55,12 @@ src/
     bounds.rs             Supersonic 状态盒/CFL 常量唯一来源 + WGSL 注入
     step.rs               单步调度（固体推进→体制步→示踪剂→清固体→reduce）
     incompressible.rs     Low-Mach MAC 求解器与隐式粘性扩散
-    compressible.rs       可压缩/反应 Euler 求解器、H2 边界/源项
+    compressible.rs       可压缩/反应 Euler 求解器、状态边界/CFL 调度、反应与 sponge 出流
+    pipelines.rs          WGSL 模块/管线/bind group 公共构建工具
     multigrid.rs          多层多重网格压力求解
     thermal.rs            温度/浮力/燃烧相关 GPU pass
     emitter.rs            EmitterGpu/EmitterUniform、发射器调制默认值与 WGSL 注入
-    solid.rs              ShapeGpu/ShapeGpu SDF 与固体 uniform
+    solid.rs              ShapeGpu、Solid SDF 与固体 uniform
     forces.rs             气动力轮廓积分、ForceBalance 异步回读
     rigid_body.rs         刚体积分、扫掠子步、接触、FSI 步进与常量
     diagnostics.rs        统计/探针归约、诊断管线
@@ -106,7 +110,7 @@ src/
 - `C` 清除示踪剂；`V` 清零流场；`H` 重置流场与环境（可压）/清温度（Low-Mach）；`X` 清固体；`B` 重置边界端口；`E` 清发射器；`F` 清示踪剂+流场+温度（保留固体/边界）
 - `R` 重置当前场景（重新排队当前项目）；`Ctrl+Z` / `Ctrl+Shift+Z` / `Ctrl+Y` Undo/Redo
 - `Ctrl+S` 保存框；`Ctrl+C/V/D` 复制/粘贴/复制一份
-- `M` 或 `[` 收放左栏；`Tab` 收放右栏；`T` 切 Physics/Display；`P` 项目弹层；`O` Clean View；`Esc` 关弹层/取消交互/清选择
+- `M` 或 `[` 收放左栏；`Tab` 收放右栏；`T` 在 Physics 与 Lenses 之间切换（不直接切到 Display）；`P` 项目弹层；`O` Clean View；`Esc` 关弹层/取消交互/清选择
 
 ### 4.3 状态与持久化约束
 
@@ -188,7 +192,7 @@ src/
 ### 8.1 单元/GPU 测试与 code 约束
 
 - 无头 GPU 测试统一经 `test_support::create_headless_device()`（支持 `GASLAB_TEST_ADAPTER=fallback|software|cpu`）；`create_headless_device_without_f16()` 覆盖无 f16 路径；f16 测试在无 `SHADER_F16` 时经 `report_skip` 输出 `[skip] ...`（直接写 stderr 以在默认 `cargo test` 可见）。
-- 重型 GPU 测试与低配环境：CI/低配机器建议 `cargo test -- --test-threads=1`；本地常规测试并行运行。已知重型用例在测试源码中按名称可定位（RDE 多圈、长时喷管、预设全量渲染等）。
+- 重型 GPU 测试与低配环境：14 项重型用例（RDE 360 步、260 步长时喷管、19 预设全跑、combustion 180 步、10 个固定网格 validation 测试）带 `#[ignore]`；默认 `cargo test` 只跑轻量集，重型用 `cargo test --lib --bins -- --ignored --test-threads=1`（CI 有独立 heavy job）。低配/CI 默认测试也建议 `--test-threads=1`。
 - 像素回归：`src/render/golden_tests.rs` 对比 `tests/golden/*.ppm` 参考帧（容差比较），覆盖主要视图/Supersonic 显示路径与四个近似开关组合；更新基线使用 `GASLAB_UPDATE_GOLDENS=1`。其它渲染测试保持判别式差异断言。
 - 数值/GPU 测试覆盖：无散与投影残差、浮力/温度/燃烧、示踪剂质量/OKLab、MacCormack 速度与三次示踪剂、隐式粘性正弦剪切波解析衰减、收敛与精确解（validation）、MG 空盒/障碍/窄缝/封闭空腔、边界端口与通量、软固体/刚体 SDF、FSI 双向驱动与 Supersonic 爆轰、13 个 validation case、状态盒/CFL/夹断计数、One-Shot/Pulse/Acoustic、ForceBalance 状态机、UI 交互/撤销/项目/剪贴板/焦点。
 
@@ -200,7 +204,7 @@ src/
 
 ### 8.3 `bench` CLI
 
-- 固定矩阵 C0–C15（`src/bin/bench/cases.rs`）：256/512/1024/2048 不可压、MG/RBGS、固体+发射器、可压爆破/喷管/Scramjet/RDE/sponge、FSI pinned rotor + 力读数、GI/PIV/LIC、C14 Publication 与 C15 Darkroom+half-res HDR 分开。
+- 固定矩阵 22 个 case（`src/bin/bench/cases.rs`：C0–C15 及 C1b/C1r/C1f/C3f/C5s/C5sf）：256/512/1024/2048 不可压、MG/RBGS、固体+发射器、可压爆破/喷管/Scramjet/RDE/sponge、FSI pinned rotor + 力读数、GI/PIV/LIC、C14 Publication 与 C15 Darkroom+half-res HDR 分开。
 - 每帧调度 stats/force copy 与回读；FSI 每帧 `step_rigid_bodies`；每轮 `round > 0` 重置流体与 `Renderer::reset_particles()`。Profiler 槽位含模拟/固体/压力/Euler、HDR/Bloom 10 槽、main/diag/UI、GI 7 pass、PIV 2 pass；`paused_reduce` 只读 cleanup slot 0 并跳过子步防陈旧累加。
 - 最近 HEAD 基准（`e17fb76`，本地 `bench-results/p1-19-baseline-head.md`）：默认 C1 GPU frame median 3.748/3.510 ms（含 GI）；C12/C13/C14/C15 PIV 约 0.10–0.11 ms；未锁频，22 case 中 18 个两次运行偏差 >±3%（最大 22.1%），不能直接把单次差值归因于代码。最新 `bench-results/INDEX.md` 记录本地报告与 HEAD。
 - 版本控制：`bench-results/`、`*.log`、`/projects/*.gaslab` 均 gitignore；基准/验证原始报告不入库。
