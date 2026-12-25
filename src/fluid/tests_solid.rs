@@ -384,3 +384,36 @@ fn moving_rigid_shape_tracks_sdf_without_soft_landing_lag() {
         s_buf[static_center_idx]
     );
 }
+
+#[test]
+fn moving_rigid_shape_tracks_sdf_immediately_in_compressible_mode() {
+    let (device, queue) = create_headless_device();
+    let dims = GridDims::new(64, 64);
+    let mut fluid = GpuFluid::new(&device, dims);
+    fluid.solver_mode = crate::config::SolverMode::Compressible;
+    fluid.boundary = super::boundary::BoundaryConfig::open_all();
+    fluid.write_boundary_uniform(&queue, None, None);
+
+    let mut moving = ShapeGpu::circle(0.50, 0.50, 0.12);
+    moving.set_motion(crate::fluid::solid::SolidMotion::Free);
+    moving.set_velocity([0.4, 0.0]);
+    let shapes = [moving];
+    fluid.write_solid_uniform(&queue, 0.08, &shapes, None);
+    fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.0, 0.0, SourceUniform::default());
+    let mut enc = device.create_command_encoder(&Default::default());
+    fluid.encode_step(&mut enc, 0.0, 0.0, false);
+    queue.submit(std::iter::once(enc.finish()));
+
+    let s_buf: Vec<f32> = readback_vec(
+        &device,
+        &queue,
+        &fluid.buffers.solid_fraction,
+        dims.vel_cells(),
+    );
+    let center_idx = 32 * 64 + 32;
+    assert!(
+        s_buf[center_idx] >= 0.999,
+        "compressible moving rigid shape must match SDF immediately, got s={}",
+        s_buf[center_idx]
+    );
+}

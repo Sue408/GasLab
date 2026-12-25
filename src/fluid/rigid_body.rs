@@ -566,6 +566,62 @@ mod tests {
     }
 
     #[test]
+    fn pinned_pinned_and_pinned_free_contacts_exchange_motion_without_overlap() {
+        // Pinned-pinned: two perpendicular blades overlap; contact rotates both about their pins.
+        let mut bar = ShapeGpu::rect_rotated(0.50, 0.50, 0.12, 0.02, 0.0);
+        bar.set_motion(SolidMotion::Pinned);
+        let mut post = ShapeGpu::rect_rotated(0.50, 0.53, 0.02, 0.10, 0.0);
+        post.set_motion(SolidMotion::Pinned);
+        let bar_angle0 = bar.angle_deg();
+        let post_angle0 = post.angle_deg();
+        resolve_pair_contact(&mut bar, &mut post, true, true);
+        assert!(
+            bar.angle_deg().is_finite()
+                && post.angle_deg().is_finite()
+                && ((bar.angle_deg() - bar_angle0).abs() > 1e-3
+                    || (post.angle_deg() - post_angle0).abs() > 1e-3),
+            "pinned-pinned contact must produce angular separation/response: bar={} post={}",
+            bar.angle_deg(),
+            post.angle_deg()
+        );
+        assert_eq!(bar.center(), [0.50, 0.50], "pinned pin must stay fixed");
+        assert_eq!(post.center(), [0.50, 0.53], "pinned pin must stay fixed");
+
+        // Pinned-free: free circle moving into a pinned bar bounces off while spinning the bar.
+        let mut pinned = ShapeGpu::rect_rotated(0.50, 0.50, 0.02, 0.10, 0.0);
+        pinned.set_motion(SolidMotion::Pinned);
+        let mut free = ShapeGpu::circle(0.545, 0.52, 0.05);
+        free.set_motion(SolidMotion::Free);
+        free.set_velocity([-0.4, 0.0]);
+        let free_x0 = free.center()[0];
+        resolve_pair_contact(&mut pinned, &mut free, true, true);
+        assert_eq!(
+            pinned.center(),
+            [0.50, 0.50],
+            "pinned bar pin must stay fixed"
+        );
+        assert!(
+            free.center()[0] > free_x0,
+            "free body must separate from pinned bar: x0={free_x0}, x={}",
+            free.center()[0]
+        );
+        assert!(
+            free.velocity()[0] > 0.0,
+            "free body moving into pinned bar must rebound: vx={}",
+            free.velocity()[0]
+        );
+        assert!(
+            pinned.omega().abs() > 1e-4,
+            "pinned bar must receive angular impulse from free body"
+        );
+        let gap = pinned.signed_distance(free.center()) - 0.05;
+        assert!(
+            gap > -0.03,
+            "pinned-free overlap must stay bounded: gap={gap:.4}"
+        );
+    }
+
+    #[test]
     fn dynamic_rigid_body_poses_do_not_pollute_undo_history() {
         let mut blade = ShapeGpu::rect_rotated(0.50, 0.50, 0.12, 0.02, 0.0);
         blade.set_motion(SolidMotion::Pinned);

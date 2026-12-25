@@ -216,38 +216,9 @@ fn main() {
     let sample_frames = env_usize("GASLAB_BENCH_FRAMES", 120);
     let sweep_rounds = env_usize("GASLAB_BENCH_SWEEP_ROUNDS", 3);
 
-    let instance =
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
-    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-        power_preference: wgpu::PowerPreference::HighPerformance,
-        compatible_surface: None,
-        force_fallback_adapter: false,
-        ..Default::default()
-    }))
-    .expect("GPU adapter required for benchmark");
-
-    let info = adapter.get_info();
-    assert!(
-        adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY),
-        "GPU adapter {} ({:?}) does not support TIMESTAMP_QUERY",
-        info.name,
-        info.backend
-    );
-    let f16_available = adapter.features().contains(wgpu::Features::SHADER_F16);
-    let mut required_features = wgpu::Features::TIMESTAMP_QUERY;
-    if f16_available {
-        required_features |= wgpu::Features::SHADER_F16;
-    }
-
-    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-        label: Some("gaslab-bench-device"),
-        required_features,
-        required_limits: wgpu::Limits::default(),
-        experimental_features: wgpu::ExperimentalFeatures::disabled(),
-        memory_hints: wgpu::MemoryHints::Performance,
-        trace: wgpu::Trace::Off,
-    }))
-    .expect("failed to create benchmark device");
+    let (device, queue, info, f16_available) =
+        gaslab::gpu::adapter::create_headless_device("gaslab-bench-device", true, true)
+            .expect("failed to create benchmark device");
 
     let target_tex = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("bench-target"),

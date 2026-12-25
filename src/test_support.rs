@@ -18,41 +18,13 @@ pub(crate) fn create_headless_device_without_f16() -> (wgpu::Device, wgpu::Queue
 }
 
 fn create_headless_device_with_f16(enable_f16: bool) -> (wgpu::Device, wgpu::Queue) {
-    let use_fallback = std::env::var("GASLAB_TEST_ADAPTER")
-        .map(|v| {
-            matches!(
-                v.to_ascii_lowercase().as_str(),
-                "fallback" | "software" | "cpu"
-            )
-        })
-        .unwrap_or(false);
-    let instance =
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
-    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-        power_preference: if use_fallback {
-            wgpu::PowerPreference::LowPower
-        } else {
-            wgpu::PowerPreference::HighPerformance
-        },
-        compatible_surface: None,
-        force_fallback_adapter: use_fallback,
-        ..Default::default()
-    }))
+    let (device, queue, _, _) = crate::gpu::adapter::create_headless_device(
+        "gaslab-headless-test-device",
+        enable_f16,
+        false,
+    )
     .expect("headless GPU adapter required for tests (set GASLAB_TEST_ADAPTER=fallback for software fallback)");
-
-    let mut required_features = wgpu::Features::empty();
-    if enable_f16 && adapter.features().contains(wgpu::Features::SHADER_F16) {
-        required_features |= wgpu::Features::SHADER_F16;
-    }
-    pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-        label: Some("gaslab-headless-test-device"),
-        required_features,
-        required_limits: wgpu::Limits::default(),
-        experimental_features: wgpu::ExperimentalFeatures::disabled(),
-        memory_hints: wgpu::MemoryHints::Performance,
-        trace: wgpu::Trace::Off,
-    }))
-    .expect("headless GPU device creation failed")
+    (device, queue)
 }
 
 pub(crate) fn readback_vec<T: bytemuck::Pod>(
@@ -87,10 +59,8 @@ pub(crate) fn readback_vec<T: bytemuck::Pod>(
         .expect("readback channel closed")
         .expect("buffer map failed");
 
-    let data = slice
-        .get_mapped_range()
-        .expect("failed to map test readback range");
-    let out = bytemuck::cast_slice::<u8, T>(&data).to_vec();
+    let data = slice.get_mapped_range().expect("readback mapped range");
+    let out: Vec<T> = bytemuck::cast_slice(&data).to_vec();
     drop(data);
     staging.unmap();
     out

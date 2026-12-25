@@ -28,25 +28,9 @@ const ALL_CASES: [&str; 13] = [
 ];
 
 fn create_device() -> (wgpu::Device, wgpu::Queue, wgpu::AdapterInfo) {
-    let instance =
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
-    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-        power_preference: wgpu::PowerPreference::HighPerformance,
-        compatible_surface: None,
-        force_fallback_adapter: false,
-        ..Default::default()
-    }))
-    .expect("headless GPU adapter required for validation");
-    let info = adapter.get_info();
-    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-        label: Some("gaslab-validation-device"),
-        required_features: wgpu::Features::empty(),
-        required_limits: wgpu::Limits::default(),
-        experimental_features: wgpu::ExperimentalFeatures::disabled(),
-        memory_hints: wgpu::MemoryHints::Performance,
-        trace: wgpu::Trace::Off,
-    }))
-    .expect("validation device creation failed");
+    let (device, queue, info, _) =
+        gaslab::gpu::adapter::create_headless_device("gaslab-validation-device", false, false)
+            .expect("validation device creation failed");
     (device, queue, info)
 }
 
