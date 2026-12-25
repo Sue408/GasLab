@@ -78,8 +78,7 @@ pub(super) fn setup_compressible(
     fluid.domain_m = 1.0;
     reset_fluid(device, queue, &mut fluid);
     fluid.write_boundary_uniform(queue, None, None);
-    let outer_dt = fluid.step_dt();
-    fluid.write_solid_uniform(queue, outer_dt, 0.02, shapes, None);
+    fluid.write_solid_uniform(queue, 0.02, shapes, None);
     if !shapes.is_empty() {
         let frac = solid_fraction_cpu(shapes, dims);
         upload(queue, &fluid.buffers.solid_fraction, &frac);

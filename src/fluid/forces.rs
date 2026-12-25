@@ -14,6 +14,13 @@ use crate::fluid::solid::{MAX_SOLID_SHAPES, SOLID_SDF_WGSL};
 const MAP_PENDING: u8 = 0;
 const MAP_OK: u8 = 1;
 const MAP_ERR: u8 = 2;
+const ZERO_FORCE: SolidForceGpu = SolidForceGpu {
+    fx: 0.0,
+    fy: 0.0,
+    torque: 0.0,
+    ref_len: 0.0,
+};
+const ZERO_FORCES: [SolidForceGpu; MAX_SOLID_SHAPES] = [ZERO_FORCE; MAX_SOLID_SHAPES];
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable, Default)]
@@ -26,7 +33,7 @@ pub struct ForceParamsUniform {
 
 /// Raw GPU surface-integrated aerodynamic load per solid shape (simulation units).
 #[repr(C)]
-#[derive(Debug, Clone, Copy, Pod, Zeroable, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable, Default)]
 pub struct SolidForceGpu {
     /// Net force in +x (UV right) direction.
     pub fx: f32,
@@ -53,6 +60,11 @@ pub struct ForceBalance {
     bgs: [wgpu::BindGroup; 2],
     state: ReadbackState,
     pub cached: [SolidForceGpu; MAX_SOLID_SHAPES],
+    published_count: u32,
+    copy_count: u32,
+    cached_count: u32,
+    fresh: bool,
+    error: Option<&'static str>,
 }
 
 impl ForceBalance {
@@ -71,7 +83,9 @@ impl ForceBalance {
         let forces_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("solid-forces-storage"),
             size: byte_size,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            usage: wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::COPY_SRC
+                | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         let staging = device.create_buffer(&wgpu::BufferDescriptor {
@@ -130,24 +144,35 @@ impl ForceBalance {
             bgs,
             state: ReadbackState::Idle,
             cached: [SolidForceGpu::default(); MAX_SOLID_SHAPES],
+            published_count: 0,
+            copy_count: 0,
+            cached_count: 0,
+            fresh: false,
+            error: None,
         }
     }
 
     pub fn write_params(
-        &self,
+        &mut self,
         queue: &wgpu::Queue,
         vel_n: u32,
         shape_count: u32,
         dx: f32,
         viscosity: f32,
     ) {
+        let count = shape_count.min(MAX_SOLID_SHAPES as u32);
         let params = ForceParamsUniform {
             vel_n,
-            shape_count: shape_count.min(MAX_SOLID_SHAPES as u32),
+            shape_count: count,
             dx,
             viscosity,
         };
         queue.write_buffer(&self.params_buf, 0, bytemuck::bytes_of(&params));
+        self.published_count = count;
+        if count < self.cached_count {
+            self.cached[count as usize..].fill(SolidForceGpu::default());
+            self.cached_count = count;
+        }
     }
 
     pub fn encode(&self, encoder: &mut wgpu::CommandEncoder, vel_swap: usize, shape_count: u32) {
@@ -168,6 +193,8 @@ impl ForceBalance {
         if matches!(self.state, ReadbackState::Idle | ReadbackState::Copied) {
             let byte_size = (MAX_SOLID_SHAPES * std::mem::size_of::<SolidForceGpu>()) as u64;
             encoder.copy_buffer_to_buffer(&self.forces_buf, 0, &self.staging, 0, byte_size);
+            self.copy_count = self.published_count;
+            self.fresh = false;
             self.state = ReadbackState::Copied;
         }
     }
@@ -196,6 +223,7 @@ impl ForceBalance {
         };
         match status {
             MAP_OK => {
+                let mut readback = [SolidForceGpu::default(); MAX_SOLID_SHAPES];
                 {
                     let view = self
                         .staging
@@ -203,9 +231,15 @@ impl ForceBalance {
                         .get_mapped_range()
                         .expect("failed to map solid forces staging range");
                     let slice: &[SolidForceGpu] = bytemuck::cast_slice(&view);
-                    self.cached.copy_from_slice(slice);
+                    assert_eq!(
+                        slice.len(),
+                        MAX_SOLID_SHAPES,
+                        "solid force staging readback size mismatch"
+                    );
+                    readback.copy_from_slice(slice);
                 }
                 self.staging.unmap();
+                self.store_readback(&readback, self.copy_count as usize);
                 self.state = ReadbackState::Idle;
             }
             MAP_ERR => {
@@ -217,8 +251,51 @@ impl ForceBalance {
         }
     }
 
+    fn store_readback(&mut self, readback: &[SolidForceGpu], count: usize) {
+        let count = count.min(MAX_SOLID_SHAPES);
+        let finite = readback[..count].iter().all(|f| {
+            f.fx.is_finite() && f.fy.is_finite() && f.torque.is_finite() && f.ref_len.is_finite()
+        });
+        if !finite {
+            self.cached = [SolidForceGpu::default(); MAX_SOLID_SHAPES];
+            self.cached_count = 0;
+            self.fresh = false;
+            self.error = Some("Solid force readback failed: non-finite GPU value");
+            return;
+        }
+        self.cached.fill(SolidForceGpu::default());
+        self.cached[..count].copy_from_slice(&readback[..count]);
+        self.cached_count = count as u32;
+        self.fresh = true;
+        self.error = None;
+    }
+
+    /// Returns the latest readback once; repeated calls without a new poll yield zero forces.
+    pub fn take(&mut self) -> &[SolidForceGpu] {
+        if !self.fresh {
+            return &ZERO_FORCES;
+        }
+        self.fresh = false;
+        &self.cached
+    }
+
+    pub fn cached_force(&self, idx: usize) -> Option<SolidForceGpu> {
+        (self.fresh && idx < self.cached_count as usize).then(|| self.cached[idx])
+    }
+
+    pub fn is_fresh(&self) -> bool {
+        self.fresh
+    }
+
+    pub fn take_error(&mut self) -> Option<&'static str> {
+        self.error.take()
+    }
+
     pub fn clear_cached(&mut self) {
         self.cached = [SolidForceGpu::default(); MAX_SOLID_SHAPES];
+        self.cached_count = 0;
+        self.fresh = false;
+        self.error = None;
     }
 }
 
@@ -235,6 +312,109 @@ mod tests {
     use crate::test_support::create_headless_device;
 
     #[test]
+    fn force_readback_state_machine_marks_stale_clears_tail_and_rejects_nonfinite() {
+        use super::{ForceBalance, MAX_SOLID_SHAPES, ReadbackState, SolidForceGpu};
+
+        let (device, queue) = create_headless_device();
+        let dims = GridDims::new(64, 64);
+        let fluid = GpuFluid::new(&device, dims);
+        let mut fb = ForceBalance::new(&device, &fluid.buffers, &fluid.solid_uniform_buf);
+
+        let mut raw = [SolidForceGpu::default(); MAX_SOLID_SHAPES];
+        for (i, slot) in raw.iter_mut().take(3).enumerate() {
+            *slot = SolidForceGpu {
+                fx: (i + 1) as f32,
+                fy: 0.5 * i as f32,
+                torque: 0.25 * i as f32,
+                ref_len: 0.1,
+            };
+        }
+        queue.write_buffer(&fb.forces_buf, 0, bytemuck::cast_slice(&raw));
+        fb.write_params(&queue, dims.vel_n, 3, dims.dx(), 0.0);
+        let mut enc = device.create_command_encoder(&Default::default());
+        fb.schedule_copy(&mut enc);
+        queue.submit(std::iter::once(enc.finish()));
+        fb.begin_map();
+        assert!(matches!(fb.state, ReadbackState::Mapping(_)));
+        assert!(!fb.is_fresh());
+
+        // Overlapping schedule while mapping is ignored.
+        let mut enc = device.create_command_encoder(&Default::default());
+        fb.schedule_copy(&mut enc);
+        assert!(matches!(fb.state, ReadbackState::Mapping(_)));
+        for _ in 0..200 {
+            let _ = device.poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: None,
+            });
+            fb.poll(&device);
+            if matches!(fb.state, ReadbackState::Idle) {
+                break;
+            }
+        }
+        assert!(matches!(fb.state, ReadbackState::Idle));
+        assert!(fb.is_fresh());
+        assert_eq!(fb.cached_count, 3);
+        assert_eq!(fb.cached[0].fx, 1.0);
+        assert_eq!(fb.cached[2].fx, 3.0);
+        assert_eq!(fb.cached[3], SolidForceGpu::default());
+        assert_eq!(fb.take()[2].fx, 3.0);
+        assert!(!fb.is_fresh());
+        assert_eq!(
+            fb.take()[2].fx,
+            0.0,
+            "stale force must not be re-applied without a fresh readback"
+        );
+
+        // Shrinking shape_count clears previously cached tail slots.
+        raw[0].fx = 7.0;
+        raw[1].fx = 99.0;
+        queue.write_buffer(&fb.forces_buf, 0, bytemuck::cast_slice(&raw));
+        fb.write_params(&queue, dims.vel_n, 1, dims.dx(), 0.0);
+        let mut enc = device.create_command_encoder(&Default::default());
+        fb.schedule_copy(&mut enc);
+        queue.submit(std::iter::once(enc.finish()));
+        fb.begin_map();
+        for _ in 0..200 {
+            let _ = device.poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: None,
+            });
+            fb.poll(&device);
+            if matches!(fb.state, ReadbackState::Idle) {
+                break;
+            }
+        }
+        assert_eq!(fb.cached_count, 1);
+        assert_eq!(fb.cached[0].fx, 7.0);
+        assert_eq!(fb.cached[1], SolidForceGpu::default());
+        assert!(fb.cached_force(0).is_some());
+        assert!(fb.cached_force(1).is_none());
+
+        // Non-finite readback is rejected, exposes an error, and never caches NaN.
+        raw[0].fx = f32::NAN;
+        queue.write_buffer(&fb.forces_buf, 0, bytemuck::cast_slice(&raw));
+        let mut enc = device.create_command_encoder(&Default::default());
+        fb.schedule_copy(&mut enc);
+        queue.submit(std::iter::once(enc.finish()));
+        fb.begin_map();
+        for _ in 0..200 {
+            let _ = device.poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: None,
+            });
+            fb.poll(&device);
+            if matches!(fb.state, ReadbackState::Idle) {
+                break;
+            }
+        }
+        assert!(!fb.is_fresh());
+        assert!(fb.cached_force(0).is_none());
+        assert_eq!(fb.take()[0].fx, 0.0);
+        assert!(fb.take_error().is_some());
+    }
+
+    #[test]
     fn supersonic_wedge_has_positive_wave_drag_and_symmetric_zero_lift() {
         let (device, queue) = create_headless_device();
         let dims = GridDims::new(64, 64);
@@ -248,7 +428,7 @@ mod tests {
             .apply(&mut sim, &mut fluid, &mut scene, &mut enc);
         queue.submit(std::iter::once(enc.finish()));
         fluid.write_boundary_uniform(&queue, None, None);
-        fluid.write_solid_uniform(&queue, FIXED_DT, 1e-4, &scene.shapes, None);
+        fluid.write_solid_uniform(&queue, 1e-4, &scene.shapes, None);
         fluid.write_emitter_uniform(&queue, FIXED_DT, &scene.emitters);
         fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.0, 0.0, SourceUniform::default());
 
@@ -304,7 +484,7 @@ mod tests {
             .apply(&mut sim, &mut fluid, &mut scene, &mut enc);
         queue.submit(std::iter::once(enc.finish()));
         fluid.write_boundary_uniform(&queue, None, None);
-        fluid.write_solid_uniform(&queue, FIXED_DT, 1e-4, &scene.shapes, None);
+        fluid.write_solid_uniform(&queue, 1e-4, &scene.shapes, None);
         fluid.write_emitter_uniform(&queue, FIXED_DT, &scene.emitters);
         fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.0, 0.0, SourceUniform::default());
 
@@ -357,7 +537,7 @@ mod tests {
             ..Default::default()
         };
 
-        fluid.write_solid_uniform(&queue, FIXED_DT, 1e-4, &scene.shapes, None);
+        fluid.write_solid_uniform(&queue, 1e-4, &scene.shapes, None);
         fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.0, 0.0, SourceUniform::default());
 
         let mut enc = device.create_command_encoder(&Default::default());

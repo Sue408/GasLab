@@ -111,7 +111,7 @@ fn apply_scenario(
                 ..Default::default()
             };
             let shapes = [ShapeGpu::circle(0.62, 0.48, 0.09)];
-            fluid.write_solid_uniform(queue, FIXED_DT, 0.08, &shapes, None);
+            fluid.write_solid_uniform(queue, 0.08, &shapes, None);
             fluid.write_step_uniforms(queue, FIXED_DT, vort_eps, buoyancy, temp_relax, src);
             true
         }
@@ -130,13 +130,13 @@ fn apply_scenario(
                 EmitterGpu::thermal([0.50, 0.72], 0.030, 1.20),
                 EmitterGpu::smoke_jet([0.24, 0.32], [1.0, 0.0], 0.50, 0.030, 0.80, cyan),
             ];
-            fluid.write_solid_uniform(queue, FIXED_DT, 0.04, &shapes, None);
+            fluid.write_solid_uniform(queue, 0.04, &shapes, None);
             fluid.write_emitter_uniform(queue, FIXED_DT, &emitters);
             fluid.write_step_uniforms(queue, FIXED_DT, vort_eps, buoyancy, temp_relax, idle);
             false
         }
         Scenario::CompressibleBlast => {
-            fluid.write_solid_uniform(queue, FIXED_DT, 0.02, &[], None);
+            fluid.write_solid_uniform(queue, 0.02, &[], None);
             let src = if frame == 0 {
                 SourceUniform {
                     pos_uv: [0.50, 0.50],
@@ -162,7 +162,7 @@ fn apply_scenario(
                 ShapeGpu::capsule([0.34, 0.40], [0.56, 0.30], 0.045),
                 ShapeGpu::capsule([0.34, 0.60], [0.56, 0.70], 0.045),
             ];
-            fluid.write_solid_uniform(queue, FIXED_DT, 0.02, &shapes, None);
+            fluid.write_solid_uniform(queue, 0.02, &shapes, None);
             fluid.write_step_uniforms(queue, FIXED_DT, vort_eps, buoyancy, temp_relax, idle);
             false
         }
@@ -177,13 +177,13 @@ fn apply_scenario(
             ];
             let smoke =
                 EmitterGpu::smoke([0.18, 0.50], 0.035, 0.90, srgb_to_oklab([0.45, 0.78, 1.0]));
-            fluid.write_solid_uniform(queue, FIXED_DT, 0.02, &shapes, None);
+            fluid.write_solid_uniform(queue, 0.02, &shapes, None);
             fluid.write_emitter_uniform(queue, FIXED_DT, &[smoke]);
             fluid.write_step_uniforms(queue, FIXED_DT, vort_eps, buoyancy, temp_relax, idle);
             false
         }
         Scenario::Paused => {
-            fluid.write_solid_uniform(queue, FIXED_DT, 0.08, &[], None);
+            fluid.write_solid_uniform(queue, 0.08, &[], None);
             fluid.write_step_uniforms(queue, FIXED_DT, vort_eps, buoyancy, temp_relax, idle);
             false
         }

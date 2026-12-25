@@ -74,6 +74,10 @@ impl App {
         };
 
         rt.fluid.poll_stats(&rt.gpu.device);
+        if let Some(msg) = rt.fluid.take_solid_force_error() {
+            eprintln!("[GasLab] {msg}");
+            self.s.ui.show_toast(msg);
+        }
 
         let now = Instant::now();
         let dt = now
@@ -179,6 +183,9 @@ impl App {
         let theme_changed = self.s.apply_actions(pending_actions);
         if theme_changed {
             ui::theme::apply_theme(&rt.egui_ctx, self.s.ui.color_scheme);
+        }
+        if !self.s.canvas_input.is_dragging() {
+            self.s.history.commit_if_changed(&self.s.scene);
         }
         self.s.sync_project_after_actions();
 
@@ -302,13 +309,16 @@ impl App {
         pending_input.update_solid_drag_velocities(&mut self.s.scene, substeps);
         if substeps > 0 && !self.s.sim.paused {
             let rigid_dt = frame_step_dt * substeps as f32;
+            let forces = rt.fluid.take_solid_forces();
             crate::fluid::rigid_body::step_rigid_bodies(
                 &mut self.s.scene.shapes,
-                rt.fluid.cached_solid_forces(),
+                forces,
                 rigid_dt,
                 pending_input.dragged_solid_idx(),
             );
-            self.s.history.sync_dynamic_poses(&self.s.scene);
+            if pending_input.dragged_solid_idx().is_none() {
+                self.s.history.sync_dynamic_poses(&self.s.scene);
+            }
         }
         let dims = rt.fluid.dims();
         let source_step = (substeps > 0).then(|| {
@@ -332,7 +342,6 @@ impl App {
         rt.fluid.domain_m = self.s.projects.active.domain_length_m;
         rt.fluid.write_solid_uniform(
             &rt.gpu.queue,
-            frame_step_dt,
             self.s.tool.solid_soft_landing_ms * 0.001,
             &self.s.scene.shapes,
             preview,

@@ -5,7 +5,11 @@
 > **Supersonic Euler 当前边界（2026-12-25）**：状态盒 `ρ∈[0.04,12]`、`p∈[0.015,16]`、温度比 `θ=T/T∞≤24`、`|u|≤4`，最大波速 `|u|+c≤4+√24`，`CFL≤0.40`；常量单源在 `src/fluid/bounds.rs`。守恒态写入、源项/发射器以及边界 ghost（含高节流 plenum 入口密度上界与固壁 ghost）越界时由显式夹断修正并计入 `SimStats`（ρ / p·T / u 分项），带 `1e-5/1e-4` 舍入容差以避免边界态重复计数；通量重构的 MUSCL/正性限幅属于内部通量保护，不计入状态夹断。UI 状态栏与 Physics 卡显示 clamp 计数和边界；辐射冷却（`θ>1.85`）、sponge/outflow 吸收与源项是具名非守恒项。
 >
 > **FSI 力耦合**：刚体在两种体制下都直接使用 GPU 原始气动力/力矩按 `F / m`、`τ / I` 积分，无模式增益；UI Aerodynamics 读数对同一份原始力只做物理单位换算（N/m、N·m/m）。
+
+> **固体浸入边界近似（非守恒）**：当前固体是 cut-cell-less 的软分数/ghost 浸入边界，不做部分体积通量。Supersonic 下非活动流体格（固体内部）在每个 RK 子步写回静止环境态，运动/变形固体附近的质量与能量不守恒、不计入守恒账本；刚体形状（`is_dynamic()`）的 `solid_fraction` 直接跟踪当前 SDF、不再经过 `tau_land` 软化滞后，静止形状仍使用软落地；`solid.dt` 由当前体制的 `GpuFluid::step_dt()` 统一提供（Low-Mach 为 `FIXED_DT`，Supersonic 为外步声学时间）。部分体积守恒通量仍是长期项，见 `TODO.md`。
 >
+> **刚体状态与力回读**：Undo/Redo 快照保留动态刚体位姿、线速度与角速度；连续刚体运动只同步当前游标不产生历史步，拖拽实体或存在非动态差异时跳过同步；保存项目与剪贴板复制/粘贴统一经 `rest_state()` 清零速度/角速度。`ForceBalance` 异步回读每次仅消费一次（消费后标记 stale，不重复施加旧力），非有限回读拒绝并显示 toast/stderr，shape 数量减少时清零缓存尾部。拖拽期间冻结刚体角速度（旋转手柄同时冻结线速度）。
+
 > **体制切换归一化**：`BoundaryConfig::normalize_for_mode` 统一处理边界：Low-Mach 将 Mach-freestream 入口归一化为 Plenum（保留 `mach_saved` 以便切回 Supersonic 恢复 Mach），Plenum 来源保持不变；`ProjectRecipe::apply`、项目载入、`SetSolverMode`、Reset 与 Undo/Redo 均走该入口，`SetSolverMode` 同步 `projects.active.boundary`。`paint_span`/`update_port_span`/`toggle_port_kind` 保留端口 `inflow_mode`/`mach_saved`（合并冲突时 Mach 优先）。Low-Mach 下 Acoustic 发射器与工具调制模式归一到 Continuous（含剪贴板粘贴/复制；`emitters.wgsl` 亦在 Low-Mach 退化 mode 3）。Rainbow 发射器的时间派生 RGB 从 Undo/项目基线快照中剥离，实时颜色仍由 `tick_rainbow_emitters` 驱动。
 >
 > [`ui-demo.html`](./ui-demo.html) 已标记为历史原型，不是当前实现真源；当前 UI 以 `src/ui/` 为准。

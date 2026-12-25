@@ -286,12 +286,16 @@ impl GpuFluid {
         self.readback.cached
     }
 
-    pub fn cached_solid_forces(&self) -> &[SolidForceGpu] {
-        &self.forces.cached
+    pub fn take_solid_forces(&mut self) -> &[SolidForceGpu] {
+        self.forces.take()
     }
 
     pub fn cached_solid_force(&self, idx: usize) -> Option<SolidForceGpu> {
-        self.forces.cached.get(idx).copied()
+        self.forces.cached_force(idx)
+    }
+
+    pub fn take_solid_force_error(&mut self) -> Option<&'static str> {
+        self.forces.take_error()
     }
 
     pub fn clear_tracer(&self, encoder: &mut wgpu::CommandEncoder) {

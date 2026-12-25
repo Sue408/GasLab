@@ -30,7 +30,7 @@ fn f16_visual_tracer_tracks_compressible_sources_and_converts_back() {
         dt: FIXED_DT,
         ..Default::default()
     };
-    fluid.write_solid_uniform(&queue, FIXED_DT, 0.02, &[], None);
+    fluid.write_solid_uniform(&queue, 0.02, &[], None);
     fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.0, 0.0, src);
     let mut enc = device.create_command_encoder(&Default::default());
     fluid.encode_step(&mut enc, 0.0, 0.0, true);
@@ -71,7 +71,7 @@ fn compressible_blast_wave_propagates_symmetrically_and_reflects() {
         dt: FIXED_DT * 4.0,
         ..Default::default()
     };
-    fluid.write_solid_uniform(&queue, FIXED_DT, 0.02, &[], None);
+    fluid.write_solid_uniform(&queue, 0.02, &[], None);
     fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.0, 0.0, blast);
     let mut enc = device.create_command_encoder(&Default::default());
     fluid.encode_step(&mut enc, 0.0, 0.0, true);
@@ -152,7 +152,7 @@ fn compressible_delaval_nozzle_chokes_and_accelerates_to_supersonic() {
     ];
 
     // Land solids immediately and run flow to steady supersonic expansion
-    fluid.write_solid_uniform(&queue, FIXED_DT, 1e-4, &shapes, None);
+    fluid.write_solid_uniform(&queue, 1e-4, &shapes, None);
     let idle = SourceUniform {
         ..Default::default()
     };
@@ -207,7 +207,7 @@ fn compressible_supersonic_wedge_forms_oblique_shock_cleanly() {
     fluid.write_boundary_uniform(&queue, None, None);
 
     let shapes = [ShapeGpu::wedge(0.45, 0.50, 0.12, 0.07, 0.0)];
-    fluid.write_solid_uniform(&queue, FIXED_DT, 1e-4, &shapes, None);
+    fluid.write_solid_uniform(&queue, 1e-4, &shapes, None);
     let idle = SourceUniform {
         ..Default::default()
     };
@@ -257,7 +257,7 @@ fn compressible_emitter_and_source_smoke_stay_bounded_with_outflow_boundary() {
     fluid.solver_mode = SolverMode::Compressible;
     fluid.boundary = BoundaryConfig::wind_tunnel(1.0);
     fluid.write_boundary_uniform(&queue, None, None);
-    fluid.write_solid_uniform(&queue, FIXED_DT, 0.02, &[], None);
+    fluid.write_solid_uniform(&queue, 0.02, &[], None);
 
     let read_tracer = |fluid: &GpuFluid| -> Vec<[f32; 4]> {
         readback_vec(
@@ -403,7 +403,7 @@ fn reactive_euler_detonation_wave_ignites_to_supersonic_and_consumes_fuel() {
     fluid.solver_mode = SolverMode::Compressible;
     fluid.boundary = BoundaryConfig::open_muzzle();
     fluid.write_boundary_uniform(&queue, None, None);
-    fluid.write_solid_uniform(&queue, FIXED_DT, 0.02, &[], None);
+    fluid.write_solid_uniform(&queue, 0.02, &[], None);
 
     // Paint a wide premixed fuel strip across the center of the chamber using mode 7.
     let fuel_paint = SourceUniform {
@@ -515,7 +515,7 @@ fn rocket_engine_preset_sustains_hot_supersonic_mach_diamond_exhaust() {
         .apply(&mut sim, &mut fluid, &mut scene, &mut enc);
     queue.submit(std::iter::once(enc.finish()));
     fluid.write_boundary_uniform(&queue, None, None);
-    fluid.write_solid_uniform(&queue, FIXED_DT, 0.02, &scene.shapes, None);
+    fluid.write_solid_uniform(&queue, 0.02, &scene.shapes, None);
     fluid.write_emitter_uniform(&queue, FIXED_DT, &scene.emitters);
     fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.0, 0.0, SourceUniform::default());
 
@@ -571,7 +571,7 @@ fn compressible_outflow_absorbs_incident_shockwave_without_strong_reflection() {
             BoundaryConfig::closed()
         };
         fluid.write_boundary_uniform(&queue, None, None);
-        fluid.write_solid_uniform(&queue, FIXED_DT, 0.02, &[], None);
+        fluid.write_solid_uniform(&queue, 0.02, &[], None);
 
         // Launch a clean planar shockwave from x = 0.68 toward the Right edge (x = 1.0).
         let blast = SourceUniform {
@@ -648,7 +648,7 @@ fn compressible_farfield_sponge_absorbs_oblique_2d_blast_across_all_open_edges()
             BoundaryConfig::closed()
         };
         fluid.write_boundary_uniform(&queue, None, None);
-        fluid.write_solid_uniform(&queue, FIXED_DT, 0.02, &[], None);
+        fluid.write_solid_uniform(&queue, 0.02, &[], None);
 
         // Off-center 2D circular blast so waves strike Top, Bottom, Left, Right, and corners
         // at a full spectrum of oblique incidence angles.
@@ -709,7 +709,7 @@ fn delaval_nozzle_preset_stays_stable_with_clean_supersonic_core_over_long_run()
         .apply(&mut sim, &mut fluid, &mut scene, &mut enc);
     queue.submit(std::iter::once(enc.finish()));
     fluid.write_boundary_uniform(&queue, None, None);
-    fluid.write_solid_uniform(&queue, FIXED_DT, 0.02, &scene.shapes, None);
+    fluid.write_solid_uniform(&queue, 0.02, &scene.shapes, None);
     fluid.write_emitter_uniform(&queue, FIXED_DT, &scene.emitters);
     fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.0, 0.0, SourceUniform::default());
 
@@ -769,7 +769,7 @@ fn rotating_detonation_preset_sustains_unidirectional_multi_lap_wave() {
         .apply(&mut sim, &mut fluid, &mut scene, &mut enc);
     queue.submit(std::iter::once(enc.finish()));
     fluid.write_boundary_uniform(&queue, None, None);
-    fluid.write_solid_uniform(&queue, FIXED_DT, 0.02, &scene.shapes, None);
+    fluid.write_solid_uniform(&queue, 0.02, &scene.shapes, None);
 
     let step_dt = fluid.step_dt();
     let n = dims.vel_n as usize;
@@ -885,7 +885,7 @@ fn acoustic_double_slit_produces_constructive_and_destructive_interference_fring
         .apply(&mut sim, &mut fluid, &mut scene, &mut enc);
     queue.submit(std::iter::once(enc.finish()));
     fluid.write_boundary_uniform(&queue, None, None);
-    fluid.write_solid_uniform(&queue, FIXED_DT, 0.02, &scene.shapes, None);
+    fluid.write_solid_uniform(&queue, 0.02, &scene.shapes, None);
 
     let step_dt = fluid.step_dt();
     let n = dims.vel_n as usize;
@@ -956,7 +956,7 @@ fn phased_array_steers_acoustic_beam_off_axis() {
         .apply(&mut sim, &mut fluid, &mut scene, &mut enc);
     queue.submit(std::iter::once(enc.finish()));
     fluid.write_boundary_uniform(&queue, None, None);
-    fluid.write_solid_uniform(&queue, FIXED_DT, 0.02, &scene.shapes, None);
+    fluid.write_solid_uniform(&queue, 0.02, &scene.shapes, None);
 
     let step_dt = fluid.step_dt();
     let n = dims.vel_n as usize;
@@ -1030,7 +1030,7 @@ fn auto_cycling_pulse_detonation_fires_multiple_distinct_blasts() {
         .apply(&mut sim, &mut fluid, &mut scene, &mut enc);
     queue.submit(std::iter::once(enc.finish()));
     fluid.write_boundary_uniform(&queue, None, None);
-    fluid.write_solid_uniform(&queue, FIXED_DT, 0.02, &scene.shapes, None);
+    fluid.write_solid_uniform(&queue, 0.02, &scene.shapes, None);
 
     let step_dt = fluid.step_dt();
     let mut sim_time = 0.0_f32;

@@ -9,19 +9,50 @@ pub const ANGULAR_DAMP_RATE: f32 = 0.30;
 const MAX_LIN_ACCEL: f32 = 240.0;
 const MAX_ANG_ACCEL: f32 = 480.0;
 const CONTACT_ITERS: usize = 3;
+// Minimum solid half-extent is 0.008 (thickness 0.016); keep per-substep travel below half of it.
+const SWEEP_MAX_TRAVEL: f32 = 0.008;
 
-/// Advances all `Pinned` and `Free` rigid-body obstacles using GPU-integrated aerodynamic
-/// forces/torques and resolves wall & inter-obstacle contacts via exact CPU SDF sampling.
-pub fn step_rigid_bodies(
+fn sweep_step_limit(
+    shapes: &[ShapeGpu],
+    forces: &[SolidForceGpu],
+    dragged_idx: Option<usize>,
+) -> f32 {
+    let mut limit = f32::INFINITY;
+    for (i, shape) in shapes.iter().enumerate() {
+        let motion = shape.motion();
+        if motion == SolidMotion::Fixed || dragged_idx == Some(i) {
+            continue;
+        }
+        let f = forces[i];
+        let inv_i = 1.0 / shape.moment_of_inertia();
+        let alpha = (f.torque * inv_i).abs().clamp(0.0, MAX_ANG_ACCEL);
+        let w = shape.omega().abs();
+        let r = shape.bounding_radius();
+        let wr = w * r;
+        let angular_h =
+            2.0 * SWEEP_MAX_TRAVEL / (wr + (wr * wr + 4.0 * alpha * r * SWEEP_MAX_TRAVEL).sqrt());
+        limit = limit.min(angular_h);
+
+        if motion == SolidMotion::Free {
+            let inv_m = 1.0 / shape.mass();
+            let a = ((f.fx * inv_m).powi(2) + (f.fy * inv_m).powi(2))
+                .sqrt()
+                .clamp(0.0, MAX_LIN_ACCEL);
+            let v = (shape.velocity()[0].powi(2) + shape.velocity()[1].powi(2)).sqrt();
+            let linear_h =
+                2.0 * SWEEP_MAX_TRAVEL / (v + (v * v + 4.0 * a * SWEEP_MAX_TRAVEL).sqrt());
+            limit = limit.min(linear_h);
+        }
+    }
+    limit
+}
+
+fn integrate_bodies(
     shapes: &mut [ShapeGpu],
     forces: &[SolidForceGpu],
     dt: f32,
     dragged_idx: Option<usize>,
 ) {
-    if dt <= 1e-6 || !shapes.iter().any(|s| s.is_dynamic()) {
-        return;
-    }
-    let dt = dt.min(0.05);
     let lin_damp = (-LINEAR_DAMP_RATE * dt).exp();
     let ang_damp = (-ANGULAR_DAMP_RATE * dt).exp();
     // Use the raw GPU force directly for every mode: compressible p is normalized by rho0*c0^2
@@ -30,10 +61,14 @@ pub fn step_rigid_bodies(
     // raw force by physical unit scales only.
     for (i, shape) in shapes.iter_mut().enumerate() {
         let motion = shape.motion();
-        if motion == SolidMotion::Fixed || dragged_idx == Some(i) {
+        if motion == SolidMotion::Fixed {
             continue;
         }
-        let f = forces.get(i).copied().unwrap_or_default();
+        if dragged_idx == Some(i) {
+            shape.set_omega(0.0);
+            continue;
+        }
+        let f = forces[i];
         let inv_m = 1.0 / shape.mass();
         let inv_i = 1.0 / shape.moment_of_inertia();
 
@@ -57,7 +92,9 @@ pub fn step_rigid_bodies(
             shape.set_velocity([0.0, 0.0]);
         }
     }
+}
 
+fn resolve_contacts(shapes: &mut [ShapeGpu], dragged_idx: Option<usize>) {
     for _ in 0..CONTACT_ITERS {
         for (i, shape) in shapes.iter_mut().enumerate() {
             if shape.is_dynamic() && dragged_idx != Some(i) {
@@ -84,6 +121,28 @@ pub fn step_rigid_bodies(
                 resolve_pair_contact(&mut head[i], &mut tail[0], dyn_i, dyn_j);
             }
         }
+    }
+}
+
+/// Advances all `Pinned` and `Free` rigid-body obstacles using GPU-integrated aerodynamic
+/// forces/torques and resolves wall & inter-obstacle contacts via exact CPU SDF sampling.
+/// Motion is sub-stepped by actual acceleration/speed so fast or thin bodies cannot tunnel.
+pub fn step_rigid_bodies(
+    shapes: &mut [ShapeGpu],
+    forces: &[SolidForceGpu],
+    dt: f32,
+    dragged_idx: Option<usize>,
+) {
+    if dt <= 1e-6 || !shapes.iter().any(|s| s.is_dynamic()) {
+        return;
+    }
+    let mut remaining = dt;
+    while remaining > 1e-6 {
+        let h = remaining.min(sweep_step_limit(shapes, forces, dragged_idx));
+        debug_assert!(h > 0.0 && h.is_finite());
+        integrate_bodies(shapes, forces, h, dragged_idx);
+        resolve_contacts(shapes, dragged_idx);
+        remaining -= h;
     }
 }
 
@@ -262,7 +321,7 @@ fn resolve_pair_contact(a: &mut ShapeGpu, b: &mut ShapeGpu, dyn_a: bool, dyn_b: 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{FIXED_DT, SimConfig, SolverMode};
+    use crate::config::{FIXED_DT, MAX_SUBSTEPS, SimConfig, SolverMode};
     use crate::fluid::GpuFluid;
     use crate::fluid::boundary::BoundaryConfig;
     use crate::fluid::fields::{GridDims, SourceUniform};
@@ -405,6 +464,70 @@ mod tests {
     }
 
     #[test]
+    fn dragged_rigid_body_freezes_spin_and_ignores_forces() {
+        let mut body = ShapeGpu::circle(0.4, 0.5, 0.05);
+        body.set_motion(SolidMotion::Free);
+        body.set_velocity([0.2, 0.0]);
+        body.set_omega(5.0);
+        let mut shapes = [body];
+        let forces = [SolidForceGpu {
+            fx: 0.5,
+            fy: -0.2,
+            torque: 0.4,
+            ref_len: 0.1,
+        }];
+        let c0 = shapes[0].center();
+        step_rigid_bodies(&mut shapes, &forces, 1.0 / 60.0, Some(0));
+        assert_eq!(shapes[0].center(), c0);
+        assert_eq!(shapes[0].omega(), 0.0);
+        assert_eq!(shapes[0].velocity(), [0.2, 0.0]);
+    }
+
+    #[test]
+    fn free_body_uses_full_max_substep_dt_without_truncation() {
+        let mut body = ShapeGpu::circle(0.30, 0.50, 0.04);
+        body.set_motion(SolidMotion::Free);
+        body.set_velocity([3.0, 0.0]);
+        let mut shapes = [body];
+        let forces = [SolidForceGpu::default()];
+        let dt = FIXED_DT * MAX_SUBSTEPS as f32;
+        let start_x = shapes[0].center()[0];
+        step_rigid_bodies(&mut shapes, &forces, dt, None);
+        let disp = shapes[0].center()[0] - start_x;
+        let expected = 3.0 * (1.0 - (-LINEAR_DAMP_RATE * dt).exp()) / LINEAR_DAMP_RATE;
+        assert!(
+            (disp - expected).abs() < 1e-3,
+            "full dt displacement should match damped travel: got={disp:.4} expected={expected:.4}"
+        );
+        assert!(
+            disp > 0.19,
+            "rigid dt must not be silently truncated to 0.05 s: disp={disp:.4}"
+        );
+    }
+
+    #[test]
+    fn free_body_cannot_tunnel_through_thin_wall_at_max_substep_dt() {
+        let mut ball = ShapeGpu::circle(0.48, 0.50, 0.03);
+        ball.set_motion(SolidMotion::Free);
+        ball.set_velocity([3.5, 0.0]);
+        let wall = ShapeGpu::rect_rotated(0.58, 0.50, 0.008, 0.30, 0.0);
+        let mut shapes = [ball, wall];
+        let forces = [SolidForceGpu::default(); 2];
+        let dt = FIXED_DT * MAX_SUBSTEPS as f32;
+
+        step_rigid_bodies(&mut shapes, &forces, dt, None);
+
+        let end = shapes[0].center();
+        let vx = shapes[0].velocity()[0];
+        assert!(
+            end[0] < 0.55 && vx < -0.5,
+            "fast free body must hit and rebound off thin wall instead of tunneling: x={:.4} vx={:.4}",
+            end[0],
+            vx
+        );
+    }
+
+    #[test]
     fn free_pair_collision_transfers_momentum_and_keeps_bodies_separated() {
         let mut a = ShapeGpu::circle(0.35, 0.50, 0.05);
         a.set_motion(SolidMotion::Free);
@@ -491,7 +614,7 @@ mod tests {
         let init_center = scene.shapes[1].center();
         let mut peak_omega = 0.0_f32;
         for _ in 0..60 {
-            fluid.write_solid_uniform(&queue, FIXED_DT, 0.02, &scene.shapes, None);
+            fluid.write_solid_uniform(&queue, 0.02, &scene.shapes, None);
             let mut enc = device.create_command_encoder(&Default::default());
             for _ in 0..2 {
                 fluid.encode_step(&mut enc, sim.vorticity, 0.0, false);
@@ -507,7 +630,7 @@ mod tests {
 
             step_rigid_bodies(
                 &mut scene.shapes,
-                fluid.cached_solid_forces(),
+                fluid.take_solid_forces(),
                 FIXED_DT * 2.0,
                 None,
             );
@@ -568,7 +691,7 @@ mod tests {
             } else {
                 SourceUniform::default()
             };
-            fluid.write_solid_uniform(&queue, step_dt, 1e-4, &scene.shapes, None);
+            fluid.write_solid_uniform(&queue, 1e-4, &scene.shapes, None);
             fluid.write_step_uniforms(&queue, step_dt, 0.0, 0.0, 0.0, src);
             let mut enc = device.create_command_encoder(&Default::default());
             fluid.encode_step(&mut enc, 0.0, 0.0, frame < 5);
@@ -581,12 +704,7 @@ mod tests {
             });
             fluid.poll_stats(&device);
 
-            step_rigid_bodies(
-                &mut scene.shapes,
-                fluid.cached_solid_forces(),
-                step_dt,
-                None,
-            );
+            step_rigid_bodies(&mut scene.shapes, fluid.take_solid_forces(), step_dt, None);
             peak_vx = peak_vx.max(scene.shapes[0].velocity()[0]);
         }
 

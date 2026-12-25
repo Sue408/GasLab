@@ -148,7 +148,7 @@ fn v1_v2_v3_optics_lic_and_piv_particles_render_distinct_outputs_on_gpu() {
         },
     ];
     for src in sources {
-        fluid.write_solid_uniform(&queue, 1.0 / 60.0, 0.02, &[], None);
+        fluid.write_solid_uniform(&queue, 0.02, &[], None);
         fluid.write_step_uniforms(&queue, 1.0 / 60.0, 0.0, 0.0, 0.0, src);
         let mut enc = device.create_command_encoder(&Default::default());
         fluid.encode_step(&mut enc, 0.0, 0.0, true);

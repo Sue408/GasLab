@@ -417,7 +417,7 @@ fn f16_panel_flag_routes_display_to_live_f16_tracer() {
         dt: 1.0 / 120.0,
         ..Default::default()
     };
-    fluid.write_solid_uniform(&queue, 1.0 / 120.0, 0.02, &[], None);
+    fluid.write_solid_uniform(&queue, 0.02, &[], None);
     fluid.write_step_uniforms(&queue, 1.0 / 120.0, 0.0, 0.0, 0.0, src);
     let mut enc = device.create_command_encoder(&Default::default());
     fluid.encode_step(&mut enc, 0.0, 0.0, true);
@@ -523,7 +523,7 @@ fn grid_rebuild_rebinds_renderer_to_new_fluid_buffers() {
         dt: 1.0 / 120.0,
         ..Default::default()
     };
-    fluid.write_solid_uniform(&queue, 1.0 / 120.0, 0.02, &[], None);
+    fluid.write_solid_uniform(&queue, 0.02, &[], None);
     fluid.write_step_uniforms(&queue, 1.0 / 120.0, 0.0, 0.0, 0.0, src);
     let mut enc = device.create_command_encoder(&Default::default());
     fluid.encode_step(&mut enc, 0.0, 0.0, true);
@@ -577,7 +577,7 @@ fn shader_view_modes_render_distinct_nonempty_frames() {
         },
     ];
     for src in sources {
-        fluid.write_solid_uniform(&queue, 1.0 / 120.0, 0.02, &[], None);
+        fluid.write_solid_uniform(&queue, 0.02, &[], None);
         fluid.write_step_uniforms(&queue, 1.0 / 120.0, 0.0, 0.0, 0.0, src);
         let mut enc = device.create_command_encoder(&Default::default());
         fluid.encode_step(&mut enc, 0.0, 0.0, true);

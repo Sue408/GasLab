@@ -671,7 +671,7 @@ mod tests {
             fluid.write_boundary_uniform(&queue, None, None);
 
             let step_dt = fluid.step_dt();
-            fluid.write_solid_uniform(&queue, step_dt, 0.02, &scene.shapes, None);
+            fluid.write_solid_uniform(&queue, 0.02, &scene.shapes, None);
             let mut sim_t = 0.0_f32;
             for _ in 0..4 {
                 fluid.write_emitter_uniform_at(&queue, step_dt, sim_t, &scene.emitters);
@@ -734,7 +734,7 @@ mod tests {
             id.build().apply(&mut sim, &mut fluid, &mut scene, &mut enc);
             queue.submit(std::iter::once(enc.finish()));
             fluid.write_boundary_uniform(&queue, None, None);
-            fluid.write_solid_uniform(&queue, crate::config::FIXED_DT, 0.02, &scene.shapes, None);
+            fluid.write_solid_uniform(&queue, 0.02, &scene.shapes, None);
             fluid.write_emitter_uniform(&queue, crate::config::FIXED_DT, &scene.emitters);
             fluid.write_step_uniforms(
                 &queue,

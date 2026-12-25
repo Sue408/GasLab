@@ -30,7 +30,7 @@ fn single_pass_visual_tracer_still_advects_smoke() {
     let (device, queue) = create_headless_device();
     let dims = GridDims::new(64, 64);
     let mut fluid = GpuFluid::new(&device, dims);
-    fluid.write_solid_uniform(&queue, FIXED_DT, 0.02, &[], None);
+    fluid.write_solid_uniform(&queue, 0.02, &[], None);
     fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.0, 0.0, smoke_source());
     let mut enc = device.create_command_encoder(&Default::default());
     fluid.encode_step(&mut enc, 0.0, 0.0, true);
@@ -56,7 +56,7 @@ fn skipped_visual_tracer_update_leaves_smoke_unchanged() {
     let (device, queue) = create_headless_device();
     let dims = GridDims::new(64, 64);
     let mut fluid = GpuFluid::new(&device, dims);
-    fluid.write_solid_uniform(&queue, FIXED_DT, 0.02, &[], None);
+    fluid.write_solid_uniform(&queue, 0.02, &[], None);
     fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.0, 0.0, smoke_source());
     let mut enc = device.create_command_encoder(&Default::default());
     fluid.encode_step(&mut enc, 0.0, 0.0, true);
@@ -91,7 +91,7 @@ fn f16_visual_tracer_roundtrip_preserves_smoke_magnitude() {
     }
     let emitter = crate::fluid::emitter::EmitterGpu::smoke([0.5, 0.5], 0.07, 0.9, [0.85, 0.0, 0.0]);
     let obstacle = [crate::fluid::solid::ShapeGpu::circle(0.2, 0.2, 0.06)];
-    fluid.write_solid_uniform(&queue, FIXED_DT, 0.02, &obstacle, None);
+    fluid.write_solid_uniform(&queue, 0.02, &obstacle, None);
     fluid.write_emitter_uniform(&queue, FIXED_DT, &[emitter]);
     fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.0, 0.0, SourceUniform::default());
     let mut enc = device.create_command_encoder(&Default::default());
@@ -179,7 +179,7 @@ fn tracer_and_solid_steps_do_not_require_shader_f16() {
     let shapes = [crate::fluid::solid::ShapeGpu::circle(0.30, 0.50, 0.06)];
     let emitter =
         crate::fluid::emitter::EmitterGpu::smoke([0.50, 0.50], 0.06, 0.9, [0.8, 0.0, 0.0]);
-    fluid.write_solid_uniform(&queue, FIXED_DT, 0.02, &shapes, None);
+    fluid.write_solid_uniform(&queue, 0.02, &shapes, None);
     fluid.write_emitter_uniform(&queue, FIXED_DT, &[emitter]);
     fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.0, 0.0, SourceUniform::default());
     let mut enc = device.create_command_encoder(&Default::default());
@@ -210,7 +210,7 @@ fn maccormack_velocity_retains_vortex_energy_and_mirror_symmetry() {
     let dims = GridDims::new(64, 64);
     let mut fluid = GpuFluid::new(&device, dims);
     fluid.pressure_solver = crate::config::PressureSolverKind::Multigrid;
-    fluid.write_solid_uniform(&queue, FIXED_DT, 0.02, &[], None);
+    fluid.write_solid_uniform(&queue, 0.02, &[], None);
 
     // Drive a clean symmetric moderate-speed vortex dipole along the horizontal centerline
     // so it stays in the chamber interior over 60 free-coasting steps.
@@ -302,7 +302,7 @@ fn cubic_maccormack_tracer_preserves_sharp_filament_and_monotonicity() {
         fluid.pressure_solver = crate::config::PressureSolverKind::Multigrid;
         fluid.boundary = crate::fluid::boundary::BoundaryConfig::wind_tunnel(0.55);
         fluid.write_boundary_uniform(&queue, None, None);
-        fluid.write_solid_uniform(&queue, FIXED_DT, 0.02, &[], None);
+        fluid.write_solid_uniform(&queue, 0.02, &[], None);
         fluid.tracer_single_pass = single_pass;
 
         // Warm up uniform rightward wind tunnel flow first.

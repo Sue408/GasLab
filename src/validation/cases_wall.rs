@@ -40,7 +40,7 @@ pub fn run_wall_projection(
     fluid.boundary = BoundaryConfig::closed();
     reset_fluid(device, queue, &mut fluid);
     fluid.write_boundary_uniform(queue, None, None);
-    fluid.write_solid_uniform(queue, FIXED_DT, 0.02, &[], None);
+    fluid.write_solid_uniform(queue, 0.02, &[], None);
 
     let dx = 1.0 / nu as f64;
     let phi = |i: usize, j: usize| {

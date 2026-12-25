@@ -12,7 +12,7 @@ fn setup_compressible_with(boundary: BoundaryConfig) -> (wgpu::Device, wgpu::Que
     fluid.solver_mode = SolverMode::Compressible;
     fluid.boundary = boundary;
     fluid.write_boundary_uniform(&queue, None, None);
-    fluid.write_solid_uniform(&queue, FIXED_DT, 0.02, &[], None);
+    fluid.write_solid_uniform(&queue, 0.02, &[], None);
     let mut enc = device.create_command_encoder(&Default::default());
     fluid.reset(&mut enc);
     queue.submit(std::iter::once(enc.finish()));

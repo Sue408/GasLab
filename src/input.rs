@@ -247,22 +247,34 @@ impl CanvasInputState {
     /// Updates per-shape drag velocities before GPU upload so dragged obstacles stir the gas.
     pub fn update_solid_drag_velocities(&mut self, scene: &mut SceneObjects, substeps: u32) {
         scene.clear_solid_velocities();
-        if let DragMode::MoveSolid {
-            idx,
-            ref mut prev_center,
-            ..
-        } = self.drag
-            && let Some(shape) = scene.shapes.get_mut(idx)
-        {
-            let cur = shape.center();
-            if substeps > 0 {
-                let dt_frame = (FIXED_DT * substeps as f32).max(FIXED_DT);
-                shape.set_velocity([
-                    (cur[0] - prev_center[0]) / dt_frame,
-                    (cur[1] - prev_center[1]) / dt_frame,
-                ]);
+        match self.drag {
+            DragMode::MoveSolid {
+                idx,
+                ref mut prev_center,
+                ..
+            } => {
+                if let Some(shape) = scene.shapes.get_mut(idx) {
+                    shape.set_omega(0.0);
+                    let cur = shape.center();
+                    if substeps > 0 {
+                        let dt_frame = (FIXED_DT * substeps as f32).max(FIXED_DT);
+                        shape.set_velocity([
+                            (cur[0] - prev_center[0]) / dt_frame,
+                            (cur[1] - prev_center[1]) / dt_frame,
+                        ]);
+                    } else {
+                        shape.set_velocity([0.0, 0.0]);
+                    }
+                    *prev_center = cur;
+                }
             }
-            *prev_center = cur;
+            DragMode::RotateSolid { idx } => {
+                if let Some(shape) = scene.shapes.get_mut(idx) {
+                    shape.set_omega(0.0);
+                    shape.set_velocity([0.0, 0.0]);
+                }
+            }
+            _ => {}
         }
     }
 

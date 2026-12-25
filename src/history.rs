@@ -14,16 +14,13 @@ pub struct SceneSnapshot {
 
 impl SceneSnapshot {
     pub fn capture(scene: &SceneObjects) -> Self {
-        // Strip transient selection flags & drag velocities so pure clicks don't pollute undo history.
+        // Strip only transient selection flags; rigid-body velocity/omega are undo state.
         let shapes = scene
             .shapes
             .iter()
             .map(|&s| {
                 let mut clean = s;
-                clean.xform[2] = 0.0;
-                clean.xform[3] = 0.0;
                 clean.meta[1] &= !1u32;
-                clean.meta[2] = 0;
                 clean
             })
             .collect();
@@ -99,19 +96,33 @@ impl UndoHistory {
 
     /// Keeps the active undo snapshot synchronized with autonomous dynamic rigid-body motion
     /// so spinning rotors and drifting free bodies do not pollute the Undo stack.
+    /// Skips synchronization when any non-dynamic scene field differs so pending edits stay undoable.
     pub fn sync_dynamic_poses(&mut self, scene: &SceneObjects) {
         let Some(cur) = self.stack.get_mut(self.cursor) else {
             return;
         };
-        if cur.shapes.len() != scene.shapes.len() {
+        if cur.boundary != scene.boundary
+            || cur.shapes.len() != scene.shapes.len()
+            || cur.emitters.len() != scene.emitters.len()
+        {
             return;
+        }
+        for (snap_s, live_s) in cur.shapes.iter().zip(&scene.shapes) {
+            if snap_s.configuration_key() != live_s.configuration_key() {
+                return;
+            }
+        }
+        for (snap_e, live_e) in cur.emitters.iter().zip(&scene.emitters) {
+            if *snap_e != live_e.stable_snapshot() {
+                return;
+            }
         }
         for (snap_s, live_s) in cur.shapes.iter_mut().zip(&scene.shapes) {
             if live_s.is_dynamic() && snap_s.motion() == live_s.motion() {
                 snap_s.geom[0] = live_s.geom[0];
                 snap_s.geom[1] = live_s.geom[1];
-                snap_s.xform[0] = live_s.xform[0];
-                snap_s.xform[1] = live_s.xform[1];
+                snap_s.xform = live_s.xform;
+                snap_s.meta[2] = live_s.meta[2];
             }
         }
     }
@@ -168,6 +179,90 @@ mod tests {
         assert!(hist.commit_if_changed(&scene));
         assert!(hist.undo(&mut scene));
         assert!(scene.emitters[0].is_rainbow());
+    }
+
+    #[test]
+    fn undo_redo_preserves_rigid_body_linear_and_angular_velocity() {
+        let mut body = ShapeGpu::circle(0.3, 0.5, 0.04);
+        body.set_motion(crate::fluid::solid::SolidMotion::Free);
+        body.set_velocity([1.2, -0.4]);
+        body.set_omega(2.5);
+        let mut scene = SceneObjects {
+            shapes: vec![body],
+            ..Default::default()
+        };
+        let mut hist = UndoHistory::default();
+        hist.reset_to(&scene);
+
+        for _ in 0..4 {
+            scene.shapes[0].set_center([0.32, 0.49]);
+            scene.shapes[0].set_velocity([1.1, -0.3]);
+            scene.shapes[0].set_omega(2.0);
+            hist.sync_dynamic_poses(&scene);
+            assert!(!hist.commit_if_changed(&scene));
+        }
+        let pre_edit_v = scene.shapes[0].velocity();
+        let pre_edit_w = scene.shapes[0].omega();
+
+        scene.shapes[0].set_radius(0.07);
+        assert!(hist.commit_if_changed(&scene));
+        assert!(hist.undo(&mut scene));
+        assert!((scene.shapes[0].geom[2] - 0.04).abs() < 1e-6);
+        assert_eq!(scene.shapes[0].velocity(), pre_edit_v);
+        assert!((scene.shapes[0].omega() - pre_edit_w).abs() < 1e-6);
+        assert!(hist.redo(&mut scene));
+        assert!((scene.shapes[0].geom[2] - 0.07).abs() < 1e-6);
+        assert_eq!(scene.shapes[0].velocity(), pre_edit_v);
+        assert!((scene.shapes[0].omega() - pre_edit_w).abs() < 1e-6);
+    }
+
+    #[test]
+    fn dynamic_pose_edit_commits_before_sync_and_undo_restores_it() {
+        let mut body = ShapeGpu::rect_rotated(0.5, 0.5, 0.12, 0.02, 10.0_f32.to_radians());
+        body.set_motion(crate::fluid::solid::SolidMotion::Pinned);
+        body.set_omega(2.0);
+        let mut scene = SceneObjects {
+            shapes: vec![body],
+            ..Default::default()
+        };
+        let mut hist = UndoHistory::default();
+        hist.reset_to(&scene);
+
+        scene.shapes[0].set_angle_deg(35.0);
+        assert!(hist.commit_if_changed(&scene));
+        scene.shapes[0].set_angle_deg(40.0);
+        scene.shapes[0].set_omega(2.2);
+        hist.sync_dynamic_poses(&scene);
+        assert!(!hist.commit_if_changed(&scene));
+        assert!(hist.undo(&mut scene));
+        assert!((scene.shapes[0].angle_deg() - 10.0).abs() < 1e-4);
+        assert!((scene.shapes[0].omega() - 2.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn sync_dynamic_poses_skips_when_non_dynamic_scene_field_differs() {
+        let mut body = ShapeGpu::circle(0.4, 0.5, 0.05);
+        body.set_motion(crate::fluid::solid::SolidMotion::Free);
+        body.set_velocity([1.0, 0.0]);
+        let mut scene = SceneObjects {
+            shapes: vec![body],
+            ..Default::default()
+        };
+        let mut hist = UndoHistory::default();
+        hist.reset_to(&scene);
+        let initial_center = hist.stack[0].shapes[0].center();
+
+        scene.boundary = crate::fluid::boundary::BoundaryConfig::wind_tunnel(0.8);
+        scene.shapes[0].set_center([0.46, 0.5]);
+        scene.shapes[0].set_velocity([1.0, 0.0]);
+        hist.sync_dynamic_poses(&scene);
+
+        assert_eq!(
+            hist.stack[hist.cursor].shapes[0].center(),
+            initial_center,
+            "sync must skip dynamic pose writeback while an unrelated edit is pending"
+        );
+        assert!(hist.commit_if_changed(&scene));
     }
 
     #[test]

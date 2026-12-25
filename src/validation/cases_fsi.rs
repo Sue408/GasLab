@@ -11,7 +11,7 @@ use crate::scene::SceneObjects;
 
 use super::fields::{read_pressure, read_vec, wait};
 
-pub const FSI_GRID: u32 = 64;
+pub const FSI_GRID: u32 = 128;
 pub const FSI_FRAMES: u32 = 120;
 pub const FSI_BALANCE_WINDOW: u32 = 30;
 pub const FSI_SUBSTEPS: u32 = 2;
@@ -135,7 +135,7 @@ pub fn run_hinge_balance(device: &wgpu::Device, queue: &wgpu::Queue, n: u32) -> 
     }
     let mut frames = Vec::with_capacity(FSI_FRAMES as usize);
     for frame_idx in 0..FSI_FRAMES {
-        fluid.write_solid_uniform(queue, FIXED_DT, 0.02, &scene.shapes, None);
+        fluid.write_solid_uniform(queue, 0.02, &scene.shapes, None);
         fluid.write_emitter_uniform_at(queue, FIXED_DT, sim_time, &scene.emitters);
         fluid.write_step_uniforms(
             queue,
@@ -175,12 +175,7 @@ pub fn run_hinge_balance(device: &wgpu::Device, queue: &wgpu::Queue, n: u32) -> 
                 readback_pressure_torque(scene.shapes[blade_idx], &p, &solid, n as usize);
         }
         let omega_before = f64::from(scene.shapes[blade_idx].omega());
-        step_rigid_bodies(
-            &mut scene.shapes,
-            fluid.cached_solid_forces(),
-            dt_frame,
-            None,
-        );
+        step_rigid_bodies(&mut scene.shapes, fluid.take_solid_forces(), dt_frame, None);
         let omega_after = f64::from(scene.shapes[blade_idx].omega());
         total_angle_deg += omega_after * dt64 * 180.0 / std::f64::consts::PI;
         frames.push(Frame {

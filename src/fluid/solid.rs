@@ -372,6 +372,27 @@ impl ShapeGpu {
         };
     }
 
+    /// Clears rigid-body runtime velocity and angular velocity for persistence/clipboard copies.
+    pub fn rest_state(mut self) -> Self {
+        self.xform[2] = 0.0;
+        self.xform[3] = 0.0;
+        self.meta[2] = 0;
+        self
+    }
+
+    /// Comparison key ignoring selection and dynamic-body pose/velocity/omega.
+    pub fn configuration_key(self) -> Self {
+        let mut clean = self.rest_state();
+        clean.meta[1] &= !1;
+        if clean.is_dynamic() {
+            clean.geom[0] = 0.0;
+            clean.geom[1] = 0.0;
+            clean.xform[0] = 1.0;
+            clean.xform[1] = 0.0;
+        }
+        clean
+    }
+
     /// Material density relative to ambient fluid (dimensionless rho_solid / rho_fluid).
     pub fn density_ratio(self) -> f32 {
         if self.meta[3] == 0 {

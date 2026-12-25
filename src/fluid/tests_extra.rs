@@ -274,7 +274,7 @@ fn separate_clear_flow_and_solids_preserve_other_fields() {
         dt: FIXED_DT * 4.0,
         ..Default::default()
     };
-    fluid.write_solid_uniform(&queue, FIXED_DT, 0.02, &shapes, None);
+    fluid.write_solid_uniform(&queue, 0.02, &shapes, None);
     fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.0, 0.0, puff);
     let mut enc = device.create_command_encoder(&Default::default());
     for _ in 0..3 {
@@ -456,7 +456,7 @@ fn inject_incompressible(
         dt: FIXED_DT * 4.0,
         ..Default::default()
     };
-    fluid.write_solid_uniform(queue, FIXED_DT, 0.02, &[], None);
+    fluid.write_solid_uniform(queue, 0.02, &[], None);
     fluid.write_step_uniforms(queue, FIXED_DT, 0.0, 0.0, 0.0, src);
     let mut enc = device.create_command_encoder(&Default::default());
     fluid.encode_step(&mut enc, 0.0, 0.0, true);
@@ -555,7 +555,7 @@ fn compressible_clear_temperature_resets_flow_but_preserves_smoke_tracer() {
         color_oklab: srgb_to_oklab([0.8, 0.2, 0.1]),
         ..Default::default()
     };
-    fluid.write_solid_uniform(&queue, FIXED_DT, 0.02, &[], None);
+    fluid.write_solid_uniform(&queue, 0.02, &[], None);
     fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.0, 0.0, smoke_src);
     let mut enc = device.create_command_encoder(&Default::default());
     fluid.encode_step(&mut enc, 0.0, 0.0, true);
@@ -649,7 +649,7 @@ fn compressible_clear_tracer_zeros_smoke_but_keeps_conserved_flow_and_temperatur
     let mut fluid = GpuFluid::new(&device, dims);
     fluid.solver_mode = SolverMode::Compressible;
     fluid.write_boundary_uniform(&queue, None, None);
-    fluid.write_solid_uniform(&queue, FIXED_DT, 0.02, &[], None);
+    fluid.write_solid_uniform(&queue, 0.02, &[], None);
 
     let smoke_src = SourceUniform {
         pos_uv: [0.5, 0.5],

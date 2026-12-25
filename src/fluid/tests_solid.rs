@@ -21,7 +21,7 @@ fn soft_solid_transitions_monotonically_and_zeros_interior_velocity() {
         dt: FIXED_DT,
         ..Default::default()
     };
-    fluid.write_solid_uniform(&queue, FIXED_DT, 0.08, &[], None);
+    fluid.write_solid_uniform(&queue, 0.08, &[], None);
     fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.0, 0.0, push);
     let mut enc = device.create_command_encoder(&Default::default());
     fluid.encode_step(&mut enc, 0.0, 0.0, true);
@@ -36,7 +36,7 @@ fn soft_solid_transitions_monotonically_and_zeros_interior_velocity() {
     let mut prev_s = 0.0_f32;
 
     for step in 0..14 {
-        fluid.write_solid_uniform(&queue, FIXED_DT, 0.08, &shapes, None);
+        fluid.write_solid_uniform(&queue, 0.08, &shapes, None);
         fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.0, 0.0, idle);
         let mut enc = device.create_command_encoder(&Default::default());
         fluid.encode_step(&mut enc, 0.0, 0.0, false);
@@ -103,7 +103,7 @@ fn deleting_soft_solid_returns_to_divergence_free_fluid() {
 
     // Land solid completely (14 steps) and inject smoke around it
     for _ in 0..14 {
-        fluid.write_solid_uniform(&queue, FIXED_DT, 0.08, &shapes, None);
+        fluid.write_solid_uniform(&queue, 0.08, &shapes, None);
         fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.0, 0.0, idle);
         let mut enc = device.create_command_encoder(&Default::default());
         fluid.encode_step(&mut enc, 0.0, 0.0, false);
@@ -122,7 +122,7 @@ fn deleting_soft_solid_returns_to_divergence_free_fluid() {
         dt: FIXED_DT * 3.0,
         ..Default::default()
     };
-    fluid.write_solid_uniform(&queue, FIXED_DT, 0.08, &shapes, None);
+    fluid.write_solid_uniform(&queue, 0.08, &shapes, None);
     fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.0, 0.0, push);
     let mut enc = device.create_command_encoder(&Default::default());
     fluid.encode_step(&mut enc, 0.0, 0.0, true);
@@ -132,7 +132,7 @@ fn deleting_soft_solid_returns_to_divergence_free_fluid() {
     let center_idx = 32 * 64 + 32;
     let mut prev_s = 1.0_f32;
     for step in 0..14 {
-        fluid.write_solid_uniform(&queue, FIXED_DT, 0.08, &[], None);
+        fluid.write_solid_uniform(&queue, 0.08, &[], None);
         fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.0, 0.0, idle);
         let mut enc = device.create_command_encoder(&Default::default());
         fluid.encode_step(&mut enc, 0.0, 0.0, false);
@@ -198,7 +198,7 @@ fn moving_soft_solid_stirs_surrounding_gas_and_stays_divergence_free() {
     for _ in 0..16 {
         let c = circle.center();
         circle.set_center([c[0] + drag_vx * FIXED_DT, c[1]]);
-        fluid.write_solid_uniform(&queue, FIXED_DT, 0.04, &[circle], None);
+        fluid.write_solid_uniform(&queue, 0.04, &[circle], None);
         fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.0, 0.0, idle);
         let mut enc = device.create_command_encoder(&Default::default());
         fluid.encode_step(&mut enc, 0.0, 0.0, false);
@@ -263,7 +263,7 @@ fn rotated_capsule_wedge_and_airfoil_gpu_sdf_matches_cpu() {
         );
         let mut fluid = GpuFluid::new(&device, dims);
         for _ in 0..8 {
-            fluid.write_solid_uniform(&queue, FIXED_DT, 0.02, &[shape], None);
+            fluid.write_solid_uniform(&queue, 0.02, &[shape], None);
             fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.0, 0.0, idle);
             let mut enc = device.create_command_encoder(&Default::default());
             fluid.encode_step(&mut enc, 0.0, 0.0, false);
@@ -317,4 +317,42 @@ fn rotated_capsule_wedge_and_airfoil_gpu_sdf_matches_cpu() {
             shape.label()
         );
     }
+}
+
+#[test]
+fn moving_rigid_shape_tracks_sdf_without_soft_landing_lag() {
+    let (device, queue) = create_headless_device();
+    let dims = GridDims::new(64, 64);
+    let mut fluid = GpuFluid::new(&device, dims);
+
+    let mut moving = ShapeGpu::circle(0.50, 0.50, 0.12);
+    moving.set_motion(crate::fluid::solid::SolidMotion::Free);
+    moving.set_velocity([0.5, 0.0]);
+    let static_shape = ShapeGpu::circle(0.25, 0.25, 0.12);
+    let shapes = [moving, static_shape];
+    let center_idx = 32 * 64 + 32;
+    let static_center_idx = 16 * 64 + 16;
+
+    fluid.write_solid_uniform(&queue, 0.08, &shapes, None);
+    fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.0, 0.0, SourceUniform::default());
+    let mut enc = device.create_command_encoder(&Default::default());
+    fluid.encode_step(&mut enc, 0.0, 0.0, false);
+    queue.submit(std::iter::once(enc.finish()));
+
+    let s_buf: Vec<f32> = readback_vec(
+        &device,
+        &queue,
+        &fluid.buffers.solid_fraction,
+        dims.vel_cells(),
+    );
+    assert!(
+        s_buf[center_idx] >= 0.999,
+        "moving rigid shape must match its SDF immediately, got s={}",
+        s_buf[center_idx]
+    );
+    assert!(
+        s_buf[static_center_idx] < 0.5,
+        "static shape should keep soft landing progression, got s={}",
+        s_buf[static_center_idx]
+    );
 }

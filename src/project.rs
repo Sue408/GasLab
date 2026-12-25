@@ -99,9 +99,7 @@ impl ProjectRecipe {
             .shapes
             .iter()
             .map(|&s| {
-                let mut clean = s;
-                clean.xform[2] = 0.0;
-                clean.xform[3] = 0.0;
+                let mut clean = s.rest_state();
                 clean.meta[1] &= !1u32;
                 clean
             })
@@ -216,13 +214,7 @@ impl LiveBaseline {
         let shapes = scene
             .shapes
             .iter()
-            .map(|&s| {
-                let mut clean = s;
-                clean.xform[2] = 0.0;
-                clean.xform[3] = 0.0;
-                clean.meta[1] &= !1u32;
-                clean
-            })
+            .map(|&s| s.configuration_key())
             .collect();
         let emitters = scene
             .emitters
@@ -543,6 +535,64 @@ mod tests {
         store.active.domain_length_m += 0.5;
         store.sync_active_highlight(&sim, &views, &scene);
         assert_eq!(store.active_preset, None);
+    }
+
+    #[test]
+    fn live_baseline_ignores_dynamic_body_pose_velocity_and_spin() {
+        let recipe = PresetId::FreeChamber.to_recipe();
+        let mut store = ProjectStore::with_dir(std::env::temp_dir().join("gaslab_never_used"));
+        store.active_preset = Some(PresetId::FreeChamber);
+        let sim = SimConfig {
+            solver_mode: recipe.solver_mode,
+            buoyancy: recipe.buoyancy,
+            vorticity: recipe.vorticity,
+            temp_relax: recipe.temp_relax,
+            viscosity: recipe.viscosity,
+            ..Default::default()
+        };
+        let views = ViewLayoutState {
+            main: recipe.default_view,
+            ..Default::default()
+        };
+        let mut rotor = ShapeGpu::rect_rotated(0.5, 0.5, 0.12, 0.02, 0.0);
+        rotor.set_motion(crate::fluid::solid::SolidMotion::Pinned);
+        let mut scene = SceneObjects {
+            boundary: recipe.boundary.clone(),
+            shapes: vec![rotor],
+            emitters: recipe.emitters.clone(),
+            ..Default::default()
+        };
+        store.capture_live_baseline(&sim, &views, &scene);
+
+        scene.shapes[0].set_center([0.52, 0.47]);
+        scene.shapes[0].set_angle_deg(72.0);
+        scene.shapes[0].set_velocity([0.4, -0.2]);
+        scene.shapes[0].set_omega(5.5);
+        store.sync_active_highlight(&sim, &views, &scene);
+        assert_eq!(store.active_preset, Some(PresetId::FreeChamber));
+
+        scene.shapes[0].set_radius(0.09);
+        store.sync_active_highlight(&sim, &views, &scene);
+        assert_eq!(store.active_preset, None);
+    }
+
+    #[test]
+    fn project_capture_strips_rigid_body_runtime_motion() {
+        let recipe = PresetId::FreeChamber.to_recipe();
+        let sim = SimConfig::default();
+        let views = ViewLayoutState::default();
+        let mut shape = ShapeGpu::circle(0.4, 0.5, 0.05);
+        shape.set_motion(crate::fluid::solid::SolidMotion::Free);
+        shape.set_velocity([1.0, -0.5]);
+        shape.set_omega(3.0);
+        let scene = SceneObjects {
+            shapes: vec![shape],
+            ..Default::default()
+        };
+        let saved =
+            ProjectRecipe::capture_from(&recipe, "Rotating".into(), &sim, &views, &scene, false);
+        assert_eq!(saved.shapes[0].velocity(), [0.0, 0.0]);
+        assert_eq!(saved.shapes[0].omega(), 0.0);
     }
 
     #[test]

@@ -33,7 +33,7 @@ fn thermal_diffusion_conserves_heat_in_still_air() {
         dt: FIXED_DT * 4.0,
         ..Default::default()
     };
-    fluid.write_solid_uniform(&queue, FIXED_DT, 0.02, &[], None);
+    fluid.write_solid_uniform(&queue, 0.02, &[], None);
     fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.0, 0.0, heat);
     let mut enc = device.create_command_encoder(&Default::default());
     fluid.encode_step(&mut enc, 0.0, 0.0, true);
@@ -74,7 +74,7 @@ fn supersonic_mach_inflow_generates_no_fake_soot_or_burn_rate() {
     fluid.solver_mode = SolverMode::Compressible;
     fluid.boundary = BoundaryConfig::wind_tunnel_mach(2.0);
     fluid.write_boundary_uniform(&queue, None, None);
-    fluid.write_solid_uniform(&queue, FIXED_DT, 0.02, &[], None);
+    fluid.write_solid_uniform(&queue, 0.02, &[], None);
     fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.0, 0.0, SourceUniform::default());
     let mut enc = device.create_command_encoder(&Default::default());
     for _ in 0..12 {

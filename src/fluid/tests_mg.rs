@@ -34,7 +34,7 @@ fn run_projection_scenario(
     // only reaches s ~= 0.4167 and never crosses FULL_SOLID. Run >= 3 steps and
     // assert the fixture actually produced solid cells before projection.
     if !shapes.is_empty() {
-        fluid.write_solid_uniform(queue, FIXED_DT, 0.02, shapes, None);
+        fluid.write_solid_uniform(queue, 0.02, shapes, None);
         fluid.write_step_uniforms(queue, FIXED_DT, 0.0, 0.0, 0.0, idle);
         let mut enc = device.create_command_encoder(&Default::default());
         for _ in 0..3 {
@@ -54,7 +54,7 @@ fn run_projection_scenario(
         );
     }
 
-    fluid.write_solid_uniform(queue, FIXED_DT, 0.02, shapes, None);
+    fluid.write_solid_uniform(queue, 0.02, shapes, None);
     fluid.write_step_uniforms(queue, FIXED_DT, 0.0, 0.0, 0.0, source);
     let mut enc = device.create_command_encoder(&Default::default());
     fluid.encode_step(&mut enc, 0.0, 0.0, true);
@@ -374,7 +374,7 @@ fn symmetric_vertical_jet_preserves_mirror_symmetry() {
         super::emitter::EmitterGpu::thermal([0.50, 0.79], 0.022, 1.35),
     ];
 
-    fluid.write_solid_uniform(&queue, FIXED_DT, 0.02, &shapes, None);
+    fluid.write_solid_uniform(&queue, 0.02, &shapes, None);
     fluid.write_emitter_uniform(&queue, FIXED_DT, &emitters);
     fluid.write_step_uniforms(&queue, FIXED_DT, 0.50, 1.20, 0.14, SourceUniform::default());
 
@@ -447,7 +447,7 @@ fn horizontal_impulse_preserves_y_mirror_symmetry() {
     let dims = GridDims::new(64, 64);
     let mut fluid = GpuFluid::new(&device, dims);
     fluid.pressure_solver = PressureSolverKind::Multigrid;
-    fluid.write_solid_uniform(&queue, FIXED_DT, 0.02, &[], None);
+    fluid.write_solid_uniform(&queue, 0.02, &[], None);
     let src = SourceUniform {
         pos_uv: [0.60, 0.50],
         prev_uv: [0.40, 0.50],

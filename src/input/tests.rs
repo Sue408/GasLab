@@ -4,6 +4,7 @@ use super::*;
 use crate::fluid::boundary::InflowMode;
 use crate::fluid::emitter::EmitterGpu;
 use crate::fluid::fields::GridDims;
+use crate::fluid::solid::{ShapeGpu, SolidMotion};
 use crate::scene::SceneObjects;
 use crate::tool::ToolState;
 
@@ -531,4 +532,126 @@ fn panel_flags_encode_pointer_tone_tool_and_regime_bits() {
     );
     assert_eq!((flags >> 3) & 3, 2);
     assert_eq!(flags & (32 | 64 | 128 | 256), 0);
+}
+
+#[test]
+fn dragging_free_body_freezes_spin_and_release_keeps_only_pointer_motion() {
+    let mut tool = ToolState {
+        active: ToolKind::Select,
+        ..Default::default()
+    };
+    let mut body = ShapeGpu::circle(0.40, 0.50, 0.05);
+    body.set_motion(SolidMotion::Free);
+    body.set_velocity([0.3, 0.0]);
+    body.set_omega(6.0);
+    let mut scene = SceneObjects {
+        shapes: vec![body],
+        ..Default::default()
+    };
+    scene.selection = Some(Selection::Solid(0));
+    let mut prev = None;
+    let mut input = CanvasInputState {
+        pointer_uv: Some([0.40, 0.50]),
+        ..Default::default()
+    };
+    let sim_side = 400.0;
+
+    input.handle_mouse_button(
+        &mut tool,
+        &mut scene,
+        &mut prev,
+        sim_side,
+        0.0,
+        MouseButton::Left,
+        true,
+    );
+    assert!(matches!(input.drag, DragMode::MoveSolid { idx: 0, .. }));
+    assert_eq!(input.dragged_solid_idx(), Some(0));
+
+    input.pointer_uv = Some([0.44, 0.50]);
+    input.handle_cursor_moved(&tool, &mut scene);
+    input.update_solid_drag_velocities(&mut scene, 2);
+    let dt_frame = FIXED_DT * 2.0;
+    let drag_vx = (0.44 - 0.40) / dt_frame;
+    assert_eq!(scene.shapes[0].omega(), 0.0);
+    assert!((scene.shapes[0].velocity()[0] - drag_vx).abs() < 1e-3);
+
+    input.handle_mouse_button(
+        &mut tool,
+        &mut scene,
+        &mut prev,
+        sim_side,
+        0.1,
+        MouseButton::Left,
+        false,
+    );
+    assert_eq!(input.dragged_solid_idx(), None);
+    assert_eq!(scene.shapes[0].omega(), 0.0);
+    let v_release = scene.shapes[0].velocity();
+    assert!(
+        v_release[0] > 1.0,
+        "release keeps pointer drag velocity for free body: {v_release:?}"
+    );
+    let angle_before = scene.shapes[0].angle_deg();
+    let x_before = scene.shapes[0].center()[0];
+    crate::fluid::rigid_body::step_rigid_bodies(
+        &mut scene.shapes,
+        &[crate::fluid::forces::SolidForceGpu::default()],
+        1.0 / 60.0,
+        None,
+    );
+    assert!(
+        scene.shapes[0].center()[0] > x_before,
+        "released body should glide along the pointer drag direction"
+    );
+    assert!(
+        (scene.shapes[0].angle_deg() - angle_before).abs() < 1e-4,
+        "released body must not spin from residual pre-drag omega"
+    );
+}
+
+#[test]
+fn rotating_body_via_handle_freezes_linear_and_angular_velocity() {
+    let mut tool = ToolState {
+        active: ToolKind::Select,
+        ..Default::default()
+    };
+    let mut body = ShapeGpu::rect_rotated(0.5, 0.5, 0.12, 0.02, 0.0);
+    body.set_motion(SolidMotion::Pinned);
+    body.set_omega(4.0);
+    let mut scene = SceneObjects {
+        shapes: vec![body],
+        ..Default::default()
+    };
+    scene.selection = Some(Selection::Solid(0));
+    let mut prev = None;
+    let sim_side = 400.0;
+    let handle = solid_rot_handle_uv(&scene.shapes[0], sim_side).expect("rot handle");
+    let mut input = CanvasInputState {
+        pointer_uv: Some(handle),
+        ..Default::default()
+    };
+    input.handle_mouse_button(
+        &mut tool,
+        &mut scene,
+        &mut prev,
+        sim_side,
+        0.0,
+        MouseButton::Left,
+        true,
+    );
+    assert!(matches!(input.drag, DragMode::RotateSolid { idx: 0 }));
+    input.update_solid_drag_velocities(&mut scene, 2);
+    assert_eq!(scene.shapes[0].omega(), 0.0);
+    assert_eq!(scene.shapes[0].velocity(), [0.0, 0.0]);
+    input.handle_mouse_button(
+        &mut tool,
+        &mut scene,
+        &mut prev,
+        sim_side,
+        0.1,
+        MouseButton::Left,
+        false,
+    );
+    assert_eq!(scene.shapes[0].omega(), 0.0);
 }

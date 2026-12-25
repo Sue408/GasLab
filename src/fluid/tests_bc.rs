@@ -69,7 +69,7 @@ fn wind_tunnel_uniform_flow_converges_for_mg_and_rbsor() {
         let idle = SourceUniform {
             ..Default::default()
         };
-        fluid.write_solid_uniform(&queue, FIXED_DT, 0.02, &[], None);
+        fluid.write_solid_uniform(&queue, 0.02, &[], None);
         fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.0, 0.0, idle);
 
         let mut enc = device.create_command_encoder(&Default::default());
@@ -105,7 +105,7 @@ fn wind_tunnel_with_cylinder_conserves_flux_and_stays_divergence_free() {
         ..Default::default()
     };
 
-    fluid.write_solid_uniform(&queue, FIXED_DT, 0.02, &shapes, None);
+    fluid.write_solid_uniform(&queue, 0.02, &shapes, None);
     fluid.write_step_uniforms(&queue, FIXED_DT, 0.35, 0.0, 0.0, idle);
     let mut enc = device.create_command_encoder(&Default::default());
     for _ in 0..20 {
@@ -143,7 +143,7 @@ fn outflow_boundary_flushes_tracer_cleanly_without_edge_sticking() {
         dt: FIXED_DT * 4.0,
         ..Default::default()
     };
-    fluid.write_solid_uniform(&queue, FIXED_DT, 0.02, &[], None);
+    fluid.write_solid_uniform(&queue, 0.02, &[], None);
     fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.0, 0.0, puff);
     let mut enc = device.create_command_encoder(&Default::default());
     fluid.encode_step(&mut enc, 0.0, 0.0, true);
@@ -205,7 +205,7 @@ fn partial_wall_nozzle_and_vent_conserve_flux_and_stay_divergence_free() {
     let idle = SourceUniform {
         ..Default::default()
     };
-    fluid.write_solid_uniform(&queue, FIXED_DT, 0.02, &[], None);
+    fluid.write_solid_uniform(&queue, 0.02, &[], None);
     fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.0, 0.0, idle);
 
     let mut enc = device.create_command_encoder(&Default::default());
@@ -255,7 +255,7 @@ fn covering_inflow_with_outflow_on_same_edge_stays_stable_without_oscillation() 
     let idle = SourceUniform {
         ..Default::default()
     };
-    fluid.write_solid_uniform(&queue, FIXED_DT, 0.02, &[], None);
+    fluid.write_solid_uniform(&queue, 0.02, &[], None);
     fluid.write_step_uniforms(&queue, FIXED_DT, 0.60, 0.0, 0.0, idle);
 
     // Establish uniform wind tunnel flow first

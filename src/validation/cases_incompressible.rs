@@ -103,7 +103,7 @@ pub fn run_taylor_green(
     fluid.boundary = BoundaryConfig::closed();
     reset_fluid(device, queue, &mut fluid);
     fluid.write_boundary_uniform(queue, None, None);
-    fluid.write_solid_uniform(queue, FIXED_DT, 0.02, &[], None);
+    fluid.write_solid_uniform(queue, 0.02, &[], None);
 
     let (u0, v0) = tg_streamfunction_faces(nu);
     upload(queue, fluid.buffers.u.read(), &u0);
@@ -198,7 +198,7 @@ pub fn run_uniform_flow_tracer(
     fluid.boundary = channel_boundary(UNIFORM_FLOW_U as f32);
     reset_fluid(device, queue, &mut fluid);
     fluid.write_boundary_uniform(queue, None, None);
-    fluid.write_solid_uniform(queue, FIXED_DT, 0.02, &[], None);
+    fluid.write_solid_uniform(queue, 0.02, &[], None);
 
     let u0 = vec![UNIFORM_FLOW_U as f32; dims.u_faces()];
     let v0 = vec![0.0_f32; dims.v_faces()];
@@ -293,7 +293,7 @@ pub fn run_thermal_mode(
     fluid.boundary = BoundaryConfig::closed();
     reset_fluid(device, queue, &mut fluid);
     fluid.write_boundary_uniform(queue, None, None);
-    fluid.write_solid_uniform(queue, FIXED_DT, 0.02, &[], None);
+    fluid.write_solid_uniform(queue, 0.02, &[], None);
 
     let dx = 1.0 / n as f64;
     let mut temp0 = vec![[0.0_f32; 4]; dims.vel_cells()];
@@ -381,7 +381,7 @@ pub fn run_plume_arrival(device: &wgpu::Device, queue: &wgpu::Queue, n: u32) -> 
     fluid.boundary = BoundaryConfig::closed();
     reset_fluid(device, queue, &mut fluid);
     fluid.write_boundary_uniform(queue, None, None);
-    fluid.write_solid_uniform(queue, FIXED_DT, 0.02, &[], None);
+    fluid.write_solid_uniform(queue, 0.02, &[], None);
 
     let dx = 1.0 / n as f64;
     let mut temp = vec![[0.0_f32; 4]; dims.vel_cells()];

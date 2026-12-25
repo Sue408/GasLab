@@ -163,9 +163,7 @@ impl SceneObjects {
     pub fn copy_selected(&self) -> Option<ClipboardItem> {
         match self.selection? {
             Selection::Solid(i) => {
-                let mut s = *self.shapes.get(i)?;
-                s.set_velocity([0.0, 0.0]);
-                s.set_omega(0.0);
+                let mut s = self.shapes.get(i)?.rest_state();
                 s.set_selected(false);
                 Some(ClipboardItem::Solid(s))
             }
@@ -188,8 +186,7 @@ impl SceneObjects {
                     [(cur[0] + 0.045).min(0.94), (cur[1] + 0.045).min(0.94)]
                 });
                 s.set_center(c);
-                s.set_velocity([0.0, 0.0]);
-                s.set_omega(0.0);
+                s = s.rest_state();
                 self.push_solid(s).map(|_| s.label())
             }
             ClipboardItem::Emitter(mut e) => {

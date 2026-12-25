@@ -37,7 +37,7 @@ pub fn run_sponge_reflection(device: &wgpu::Device, queue: &wgpu::Queue, n: u32)
         }
         fluid.boundary = boundary;
         fluid.write_boundary_uniform(queue, None, None);
-        fluid.write_solid_uniform(queue, FIXED_DT, 0.02, &[], None);
+        fluid.write_solid_uniform(queue, 0.02, &[], None);
 
         let blast = SourceUniform {
             pos_uv: [SPONGE_BLAST_X as f32, 1.0],

@@ -13,12 +13,12 @@ impl GpuFluid {
     pub fn write_solid_uniform(
         &mut self,
         queue: &wgpu::Queue,
-        dt: f32,
         tau_land_sec: f32,
         shapes: &[ShapeGpu],
         preview: Option<ShapeGpu>,
     ) {
         let dims = self.buffers.dims;
+        let dt = self.step_dt();
         let u =
             SolidUniform::from_shapes(dims.vel_n, dims.tracer_n, dt, tau_land_sec, shapes, preview);
         self.solid_shape_count = u.shape_count;

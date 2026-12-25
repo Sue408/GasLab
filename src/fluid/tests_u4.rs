@@ -121,7 +121,7 @@ fn live_cursor_probe_reports_local_velocity_and_mach() {
     let idle = SourceUniform {
         ..Default::default()
     };
-    fluid.write_solid_uniform(&queue, FIXED_DT, 1e-4, &[], None);
+    fluid.write_solid_uniform(&queue, 1e-4, &[], None);
     fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.0, 0.0, idle);
 
     let mut enc = device.create_command_encoder(&Default::default());

@@ -2,7 +2,7 @@
 
 更新日期：2026-12-25  
 基线：`main` @ `a095db4`（2026-12-25 00:31）；P0-01–09 已完成于分支 `fix/p0-trust-debt`（2026-12-25）。  
-验证基线：本轮本地 `cargo test --release` **150/150 通过**（19.99s）；修复 P0-01–09 后 `cargo test` 当前 **173 lib + 1 bench 通过**。四份只读子代理审查（求解器物理 / 应用交互 / 渲染性能 / 测试验证文档）均为静态审查，未运行 `validate` / `bench`，也未做实时交互视觉验收。
+验证基线：本轮本地 `cargo test --release` **150/150 通过**（19.99s）；修复 P0-01–09 后 `cargo test` **173 lib + 1 bench 通过**；修复 P1-01–06 后 `cargo test` 当前 **185 lib + 1 bench 通过**。四份只读子代理审查（求解器物理 / 应用交互 / 渲染性能 / 测试验证文档）均为静态审查，未运行 `validate` / `bench`，也未做实时交互视觉验收。
 
 ## 当前方针
 
@@ -98,10 +98,10 @@
 - **位置**：`src/bin/validate.rs:12-14`（仍只有 9 个老算例）；`src/validation/mod.rs:1-32`
 - **现象**：反应爆轰、RDE、脉冲/声波发射器、sponge 吸收、FSI 刚体、气动力都只有 64² 的定性 GPU 单测；部分对外宣称定量结论（“Ma 3.5+”“CJ detonation pressure”）缺少解析/收敛对照。
 - **修复方向**：至少补四类定量验证：1D 含化学起爆速度/峰值压力 vs CJ 理论、sponge 入射激波反射系数、Pinned 叶片稳态转速或力矩平衡、气动力与动量通量守恒对照；纳入 `validate` 清单。
-- **完成（2026-12-25，`fix/p0-trust-debt`）**：新增 `cases_detonation/sponge/fsi/aero` 四个 validation case 与对应单测并纳入 `validate`（13 case，固定验证网格 128/128/64/128）：
+- **完成（2026-12-25，`fix/p0-trust-debt`）**：新增 `cases_detonation/sponge/fsi/aero` 四个 validation case 与对应单测并纳入 `validate`（13 case；P0 时固定验证网格 128/128/64/128，P1-01 取消刚体软化滞后后 FSI 升至 128/128/128/128）：
   - CJ 爆轰：`Ma_CJ=3.970`，实测阵面速度 3.812（-3.97%），峰值压力 8.191（1.193× CJ），剩余燃料 0.344，`sat=0`；
   - sponge 反射：相对刚性壁反射峰值比 0.0261（2.6%），wall 0.2967 / sponge 0.0078；
-  - Pinned 转子：末帧 GPU 气动力矩 +9.402150e-3 与独立 CPU 读回压力场轮廓积分 +9.402150e-3 一致（相对误差打印精度内 0.00000%），展开总转角（累加 ω_after·dt）+875.16°，ω 均值 6.64 rad/s；验证独立力积分对照与两向 FSI 驱动，不宣称稳态转速；
+  - Pinned 转子（N=128，P1-01 后复测）：末帧 GPU 力矩 +1.795617e-2 与独立 CPU 读回压力场轮廓积分 +1.795617e-2 一致（相对误差 0.00001%），展开总转角 +920.83°，ω 均值 5.17 rad/s；验证独立力积分对照与两向 FSI 驱动，不宣称稳态转速；
   - 气动力：Mach 2 楔形 `raw.fx=7.849e-2` vs 控制体动量+压力通量平衡 `7.519e-2`（4.21%），Fy 对称近 0，`sat=0`。
   - 报告与原始日志已更新；新物理 case 为固定网格定量/回归用例，非网格收敛研究。
 
@@ -111,35 +111,41 @@
 
 ### FSI / 刚体
 
-- [ ] **P1-01 Supersonic 运动固体非守恒，且壁面位置滞后于刚体姿态**  
+- [x] **P1-01 Supersonic 运动固体非守恒，且壁面位置滞后于刚体姿态**  
   位置：`compressible.wgsl:483-487, 181-186`；`solid.wgsl:24-36`；`tool.rs:326`（`tau_land` 默认 0.08）；`app/frame.rs:334-337`。  
   现象：非活动流体格每个 RK 子步写回静止环境（质量/能量被凭空产生/吸收且不记账）；`is_solid_cell` 用滞后的 `solid_fraction >= 0.98`，一阶滞后 τ=80ms，高速旋转时壁面与 SDF 力积分错位。  
-  方向：至少在文档标注这是非守恒的 cut-cell-less 模型；中期让 `solid.dt` 按模式换算、壳体更新与刚体同频或对刚体运动关闭软化；长期做部分体积通量。
+  方向：至少在文档标注这是非守恒的 cut-cell-less 模型；中期让 `solid.dt` 按模式换算、壳体更新与刚体同频或对刚体运动关闭软化；长期做部分体积通量。  
+  - **完成（2026-12-25，`fix/p1-rigid-solid`）**：`docs/design.md` 顶部明确标注 cut-cell-less 浸入边界非守恒（Supersonic 非活动格逐 RK 子步写回静止环境、不做部分体积通量）；`solid.wgsl` 对最近形状为运动刚体的格子直接跟踪当前 SDF（取消 `tau_land` 软化滞后），静止形状保留软落地；`write_solid_uniform` 内部统一按 `GpuFluid::step_dt()` 提供 `solid.dt`（Low-Mach `FIXED_DT`、Supersonic 外步声学时间），并更新所有调用点；新增运动刚体即时贴合 vs 静止形状软化的 GPU 回归测试。由于取消薄叶片软化滞后，FSI 验证固定网格由 64 升至 128（64 网格硬壳体欠分辨导致转子近失速）。长期部分体积通量仍暂缓（见暂缓节）。
 
-- [ ] **P1-02 刚体无扫掠接触（隧道）+ `dt.min(0.05)` 静默截断追帧时间**  
+- [x] **P1-02 刚体无扫掠接触（隧道）+ `dt.min(0.05)` 静默截断追帧时间**  
   位置：`rigid_body.rs:6-12, 26, 68-94, 86-88, 117-170, 172-267`；`solid.rs:326-328`。  
   现象：Free 体速度上限 3.5，Low-Mach 追帧 `rigid_dt` 可达 8/120≈0.0667，单帧位移可达 0.175，大于薄板厚度（可到 0.016）与墙余量；`dt.min(0.05)` 把 0.0667 截成 0.05，刚体时间比 `sim_time` 少 25% 且无提示。  
-  方向：对 Free 体做子步/扫掠线段接触（按 `max_speed·dt` 细分子步）；不要截断 dt，改为按匀速切子步或把上限提高到 ≥ `FIXED_DT·MAX_SUBSTEPS`；补 `MAX_SUBSTEPS` 路径测试。
+  方向：对 Free 体做子步/扫掠线段接触（按 `max_speed·dt` 细分子步）；不要截断 dt，改为按匀速切子步或把上限提高到 ≥ `FIXED_DT·MAX_SUBSTEPS`；补 `MAX_SUBSTEPS` 路径测试。  
+  - **完成（2026-12-25，`fix/p1-rigid-solid`）**：删除 `dt.min(0.05)`；按当前线速度/角速度与最大加速度求每步位移上界，将本帧积分/接触自适应切子步使单子步位移 ≤ `SWEEP_MAX_TRAVEL=0.008`（最小固体厚度 0.016 的一半），接触迭代在每个子步执行；新增 `FIXED_DT·MAX_SUBSTEPS` 全 dt 位移不减（0.1989 vs 截断 ~0.149）与自由体高速撞 0.016 薄墙不穿透/反弹回归测试。
 
-- [ ] **P1-03 Undo/Redo 丢弃刚体 ω 与线速度；拖拽/改角度被 `sync_dynamic_poses` 吞进基线**  
+- [x] **P1-03 Undo/Redo 丢弃刚体 ω 与线速度；拖拽/改角度被 `sync_dynamic_poses` 吞进基线**  
   位置：`history.rs:20-28, 37-42, 90-105`；`app/frame.rs:312, 326-328`；`input.rs:180-194`；`actions.rs:147-149`。  
   现象：快照清零 `meta[2]`（ω）与 `xform[2..4]`（速度），Undo/Redo 后所有刚体停转/停速；`sync_dynamic_poses` 在拖拽/改角度时先把新位姿写进当前游标快照，导致编辑不可撤销。  
-  方向：明确 ω/速度是否属于 undo（属于则同步进快照，不属于则改成非 undo 运行时字段）；拖拽/存在非动态差异时跳过 `sync_dynamic_poses`；统一 `ProjectRecipe::capture_from`、`copy_selected`、历史快照三处 ω 语义。
+  方向：明确 ω/速度是否属于 undo（属于则同步进快照，不属于则改成非 undo 运行时字段）；拖拽/存在非动态差异时跳过 `sync_dynamic_poses`；统一 `ProjectRecipe::capture_from`、`copy_selected`、历史快照三处 ω 语义。  
+  - **完成（2026-12-25，`fix/p1-rigid-solid`）**：明确 ω/线速度属于 Undo 状态：`SceneSnapshot` 保留速度/ω，`sync_dynamic_poses` 同步动态体位姿+速度+ω 进当前游标，但先比对 `configuration_key`/边界/发射器，存在非动态差异时跳过；应用层在 UI 动作后先提交编辑快照，拖拽实体期间跳过同步；Undo/Redo 恢复速度与 ω。项目保存 `ProjectRecipe::capture_from`、剪贴板 `copy_selected`/粘贴统一经 `ShapeGpu::rest_state()` 清零速度与 ω（新保存/粘贴从静止开始）。新增 Undo/Redo 保留刚体速度/角速度、角度编辑在同步前提交且可撤销、非动态差异跳过同步等测试。
 
-- [ ] **P1-04 带 Pinned/Free 刚体的预设/存档高亮立刻被清掉**  
+- [x] **P1-04 带 Pinned/Free 刚体的预设/存档高亮立刻被清掉**  
   位置：`src/project.rs:199-209, 233-251, 423-427`。  
   现象：`LiveBaseline::capture` 只清速度与选中位，没归一化动态体的位姿、角度与 ω；一帧后 `matches_live` 不匹配，`active_preset=None`、`active_saved_idx` 清空（影响存档行高亮与删除/另存分支）。  
-  方向：`LiveBaseline::capture`/`matches_live` 对 `is_dynamic()` 的形状忽略位姿、角度与 ω。
+  方向：`LiveBaseline::capture`/`matches_live` 对 `is_dynamic()` 的形状忽略位姿、角度与 ω。  
+  - **完成（2026-12-25，`fix/p1-rigid-solid`）**：`ShapeGpu::configuration_key()` 统一归一选中位与动态体位姿/角度/速度/ω，`LiveBaseline::capture` 使用该 key；新增动态转子移动/旋转/改速度/改 ω 后高亮保持、改半径后失效的回归测试。
 
-- [ ] **P1-05 `ForceBalance` 回读无 NaN/Inf 检查、无单测、旧力可重复施加**  
+- [x] **P1-05 `ForceBalance` 回读无 NaN/Inf 检查、无单测、旧力可重复施加**  
   位置：`src/fluid/forces.rs:167-173, 191-218, 220-222`；`src/fluid/mod.rs:339-346`。  
   现象：`poll` 直接 `copy_from_slice` 不做 `is_finite`，一次 NaN 进入 `step_rigid_bodies` 后 `clamp` 仍返回 NaN，刚体 pose 永久 NaN；mapping 慢于 1 帧时同一份旧力重复积分；删除刚体后 `cached` 尾部仍有旧值。  
-  方向：`poll` 检查有限性并记可见失效标志（不静默）；标记 stale；shape_count 变化清零尾部；搬一份与 `StatsReadback` 同风格的状态机测试。
+  方向：`poll` 检查有限性并记可见失效标志（不静默）；标记 stale；shape_count 变化清零尾部；搬一份与 `StatsReadback` 同风格的状态机测试。  
+  - **完成（2026-12-25，`fix/p1-rigid-solid`）**：`ForceBalance` 增加 `fresh/error/cached_count/copy_count/published_count`；`schedule_copy` 置 stale，`take()` 每次新回读仅消费一次（否则返回零力），mapping 重叠调度忽略；回读校验 fx/fy/torque/ref_len 有限性，非有限则清空缓存并记录错误，应用层在帧首弹 toast 并写 stderr；`shape_count` 缩减时清零缓存尾部；新增 GPU 状态机测试覆盖 fresh/stale、重叠调度、尾部清零与 NaN 拒绝；`step_rigid_bodies` 改为直接索引 forces 去掉 `unwrap_or_default`。
 
-- [ ] **P1-06 拖拽刚体分支无测试，拖拽期间 Free 体 ω 未冻结**  
+- [x] **P1-06 拖拽刚体分支无测试，拖拽期间 Free 体 ω 未冻结**  
   位置：`rigid_body.rs:40, 43, 64`；`app/frame.rs:310`。  
   现象：`dragged_idx` 全仓库只有一处调用、零测试；被拖 Free 体仍保留拖拽前残留转速，松手瞬间飞出；`forces.get(i).unwrap_or_default()` 为死防御。  
-  方向：拖拽期间冻结/清零 ω 或按指针速度给角速度；补拖拽-松手测试；`forces` 直接用索引。
+  方向：拖拽期间冻结/清零 ω 或按指针速度给角速度；补拖拽-松手测试；`forces` 直接用索引。  
+  - **完成（2026-12-25，`fix/p1-rigid-solid`）**：`update_solid_drag_velocities` 对 MoveSolid/RotateSolid 冻结 ω（旋转手柄同时清零线速度，暂停拖拽清零指针速度），`step_rigid_bodies` 对被拖体强制 `ω=0` 且跳过受力/接触；新增自由体拖拽-松手（保留指针线速度、零残余角速度、松手后不旋转）与旋转手柄冻结测试，并覆盖 `dragged_idx` 分支。
 
 ### 边界 / 发射器 / 双模式
 
@@ -284,7 +290,7 @@
 - **自适应 CFL 调度 / 分帧 / 稳帧器 / Max FPS / Quality 档位 / 慢放调度 / 速度倍率控制**：原因：产品决策暂缓，当前单一实时模式、不提供速度倍率；注意：为消除 P0-01 静默夹断所需的子步/上界收口不在暂缓范围内。
 - **标准双 Mach 反射（Mach 10，60°）**：当前 `p2≈62.38` 超过 `P_MAX=16`（约 3.90×，结论仍是阻塞），且只有正方形 `[0,1]^2` 域，与经典 `[0,4]×[0,1]` 不匹配；`validate --cases dmr` 仍跳过。阻塞于域宽高比与更高状态上界支持。
 - **喷管准一维激波位置解析对照**：现有 De Laval 预设是胶囊形固体通道，非标准面积律喷管；需要新建几何与算例，工作量中等偏大；楔形已覆盖斜激波几何验证。
-- **楔形尖点部分固体格边界处理**：可压缩求解器只把 `s≥0.98` 的格子当固体，尖点阶梯误差是主因；需改 ghost/部分体积边界模型，影响面大，暂缓。
+- **楔形尖点部分固体格边界处理 / 运动固体守恒**：可压缩求解器只把 `s≥0.98` 的格子当固体，尖点阶梯误差是主因，运动刚体还因非活动格写回静止环境而质量/能量非守恒；需改 ghost/部分体积通量边界模型，影响面大，暂缓（P1-01 已做文档标注、去刚体软化滞后与 `solid.dt` 单源）。
 - **f32 精度地板**：热扩散显式累加舍入、墙面投影 f32 压力经 `dt/dx` 与 `1/dx` 放大、等熵涡在 512→1024 落到舍入平台；需隐式扩散/双精度守恒量，属精度模型级改动，绝对误差满足实时可视化需求。
 - **真实粘度模型与 Kármán 等预设标定**：已有可选粘性扩散，但缺收敛隐式粘性、固体无滑移/free-slip 明确语义与真实非零粘度标定；属新物理功能，工作量大且需求未明确。
 - **Supersonic 下剩余未实现物理控件**：Fuel/Ignite、Fuel 发射器、反应源项已实现；剩余 Buoyancy / Vorticity / Temperature relax 等滑条当前只做禁用/提示，不实现对应真实物理模型；需化学/热力学或可压源项设计，工作量大且无实现需求。

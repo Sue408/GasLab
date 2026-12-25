@@ -9,15 +9,28 @@
 @group(0) @binding(6) var<storage, read_write> omega_field: array<f32>;
 // __TRACER_DECLS__
 
-fn scene_target_s(p: vec2<f32>) -> f32 {
+// Returns (target fraction, whether the nearest shape is a moving rigid body).
+fn scene_target(p: vec2<f32>) -> vec2<f32> {
     var min_d = 1e6;
+    var best_k = 64u;
     let count = min(solid.shape_count, 64u);
     for (var k = 0u; k < count; k += 1u) {
-        min_d = min(min_d, shape_sdf(p, solid.shapes[k]));
+        let d = shape_sdf(p, solid.shapes[k]);
+        if d < min_d {
+            min_d = d;
+            best_k = k;
+        }
+    }
+    var moving = false;
+    if best_k < count {
+        let s = solid.shapes[best_k];
+        moving = dot(s.xform.zw, s.xform.zw) > 1e-6
+            || abs(bitcast<f32>(s.kind_flags.z)) > 1e-4;
     }
     // Smooth 1-cell edge anti-aliasing for partial solid cells; deep interior reaches 1.0 cleanly.
     let half_band = 0.65 * solid.dx;
-    return clamp(0.5 - min_d / max(2.0 * half_band, 1e-6), 0.0, 1.0);
+    let target_s = clamp(0.5 - min_d / max(2.0 * half_band, 1e-6), 0.0, 1.0);
+    return vec2<f32>(target_s, select(0.0, 1.0, moving));
 }
 
 @compute @workgroup_size(16, 16)
@@ -28,10 +41,15 @@ fn advance_solid_fraction(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let idx = gid.y * n + gid.x;
     let p = vec2<f32>((f32(gid.x) + 0.5) * solid.dx, (f32(gid.y) + 0.5) * solid.dx);
-    let target_s = scene_target_s(p);
+    let tgt = scene_target(p);
     let cur = solid_fraction[idx];
     let max_step = solid.dt / max(solid.tau_land, 1e-4);
-    let next = clamp(cur + clamp(target_s - cur, -max_step, max_step), 0.0, 1.0);
+    // Rigid-body shapes track their SDF without landing lag; static shapes keep soft landing.
+    let next = select(
+        clamp(cur + clamp(tgt.x - cur, -max_step, max_step), 0.0, 1.0),
+        tgt.x,
+        tgt.y > 0.5,
+    );
     solid_fraction[idx] = next;
 }
 

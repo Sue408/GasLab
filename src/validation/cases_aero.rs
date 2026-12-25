@@ -69,7 +69,7 @@ pub fn run_aero_momentum(device: &wgpu::Device, queue: &wgpu::Queue, n: u32) -> 
     queue.submit(std::iter::once(enc.finish()));
     wait(device);
     fluid.write_boundary_uniform(queue, None, None);
-    fluid.write_solid_uniform(queue, FIXED_DT, 1e-4, &scene.shapes, None);
+    fluid.write_solid_uniform(queue, 1e-4, &scene.shapes, None);
     fluid.write_emitter_uniform(queue, FIXED_DT, &scene.emitters);
     fluid.write_step_uniforms(queue, FIXED_DT, 0.0, 0.0, 0.0, SourceUniform::default());
 
