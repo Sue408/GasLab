@@ -125,6 +125,53 @@ impl IncompressibleSolver {
         self.multigrid.level_count()
     }
 
+    /// Runs the implicit viscous diffusion solve on the current velocity buffers.
+    pub(super) fn encode_viscous_diffusion(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        buffers: &FluidBuffers,
+    ) {
+        let dims = buffers.dims;
+        let wg_vel = dims.vel_n.div_ceil(16);
+        let wg_vel_faces = (dims.vel_n + 1).div_ceil(16);
+        let f32_bytes = std::mem::size_of::<f32>() as u64;
+        encoder.copy_buffer_to_buffer(
+            buffers.u.read(),
+            0,
+            &self.u_rhs,
+            0,
+            dims.u_faces() as u64 * f32_bytes,
+        );
+        encoder.copy_buffer_to_buffer(
+            buffers.v.read(),
+            0,
+            &self.v_rhs,
+            0,
+            dims.v_faces() as u64 * f32_bytes,
+        );
+        let vs0 = usize::from(buffers.u.is_swapped());
+        let vs1 = 1 - vs0;
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("diffuse-vel-pass"),
+            timestamp_writes: None,
+        });
+        // Even number of ping-pong sweeps preserves buffer swap parity and exact symmetry.
+        for _ in 0..DIFFUSE_PAIRS {
+            pass.set_bind_group(0, &self.diffuse_bgs[vs0], &[]);
+            pass.set_pipeline(&self.diffuse_u);
+            pass.dispatch_workgroups(wg_vel_faces, wg_vel, 1);
+            pass.set_pipeline(&self.diffuse_v);
+            pass.dispatch_workgroups(wg_vel, wg_vel_faces, 1);
+
+            pass.set_bind_group(0, &self.diffuse_bgs[vs1], &[]);
+            pass.set_pipeline(&self.diffuse_u);
+            pass.dispatch_workgroups(wg_vel_faces, wg_vel, 1);
+            pass.set_pipeline(&self.diffuse_v);
+            pass.dispatch_workgroups(wg_vel, wg_vel_faces, 1);
+        }
+        drop(pass);
+    }
+
     pub fn mg_vcycles(&self) -> u32 {
         self.multigrid.vcycles
     }
@@ -274,41 +321,7 @@ impl IncompressibleSolver {
 
         // 2b. Optional symmetric implicit viscous diffusion: (I - nu*dt*lap) u^{n+1} = u*
         if args.viscosity > 1e-7 {
-            let f32_bytes = std::mem::size_of::<f32>() as u64;
-            encoder.copy_buffer_to_buffer(
-                buffers.u.read(),
-                0,
-                &self.u_rhs,
-                0,
-                dims.u_faces() as u64 * f32_bytes,
-            );
-            encoder.copy_buffer_to_buffer(
-                buffers.v.read(),
-                0,
-                &self.v_rhs,
-                0,
-                dims.v_faces() as u64 * f32_bytes,
-            );
-            let vs0 = usize::from(buffers.u.is_swapped());
-            let vs1 = 1 - vs0;
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("diffuse-vel-pass"),
-                timestamp_writes: None,
-            });
-            // Even number of ping-pong sweeps preserves buffer swap parity and exact symmetry.
-            for _ in 0..DIFFUSE_PAIRS {
-                pass.set_bind_group(0, &self.diffuse_bgs[vs0], &[]);
-                pass.set_pipeline(&self.diffuse_u);
-                pass.dispatch_workgroups(wg_vel_faces, wg_vel, 1);
-                pass.set_pipeline(&self.diffuse_v);
-                pass.dispatch_workgroups(wg_vel, wg_vel_faces, 1);
-
-                pass.set_bind_group(0, &self.diffuse_bgs[vs1], &[]);
-                pass.set_pipeline(&self.diffuse_u);
-                pass.dispatch_workgroups(wg_vel_faces, wg_vel, 1);
-                pass.set_pipeline(&self.diffuse_v);
-                pass.dispatch_workgroups(wg_vel, wg_vel_faces, 1);
-            }
+            self.encode_viscous_diffusion(encoder, buffers);
         }
 
         // 3. Boussinesq buoyancy + implicit soft-solid drag on advected velocity

@@ -174,3 +174,61 @@ fn live_cursor_probe_reports_local_velocity_and_mach() {
         "probe outside domain must report invalid"
     );
 }
+
+#[test]
+fn implicit_viscosity_sine_shear_wave_decays_at_analytic_rate() {
+    let (device, queue) = create_headless_device();
+    let n = 64usize;
+    let dims = GridDims::new(n as u32, n as u32);
+    let mut fluid = GpuFluid::new(&device, dims);
+    let nu = 0.02_f32;
+    fluid.viscosity = nu;
+    fluid.boundary = BoundaryConfig::closed();
+    fluid.write_boundary_uniform(&queue, None, None);
+
+    let us = n + 1;
+    let mut u0 = vec![0.0_f32; dims.u_faces()];
+    for j in 0..n {
+        let y = (j as f32 + 0.5) / n as f32;
+        let amp = (std::f32::consts::PI * y).sin();
+        for i in 0..=n {
+            u0[j * us + i] = amp;
+        }
+    }
+    for buf in [&fluid.buffers.u.a, &fluid.buffers.u.b] {
+        queue.write_buffer(buf, 0, bytemuck::cast_slice(&u0));
+    }
+    fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.0, 0.0, SourceUniform::default());
+
+    let amplitude = |device: &wgpu::Device, queue: &wgpu::Queue, fluid: &GpuFluid| -> f32 {
+        let u = readback_f32(device, queue, fluid.buffers.u.read(), dims.u_faces());
+        let j = n / 2;
+        let mut sum = 0.0_f32;
+        for i in 1..n {
+            sum += u[j * us + i];
+        }
+        sum / (n - 1) as f32
+    };
+    let amp0 = amplitude(&device, &queue, &fluid);
+    assert!(amp0 > 0.9, "initial sine shear amplitude={amp0}");
+
+    let steps = 60u32;
+    let mut enc = device.create_command_encoder(&Default::default());
+    for _ in 0..steps {
+        fluid
+            .incompressible
+            .encode_viscous_diffusion(&mut enc, &fluid.buffers);
+    }
+    queue.submit(std::iter::once(enc.finish()));
+    let amp1 = amplitude(&device, &queue, &fluid);
+
+    let t = steps as f32 * FIXED_DT;
+    let k = std::f32::consts::PI;
+    let expected = (-nu * k * k * t).exp();
+    let measured = amp1 / amp0;
+    // The implicit-Euler Jacobi solve converges to the analytic rate within a few percent on this grid.
+    assert!(
+        (measured - expected).abs() < 0.03,
+        "sine shear decay should match exp(-nu*k^2*t): measured={measured:.5}, expected={expected:.5}, amp0={amp0:.5}, amp1={amp1:.5}"
+    );
+}
