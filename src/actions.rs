@@ -706,7 +706,6 @@ pub struct PendingClears {
     pub solids: bool,
     pub boundaries: bool,
     pub emitters: bool,
-    pub reset_all: bool,
 }
 
 impl PendingClears {
@@ -716,14 +715,6 @@ impl PendingClears {
         scene: &mut SceneObjects,
         encoder: &mut wgpu::CommandEncoder,
     ) {
-        if self.reset_all {
-            scene.clear_all();
-            fluid.boundary = scene.boundary.clone();
-            fluid.reset(encoder);
-            fluid.schedule_stats_copy(encoder);
-            *self = Self::default();
-            return;
-        }
         let mut any = false;
         if self.tracer {
             fluid.clear_tracer(encoder);
@@ -750,10 +741,12 @@ impl PendingClears {
             scene.reset_boundaries();
             fluid.boundary = scene.boundary.clone();
             self.boundaries = false;
+            any = true;
         }
         if self.emitters {
             scene.clear_emitters();
             self.emitters = false;
+            any = true;
         }
         if any {
             fluid.encode_reduce(encoder);

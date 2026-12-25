@@ -171,7 +171,7 @@ impl ApplicationHandler for App {
                 self.s.cancel_pointer_interaction();
             }
             WindowEvent::Focused(false) => {
-                self.s.cancel_pointer_interaction();
+                self.s.on_focus_lost();
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 let pressed = state == ElementState::Pressed;

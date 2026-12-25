@@ -303,7 +303,7 @@ impl App {
                 rt.fluid.clear_temperature(&mut encoder);
                 reset_piv = true;
             }
-            if self.s.pending.flow || self.s.pending.reset_all {
+            if self.s.pending.flow {
                 reset_piv = true;
             }
             self.s

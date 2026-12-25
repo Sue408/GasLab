@@ -96,6 +96,11 @@ impl AppSession {
         committed
     }
 
+    pub fn on_focus_lost(&mut self) {
+        self.modifiers = ModifiersState::empty();
+        self.cancel_pointer_interaction();
+    }
+
     pub fn cancel_pointer_interaction(&mut self) {
         self.canvas_input.cancel_interaction();
         self.canvas_input.pointer_pt = None;
@@ -148,6 +153,26 @@ impl AppSession {
 mod tests {
     use super::*;
     use crate::fluid::solid::ShapeGpu;
+
+    #[test]
+    fn focus_loss_clears_stuck_modifiers_and_pointer_interaction() {
+        let mut session = AppSession {
+            modifiers: ModifiersState::CONTROL,
+            ..Default::default()
+        };
+        session.canvas_input.lmb_down = true;
+        session.canvas_input.pointer_pt = Some([10.0, 20.0]);
+        session.canvas_input.pointer_uv = Some([0.4, 0.5]);
+        session.prev_sim_uv = Some([0.4, 0.5]);
+
+        session.on_focus_lost();
+
+        assert!(session.modifiers.is_empty());
+        assert!(!session.canvas_input.lmb_down);
+        assert_eq!(session.canvas_input.pointer_pt, None);
+        assert_eq!(session.canvas_input.pointer_uv, None);
+        assert_eq!(session.prev_sim_uv, None);
+    }
 
     #[test]
     fn slider_pointer_gesture_coalesces_scene_edits_into_one_undo_step() {
