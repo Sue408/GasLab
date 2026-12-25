@@ -200,9 +200,26 @@ impl SceneObjects {
         }
     }
 
-    /// Deletes the selection only when scene objects are interactive under the active tool.
+    /// Selection visible to the active tool: Select keeps any object; dedicated scene tools
+    /// only accept their own object type.
+    pub fn selection_matches_tool(&self, tool: ToolKind, sel: Selection) -> bool {
+        match (tool, sel) {
+            (ToolKind::Select, _) => true,
+            (ToolKind::Solid, Selection::Solid(i)) => i < self.shapes.len(),
+            (ToolKind::Emitter, Selection::Emitter(i)) => i < self.emitters.len(),
+            (ToolKind::Boundary, Selection::Boundary(i)) => i < self.boundary.ports.len(),
+            _ => false,
+        }
+    }
+
+    pub fn selection_for_tool(&self, tool: ToolKind) -> Option<Selection> {
+        let sel = self.selection?;
+        self.selection_matches_tool(tool, sel).then_some(sel)
+    }
+
+    /// Deletes the selection only when it belongs to the active tool.
     pub fn delete_selected_for_tool(&mut self, tool: ToolKind) -> bool {
-        if tool.is_scene_tool() {
+        if self.selection_for_tool(tool).is_some() {
             self.delete_selected()
         } else {
             false
@@ -210,7 +227,7 @@ impl SceneObjects {
     }
 
     pub fn retain_selection_for_tool(&mut self, tool: ToolKind) {
-        if self.selection.is_some() && !tool.is_scene_tool() {
+        if self.selection_for_tool(tool).is_none() {
             self.selection = None;
         }
     }
@@ -318,5 +335,38 @@ mod tests {
         assert_eq!(scene.shapes.len(), 1);
         assert!(scene.delete_selected_for_tool(ToolKind::Solid));
         assert!(scene.shapes.is_empty());
+    }
+
+    #[test]
+    fn selection_is_scoped_to_matching_scene_tool() {
+        let mut scene = SceneObjects::default();
+        scene.push_solid(ShapeGpu::circle(0.4, 0.5, 0.05));
+        scene.push_emitter(EmitterGpu::fan([0.6, 0.5], [1.0, 0.0], 0.9, 0.03));
+        scene.paint_boundary_span(BoundaryEdge::Left, 0, 8, BoundaryKind::Inflow, 0.8);
+        assert!(matches!(scene.selection, Some(Selection::Boundary(0))));
+
+        assert_eq!(
+            scene.selection_for_tool(ToolKind::Select),
+            Some(Selection::Boundary(0))
+        );
+        assert_eq!(
+            scene.selection_for_tool(ToolKind::Boundary),
+            Some(Selection::Boundary(0))
+        );
+        assert_eq!(scene.selection_for_tool(ToolKind::Solid), None);
+        assert_eq!(scene.selection_for_tool(ToolKind::Emitter), None);
+
+        scene.selection = Some(Selection::Emitter(0));
+        assert_eq!(
+            scene.selection_for_tool(ToolKind::Emitter),
+            Some(Selection::Emitter(0))
+        );
+        scene.retain_selection_for_tool(ToolKind::Solid);
+        assert_eq!(scene.selection, None);
+
+        scene.selection = Some(Selection::Solid(0));
+        assert!(scene.delete_selected_for_tool(ToolKind::Solid));
+        assert!(scene.shapes.is_empty());
+        assert!(scene.emitters.len() == 1 && scene.boundary.ports.len() == 1);
     }
 }

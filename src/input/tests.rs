@@ -655,3 +655,125 @@ fn rotating_body_via_handle_freezes_linear_and_angular_velocity() {
     );
     assert_eq!(scene.shapes[0].omega(), 0.0);
 }
+
+#[test]
+fn clean_view_blocks_hidden_emitter_and_handle_hits_but_keeps_visible_solid_pick() {
+    let mut tool = ToolState {
+        active: ToolKind::Select,
+        ..Default::default()
+    };
+    let mut scene = SceneObjects::default();
+    scene.push_emitter(EmitterGpu::smoke([0.40, 0.50], 0.04, 0.8, [0.5, 0.5, 0.5]));
+    scene.push_solid(ShapeGpu::circle(0.75, 0.50, 0.05));
+    scene.selection = None;
+    let mut prev = None;
+    let sim_side = 400.0;
+    let mut input = CanvasInputState {
+        pointer_uv: Some([0.30, 0.20]),
+        ..Default::default()
+    };
+
+    for clean in [false, true] {
+        input.clean_view = clean;
+        input.pointer_uv = Some([0.40, 0.50]);
+        input.handle_mouse_button(
+            &mut tool,
+            &mut scene,
+            &mut prev,
+            sim_side,
+            0.0,
+            MouseButton::Left,
+            true,
+        );
+        input.handle_mouse_button(
+            &mut tool,
+            &mut scene,
+            &mut prev,
+            sim_side,
+            0.1,
+            MouseButton::Left,
+            false,
+        );
+        if clean {
+            assert_eq!(
+                scene.selection, None,
+                "hidden emitter must not be selectable"
+            );
+        } else {
+            assert_eq!(scene.selection, Some(Selection::Emitter(0)));
+        }
+        scene.selection = None;
+    }
+
+    input.clean_view = false;
+    scene.selection = Some(Selection::Solid(0));
+    scene.shapes[0] = ShapeGpu::rect_from_corners([0.65, 0.42], [0.85, 0.58]);
+    let handle = solid_rot_handle_uv(&scene.shapes[0], sim_side).expect("rot handle");
+    input.pointer_uv = Some(handle);
+    input.clean_view = true;
+    input.handle_mouse_button(
+        &mut tool,
+        &mut scene,
+        &mut prev,
+        sim_side,
+        0.2,
+        MouseButton::Left,
+        true,
+    );
+    assert!(
+        !matches!(input.drag, DragMode::RotateSolid { .. }),
+        "hidden rotation handle must not capture hits in Clean View"
+    );
+    input.handle_mouse_button(
+        &mut tool,
+        &mut scene,
+        &mut prev,
+        sim_side,
+        0.3,
+        MouseButton::Left,
+        false,
+    );
+
+    // A solid body remains visible in Clean View and stays pickable.
+    scene.selection = None;
+    input.pointer_uv = Some([0.75, 0.50]);
+    input.handle_mouse_button(
+        &mut tool,
+        &mut scene,
+        &mut prev,
+        sim_side,
+        0.4,
+        MouseButton::Left,
+        true,
+    );
+    assert_eq!(scene.selection, Some(Selection::Solid(0)));
+    assert!(matches!(input.drag, DragMode::MoveSolid { idx: 0, .. }));
+}
+
+#[test]
+fn dedicated_scene_tools_do_not_pick_foreign_object_types() {
+    let mut tool = ToolState {
+        active: ToolKind::Solid,
+        ..Default::default()
+    };
+    let mut scene = SceneObjects::default();
+    scene.push_emitter(EmitterGpu::smoke([0.40, 0.50], 0.04, 0.8, [0.5, 0.5, 0.5]));
+    scene.selection = None;
+    let mut prev = None;
+    let mut input = CanvasInputState {
+        pointer_uv: Some([0.40, 0.50]),
+        ..Default::default()
+    };
+
+    input.handle_mouse_button(
+        &mut tool,
+        &mut scene,
+        &mut prev,
+        400.0,
+        0.0,
+        MouseButton::Left,
+        true,
+    );
+    assert_eq!(scene.selection, None);
+    assert!(matches!(input.drag, DragMode::CreateSolid { .. }));
+}

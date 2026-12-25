@@ -2,7 +2,7 @@
 
 更新日期：2026-12-25  
 基线：`main` @ `a095db4`（2026-12-25 00:31）；P0-01–09 已完成于分支 `fix/p0-trust-debt`（2026-12-25）。  
-验证基线：本轮本地 `cargo test --release` **150/150 通过**（19.99s）；修复 P0-01–09 后 `cargo test` **173 lib + 1 bench 通过**；修复 P1-01–06 后 `cargo test` 当前 **185 lib + 1 bench 通过**。四份只读子代理审查（求解器物理 / 应用交互 / 渲染性能 / 测试验证文档）均为静态审查，未运行 `validate` / `bench`，也未做实时交互视觉验收。
+验证基线：本轮本地 `cargo test --release` **150/150 通过**（19.99s）；修复 P0-01–09 后 `cargo test` **173 lib + 1 bench 通过**；修复 P1-01–06 后 **185 lib + 1 bench 通过**；修复 P1-11–17 后 `cargo test` 当前 **198 lib + 1 bench 通过**。四份只读子代理审查（求解器物理 / 应用交互 / 渲染性能 / 测试验证文档）均为静态审查，未运行 `validate` / `bench`，也未做实时交互视觉验收。
 
 ## 当前方针
 
@@ -174,40 +174,47 @@
 
 ### 状态与交互
 
-- [ ] **P1-11 拖动 Inspector/Tune 滑块逐帧提交 Undo 快照**  
+- [x] **P1-11 拖动 Inspector/Tune 滑块逐帧提交 Undo 快照**  
   位置：`app/frame.rs:326-328`；`input.rs:97-99`；`app.rs:186-188`；`ui/inspector.rs:42-55`。  
   现象：`commit_if_changed` 只看画布 `is_dragging`，拖任意滑条约 1 秒就压满 50 步历史，Ctrl+Z 只退一格。  
-  方向：滑条手势期间不提交（egui `is_using_pointer` / pointer release 判定），或对连续同字段编辑做合并。
+  方向：滑条手势期间不提交（egui `is_using_pointer` / pointer release 判定），或对连续同字段编辑做合并。  
+  - **完成（2026-12-25，`fix/p1-state-ui`）**：`UiOutput` 暴露 `ctx.egui_is_using_pointer()`，`AppSession::ui_pointer_active` 在 UI 手势期间阻止 `commit_scene_if_idle()` 提交（含物理步后第二次提交），指针释放后一次提交最终值；`scene_edit_pending` 防止滑条编辑动态刚体角度时被 `sync_dynamic_poses` 吞掉。新增 session 合并提交/动态角度 sliver 测试与 headless egui 指针按下/保持/释放状态测试。
 
-- [ ] **P1-12 跨工具保留异类选择，滚轮/Delete/Inspector 作用到上一个工具的对象**  
+- [x] **P1-12 跨工具保留异类选择，滚轮/Delete/Inspector 作用到上一个工具的对象**  
   位置：`actions.rs:42-50, 569-572`；`scene.rs:206-218`；`input.rs:276-288`；`ui/panels.rs:259-285`。  
   现象：工具 4 选中圆 → 按 5 进 Vent（或按 6 进 Emitter）→ 滚轮改的是圆大小、Delete 删的是圆、左面板显示圆的 Inspector，Vent/Emitter 创建卡被隐藏。  
-  方向：`retain_selection_for_tool` 按工具类型过滤（Select 全保留；Solid/Boundary/Emitter 只留同类型），滚轮/删除/面板共用同一匹配规则。
+  方向：`retain_selection_for_tool` 按工具类型过滤（Select 全保留；Solid/Boundary/Emitter 只留同类型），滚轮/删除/面板共用同一匹配规则。  
+  - **完成（2026-12-25，`fix/p1-state-ui`）**：新增 `SceneObjects::selection_matches_tool`/`selection_for_tool` 作为唯一匹配规则；`retain_selection_for_tool`、`delete_selected_for_tool`、滚轮命中、左面板 Inspector/头部/提示、输入拾取均共用该规则（Select 全类型，Solid/Boundary/Emitter 仅同类型；专用工具不再拾取异类对象）。新增 scene/actions/input 回归测试。
 
-- [ ] **P1-13 保存框每帧抢占焦点，Esc 关不掉**  
+- [x] **P1-13 保存框每帧抢占焦点，Esc 关不掉**  
   位置：`ui/presets_ui.rs:110-112`；`app.rs:223-231`。  
   现象：`if !resp.has_focus() { request_focus() }` 每帧抢回焦点，egui 的 Esc 放焦后下一帧又被抢回，`handle_key_code` 收不到 Esc；只能点 Cancel/Check，且抢焦点期间点其它 UI 也被夺走。  
-  方向：只在打开 prompt 的那一帧 `request_focus()`；在保存框内处理 Esc/Enter。
+  方向：只在打开 prompt 的那一帧 `request_focus()`；在保存框内处理 Esc/Enter。  
+  - **完成（2026-12-25，`fix/p1-state-ui`）**：`UiState::save_prompt_focus_pending` 仅在 `OpenSavePrompt` 置位，保存框绘制首帧请求一次焦点后清除；保存框内直接处理 Esc（`CloseSavePrompt`）与 Enter（`SaveProjectAs`）并限制不抢后续焦点。新增 headless egui 保存框焦点/Enter/Escape 动作测试与 actions 状态清理测试。
 
-- [ ] **P1-14 连续 Ctrl+V 全叠在同一点；复制 Boundary 完全静默**  
+- [x] **P1-14 连续 Ctrl+V 全叠在同一点；复制 Boundary 完全静默**  
   位置：`actions.rs:452-458, 459-476`；`scene.rs:162-174`。  
   现象：光标在画布内时 `pointer_uv` 恒为 Some，偏移 cascade 永不生效，连按 3 次粘贴完全重叠；Boundary 不可复制但无 toast。  
-  方向：相对上次粘贴位置递增偏移或对相同 target 微调；Boundary 复制给出明确提示。
+  方向：相对上次粘贴位置递增偏移或对相同 target 微调；Boundary 复制给出明确提示。  
+  - **完成（2026-12-25，`fix/p1-state-ui`）**：新增 `AppSession` 上次粘贴指针/级联计数；同一指针位置连续粘贴每次递增 0.04 偏移（换位置重置，复制克隆/载入复位）；无指针路径仍沿 clipboard 位置偏移。`CopySelection`/`DuplicateSelection` 遇 Boundary 选择给出明确 toast。新增连续三击粘贴坐标与 Boundary toast 回归测试。
 
-- [ ] **P1-15 Clean View 隐藏对象仍可命中，着色器残留选中 rim/画笔环**  
+- [x] **P1-15 Clean View 隐藏对象仍可命中，着色器残留选中 rim/画笔环**  
   位置：`ui/overlays.rs:239, 347-350`；`ui/mod.rs:73-110`；`input.rs:325-359, 178-205`；`display.wgsl:578-587, 303-307, 564-576`。  
   现象：按 O 进 Clean View 后，点击空白处仍会选中/拖走不可见发射器，原始旋转手柄位置优先抢命中；shader 的选中轮廓与画笔环也未受 clean_view 门控。  
-  方向：clean_view 下禁用发射器/手柄命中，或保留必要手柄可见；把 clean_view 传入 shader 两处。
+  方向：clean_view 下禁用发射器/手柄命中，或保留必要手柄可见；把 clean_view 传入 shader 两处。  
+  - **完成（2026-12-25，`fix/p1-state-ui`）**：`CanvasInputState::clean_view` 与 UI 同步，Clean View 下禁用隐藏发射器/旋转与瞄准手柄/边界端口命中与右键操作（可见固体仍可拾取/拖动），emit hover 也关闭；display shader 将 `clean_view` 传入 `overlay_solids` 门控选中 rim，并门控画笔环与边界叠层。新增输入 Clean View 命中测试与 toggle 同步断言。
 
-- [ ] **P1-16 `delete_saved` 未修正 `active_saved_idx` 位移**  
+- [x] **P1-16 `delete_saved` 未修正 `active_saved_idx` 位移**  
   位置：`src/project.rs:332-342`。  
   现象：3 个存档加载第 3 个后删第 1 个，`refresh_saved` 重排导致高亮指向错误行或消失。  
-  方向：刷新后按路径重新定位 `active_saved_idx`。
+  方向：刷新后按路径重新定位 `active_saved_idx`。  
+  - **完成（2026-12-25，`fix/p1-state-ui`）**：`refresh_saved` 重排前记录 active 路径、重排后按路径恢复索引；删除前面存档时高亮随列表移位，删除 active 存档时清空。新增 3 存档删首项/删 active 回归测试。
 
-- [ ] **P1-17 `.gaslab` 损坏/旧版静默丢弃，`schema_version` 从不校验**  
+- [x] **P1-17 `.gaslab` 损坏/旧版静默丢弃，`schema_version` 从不校验**  
   位置：`src/project.rs:13, 293-311, 467-490`；`boundary.rs:66-74`。  
   现象：`refresh_saved` 对解析失败直接 `if let Ok` 跳过；`PROJECT_SCHEMA_VERSION` 只写不读；旧 schema 缺 `inflow_mode` 等字段会整文件消失且无提示；round-trip 用例只断言 title/solver_mode/数量/ports，未覆盖 `mod_ctrl`、`SolidMotion`、density、ω 等新字段。  
-  方向：记录解析失败文件并 toast/报错，校验 `schema_version`；补覆盖 `RotatingDetonation`/`AutorotatingRotor`/`AcousticPhasedArray` 全字段往返测试。
+  方向：记录解析失败文件并 toast/报错，校验 `schema_version`；补覆盖 `RotatingDetonation`/`AutorotatingRotor`/`AcousticPhasedArray` 全字段往返测试。  
+  - **完成（2026-12-25，`fix/p1-state-ui`）**：`load_project_file` 读取并校验 `schema_version == PROJECT_SCHEMA_VERSION`，解析/读文件/字段/schema 错误写入 `ProjectStore::load_errors`（文件名+原因）；Projects 弹层显示不可读文件清单，打开/刷新的动作给出 toast 提示；不兼容旧版本不静默加载。往返测试改为整份 JSON 等值对比，覆盖 3 个预设以及 `SolidMotion`、density、ω、`mod_ctrl`、边界 `inflow_mode`/`mach_saved`；新增损坏/旧 schema 记录、活跃索引重定位与动作 toast 测试。
 
 ### 渲染 / 性能 / 读数
 

@@ -502,11 +502,11 @@ fn keyboard_clears_tools_drawers_and_save_prompt_follow_contract() {
     assert_eq!(session.ui.right_open, !right);
     key(&mut session, KeyCode::KeyT, ModifiersState::empty());
     assert_eq!(session.ui.right_tab, RightTab::Physics);
-    assert!(!session.ui.clean_view);
+    assert!(!session.ui.clean_view && !session.canvas_input.clean_view);
     key(&mut session, KeyCode::KeyO, ModifiersState::empty());
-    assert!(session.ui.clean_view);
+    assert!(session.ui.clean_view && session.canvas_input.clean_view);
     key(&mut session, KeyCode::KeyO, ModifiersState::empty());
-    assert!(!session.ui.clean_view);
+    assert!(!session.ui.clean_view && !session.canvas_input.clean_view);
 
     session.views = crate::config::ViewLayoutState::default();
     session.views.swap_with_main(0);
@@ -1055,4 +1055,114 @@ fn low_mach_paste_and_duplicate_normalize_acoustic_emitter() {
             .iter()
             .all(|e| e.mod_mode() == EmitterModMode::Continuous)
     );
+}
+
+#[test]
+fn save_prompt_focus_is_requested_once_and_cleaned_on_close() {
+    let mut session = crate::session::AppSession::default();
+    assert!(!session.ui.save_prompt_focus_pending);
+    apply_ui_action(UiAction::OpenSavePrompt, &mut session.action_ctx());
+    assert!(session.ui.save_prompt_open);
+    assert!(session.ui.save_prompt_focus_pending);
+    apply_ui_action(UiAction::CloseSavePrompt, &mut session.action_ctx());
+    assert!(!session.ui.save_prompt_open);
+    assert!(!session.ui.save_prompt_focus_pending);
+
+    apply_ui_action(UiAction::OpenSavePrompt, &mut session.action_ctx());
+    apply_ui_action(UiAction::TogglePresetsMenu, &mut session.action_ctx());
+    assert!(!session.ui.save_prompt_open);
+    assert!(!session.ui.save_prompt_focus_pending);
+}
+
+#[test]
+fn repeated_paste_at_static_pointer_cascades_and_boundary_copy_reports() {
+    let mut session = crate::session::AppSession::default();
+    session.tool.active = ToolKind::Select;
+    session.scene.push_solid(ShapeGpu::circle(0.20, 0.20, 0.04));
+    session.scene.selection = Some(crate::scene::Selection::Solid(0));
+    apply_ui_action(UiAction::CopySelection, &mut session.action_ctx());
+    assert!(session.clipboard.is_some());
+
+    session.canvas_input.pointer_uv = Some([0.30, 0.30]);
+    for _ in 0..3 {
+        apply_ui_action(UiAction::PasteClipboard, &mut session.action_ctx());
+    }
+    assert_eq!(session.scene.shapes.len(), 4);
+    let centers: Vec<[f32; 2]> = session.scene.shapes[1..]
+        .iter()
+        .map(|s| s.center())
+        .collect();
+    assert!((centers[0][0] - 0.30).abs() < 1e-5 && (centers[0][1] - 0.30).abs() < 1e-5);
+    assert!((centers[1][0] - 0.34).abs() < 1e-5 && (centers[1][1] - 0.34).abs() < 1e-5);
+    assert!((centers[2][0] - 0.38).abs() < 1e-5 && (centers[2][1] - 0.38).abs() < 1e-5);
+
+    session.scene.selection = Some(crate::scene::Selection::Boundary(0));
+    session
+        .scene
+        .paint_boundary_span(BoundaryEdge::Left, 0, 8, BoundaryKind::Inflow, 0.8);
+    session.scene.selection = Some(crate::scene::Selection::Boundary(0));
+    session.clipboard = None;
+    apply_ui_action(UiAction::CopySelection, &mut session.action_ctx());
+    assert!(session.clipboard.is_none());
+    assert!(
+        session
+            .ui
+            .toast_msg
+            .as_deref()
+            .is_some_and(|m| m.contains("Boundary vents cannot be copied"))
+    );
+}
+
+#[test]
+fn cross_tool_wheel_does_not_touch_foreign_selection() {
+    let mut session = crate::session::AppSession::default();
+    session.scene.push_solid(ShapeGpu::circle(0.4, 0.5, 0.05));
+    session.scene.selection = Some(crate::scene::Selection::Solid(0));
+    session.tool.active = ToolKind::Boundary;
+    let r0 = session.scene.shapes[0].geom[2];
+    let pct0 = session.tool.boundary_brush_pct;
+    session
+        .canvas_input
+        .handle_mouse_wheel(&mut session.tool, &mut session.scene, 1.0, 400.0);
+    assert_eq!(session.scene.shapes[0].geom[2], r0);
+    assert_ne!(session.tool.boundary_brush_pct, pct0);
+
+    session.tool.active = ToolKind::Solid;
+    session.scene.selection = Some(crate::scene::Selection::Emitter(0));
+    session
+        .scene
+        .push_emitter(EmitterGpu::fan([0.6, 0.5], [1.0, 0.0], 0.9, 0.03));
+    session.scene.selection = Some(crate::scene::Selection::Emitter(0));
+    let em_r0 = session.scene.emitters[0].radius_uv();
+    session.tool.active = ToolKind::Boundary;
+    session
+        .canvas_input
+        .handle_mouse_wheel(&mut session.tool, &mut session.scene, 2.0, 400.0);
+    assert_eq!(session.scene.emitters[0].radius_uv(), em_r0);
+}
+
+#[test]
+fn opening_projects_reports_corrupt_files_and_keeps_saved_entries() {
+    let tmp = std::env::temp_dir().join(format!(
+        "gaslab_actions_corrupt_test_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+    std::fs::write(tmp.join("broken.gaslab"), "{ nope").unwrap();
+    let mut session = crate::session::AppSession {
+        projects: ProjectStore::with_dir(tmp.clone()),
+        ..Default::default()
+    };
+    assert_eq!(session.projects.load_errors.len(), 1);
+    apply_ui_action(UiAction::TogglePresetsMenu, &mut session.action_ctx());
+    assert!(session.ui.presets_open);
+    assert!(
+        session
+            .ui
+            .toast_msg
+            .as_deref()
+            .is_some_and(|m| m.contains("could not be loaded"))
+    );
+    let _ = std::fs::remove_dir_all(&tmp);
 }

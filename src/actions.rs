@@ -26,6 +26,9 @@ pub struct ActionCtx<'a> {
     pub prev_sim_uv: &'a mut Option<[f32; 2]>,
     pub pending: &'a mut PendingClears,
     pub pending_recipe: &'a mut Option<ProjectRecipe>,
+    pub last_paste_uv: &'a mut Option<[f32; 2]>,
+    pub paste_cascade: &'a mut u32,
+    pub scene_edit_pending: &'a mut bool,
 }
 
 fn normalize_tool_for_solver_mode(tool: &mut ToolState, mode: SolverMode) {
@@ -46,6 +49,8 @@ fn queue_recipe(c: &mut ActionCtx<'_>, recipe: ProjectRecipe, toast: String) {
     c.ui.close_popovers();
     c.ui.show_toast(toast);
     *c.pending_recipe = Some(recipe);
+    *c.last_paste_uv = None;
+    *c.paste_cascade = 0;
     c.canvas_input.cancel_interaction();
     *c.prev_sim_uv = None;
 }
@@ -58,6 +63,13 @@ fn select_tool(c: &mut ActionCtx<'_>, kind: ToolKind) {
     c.scene.retain_selection_for_tool(kind);
     *c.prev_sim_uv = None;
     c.projects.invalidate_active();
+}
+
+fn notify_project_load_errors(c: &mut ActionCtx<'_>) {
+    let n = c.projects.load_errors.len();
+    if n > 0 {
+        c.ui.show_toast(format!("{n} project file(s) could not be loaded"));
+    }
 }
 
 fn apply_sim_action(action: SimAction, c: &mut ActionCtx<'_>) {
@@ -372,6 +384,7 @@ pub fn apply_ui_action(action: UiAction, c: &mut ActionCtx<'_>) -> bool {
             c.ui.presets_open = open;
             if open {
                 c.projects.refresh_saved();
+                notify_project_load_errors(c);
             }
         }
         UiAction::ToggleRegimeMenu => {
@@ -410,6 +423,7 @@ pub fn apply_ui_action(action: UiAction, c: &mut ActionCtx<'_>) -> bool {
         UiAction::ToggleNote => c.ui.note_open = !c.ui.note_open,
         UiAction::ToggleCleanView => {
             c.ui.clean_view = !c.ui.clean_view;
+            c.canvas_input.clean_view = c.ui.clean_view;
             c.ui.show_toast(if c.ui.clean_view {
                 "Clean viewport — overlays hidden (O)"
             } else {
@@ -445,8 +459,10 @@ pub fn apply_ui_action(action: UiAction, c: &mut ActionCtx<'_>) -> bool {
         UiAction::OpenSavePrompt => {
             c.ui.close_popovers();
             c.projects.refresh_saved();
+            notify_project_load_errors(c);
             c.ui.presets_open = true;
             c.ui.save_prompt_open = true;
+            c.ui.save_prompt_focus_pending = true;
             c.ui.save_name_buf = if c.projects.active_preset.is_some() {
                 format!("{} Custom", c.projects.active.title)
             } else {
@@ -477,6 +493,7 @@ pub fn apply_ui_action(action: UiAction, c: &mut ActionCtx<'_>) -> bool {
                 Err(e) => c.ui.show_toast(e),
             }
             c.ui.save_prompt_open = false;
+            c.ui.save_prompt_focus_pending = false;
         }
         UiAction::Undo => {
             if c.history.undo(c.scene) {
@@ -500,18 +517,42 @@ pub fn apply_ui_action(action: UiAction, c: &mut ActionCtx<'_>) -> bool {
             if let Some(item) = c.scene.copy_selected() {
                 let lbl = item.label();
                 *c.clipboard = Some(item);
+                *c.last_paste_uv = None;
+                *c.paste_cascade = 0;
                 c.ui.show_toast(format!("Copied {lbl} (Ctrl+V to paste)"));
+            } else if matches!(c.scene.selection, Some(Selection::Boundary(_))) {
+                c.ui.show_toast("Boundary vents cannot be copied");
             }
         }
         UiAction::PasteClipboard => {
             if let Some(item) = *c.clipboard {
-                let target_uv = c.canvas_input.pointer_uv;
+                let pointer = c.canvas_input.pointer_uv;
+                let target_uv = match pointer {
+                    Some(p) => {
+                        let same = c.last_paste_uv.is_some_and(|prev| {
+                            (prev[0] - p[0]).abs() < 1e-5 && (prev[1] - p[1]).abs() < 1e-5
+                        });
+                        *c.last_paste_uv = Some(p);
+                        if same {
+                            *c.paste_cascade = c.paste_cascade.saturating_add(1);
+                        } else {
+                            *c.paste_cascade = 0;
+                        }
+                        let offset = 0.04 * *c.paste_cascade as f32;
+                        Some([(p[0] + offset).min(0.94), (p[1] + offset).min(0.94)])
+                    }
+                    None => {
+                        *c.last_paste_uv = None;
+                        *c.paste_cascade = 0;
+                        None
+                    }
+                };
                 if let Some(lbl) = c.scene.paste_item(item, target_uv) {
                     c.scene.normalize_for_mode(c.sim.solver_mode);
                     if !c.tool.active.is_scene_tool() {
                         c.tool.active = ToolKind::Select;
                     }
-                    // Update stored clipboard position so repeated Ctrl+V cascades neatly.
+                    // Update stored clipboard position so pointer-less repeated Ctrl+V cascades too.
                     if let Some(updated) = c.scene.copy_selected() {
                         *c.clipboard = Some(updated);
                     }
@@ -534,6 +575,8 @@ pub fn apply_ui_action(action: UiAction, c: &mut ActionCtx<'_>) -> bool {
                 } else if let Some(msg) = c.scene.notice.take() {
                     c.ui.show_toast(msg);
                 }
+            } else if matches!(c.scene.selection, Some(Selection::Boundary(_))) {
+                c.ui.show_toast("Boundary vents cannot be duplicated");
             }
         }
         UiAction::ClearSelection => {
@@ -541,10 +584,16 @@ pub fn apply_ui_action(action: UiAction, c: &mut ActionCtx<'_>) -> bool {
             c.canvas_input.cancel_interaction();
         }
         UiAction::SelectTool(kind) => select_tool(c, kind),
-        UiAction::CloseSavePrompt => c.ui.save_prompt_open = false,
+        UiAction::CloseSavePrompt => {
+            c.ui.save_prompt_open = false;
+            c.ui.save_prompt_focus_pending = false;
+        }
         UiAction::Sim(a) => apply_sim_action(a, c),
         UiAction::Tool(a) => apply_tool_action(a, c),
-        UiAction::Scene(a) => apply_scene_action(a, c),
+        UiAction::Scene(a) => {
+            *c.scene_edit_pending = true;
+            apply_scene_action(a, c);
+        }
     }
     theme_changed
 }

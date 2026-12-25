@@ -70,12 +70,8 @@ pub fn draw_left_pane(
                 );
             }
 
-            // Resolve exclusive Inspector header when a scene object is selected
-            let active_selection = if tool.active.is_scene_tool() {
-                scene.selection
-            } else {
-                None
-            };
+            // Resolve exclusive Inspector header when a scene object is selected for this tool
+            let active_selection = scene.selection_for_tool(tool.active);
             let (hdr_icon, hdr_title, hdr_sub) = match active_selection {
                 Some(Selection::Solid(i)) if i < scene.shapes.len() => (
                     Icon::Shapes,
@@ -256,9 +252,7 @@ fn draw_tool_body(
 
     // Exclusive Inspector mode: whenever a scene object is selected under a scene tool,
     // show only that object's inspector (no stacked duplicate creation sliders).
-    if tool.active.is_scene_tool()
-        && let Some(sel) = scene.selection
-    {
+    if let Some(sel) = scene.selection_for_tool(tool.active) {
         match sel {
             Selection::Solid(_) => {
                 draw_selected_solid(

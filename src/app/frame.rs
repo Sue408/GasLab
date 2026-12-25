@@ -145,6 +145,7 @@ impl App {
         }
         let raw_input = rt.egui_state.take_egui_input(&rt.window);
         let mut ui_out = None;
+        let mut ui_using_pointer = false;
         let mut full_output = rt.egui_ctx.run_ui(raw_input, |ui| {
             ui_out = Some(ui::build_ui(
                 ui.ctx(),
@@ -171,6 +172,7 @@ impl App {
         let mut pending_actions = Vec::new();
         if let Some(out) = ui_out {
             self.s.pointer_over_ui = out.pointer_over_ui;
+            ui_using_pointer = out.ui_using_pointer;
             pending_actions = out.actions;
             if self.s.pointer_over_ui {
                 self.s.canvas_input.pointer_uv = None;
@@ -184,9 +186,8 @@ impl App {
         if theme_changed {
             ui::theme::apply_theme(&rt.egui_ctx, self.s.ui.color_scheme);
         }
-        if !self.s.canvas_input.is_dragging() {
-            self.s.history.commit_if_changed(&self.s.scene);
-        }
+        self.s.ui_pointer_active = ui_using_pointer;
+        self.s.commit_scene_if_idle();
         self.s.sync_project_after_actions();
 
         // Texture deltas must survive a failed surface acquisition.
@@ -316,7 +317,7 @@ impl App {
                 rigid_dt,
                 pending_input.dragged_solid_idx(),
             );
-            if pending_input.dragged_solid_idx().is_none() {
+            if pending_input.dragged_solid_idx().is_none() && !self.s.scene_edit_pending {
                 self.s.history.sync_dynamic_poses(&self.s.scene);
             }
         }
@@ -332,9 +333,7 @@ impl App {
                 self.s.sim.solver_mode,
             )
         });
-        if !self.s.canvas_input.is_dragging() {
-            self.s.history.commit_if_changed(&self.s.scene);
-        }
+        self.s.commit_scene_if_idle();
 
         rt.fluid.boundary = self.s.scene.boundary.clone();
         self.s.scene.sync_solid_flags();

@@ -43,6 +43,7 @@ pub struct UiState {
     pub regime_menu_open: bool,
     pub clear_menu_open: bool,
     pub save_prompt_open: bool,
+    pub save_prompt_focus_pending: bool,
     pub save_name_buf: String,
     pub note_open: bool,
     pub clean_view: bool,
@@ -62,6 +63,7 @@ impl UiState {
         self.regime_menu_open = false;
         self.clear_menu_open = false;
         self.save_prompt_open = false;
+        self.save_prompt_focus_pending = false;
     }
 
     pub fn show_toast(&mut self, msg: impl Into<String>) {
@@ -90,6 +92,7 @@ impl Default for UiState {
             regime_menu_open: false,
             clear_menu_open: false,
             save_prompt_open: false,
+            save_prompt_focus_pending: false,
             save_name_buf: String::new(),
             note_open: true,
             clean_view: false,

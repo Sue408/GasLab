@@ -194,6 +194,12 @@ pub struct SavedProjectEntry {
     pub recipe: ProjectRecipe,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectLoadError {
+    pub file_name: String,
+    pub reason: String,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 struct LiveBaseline {
     sim: SimConfig,
@@ -258,6 +264,7 @@ pub struct ProjectStore {
     pub active_preset: Option<PresetId>,
     pub active_saved_idx: Option<usize>,
     pub saved: Vec<SavedProjectEntry>,
+    pub load_errors: Vec<ProjectLoadError>,
     save_dir: PathBuf,
     live_baseline: Option<LiveBaseline>,
 }
@@ -269,6 +276,7 @@ impl Default for ProjectStore {
             active_preset: Some(PresetId::FreeChamber),
             active_saved_idx: None,
             saved: Vec::new(),
+            load_errors: Vec::new(),
             save_dir: PathBuf::from(PROJECTS_DIR),
             live_baseline: None,
         };
@@ -284,6 +292,7 @@ impl ProjectStore {
             active_preset: Some(PresetId::FreeChamber),
             active_saved_idx: None,
             saved: Vec::new(),
+            load_errors: Vec::new(),
             save_dir,
             live_baseline: None,
         };
@@ -292,8 +301,14 @@ impl ProjectStore {
     }
 
     pub fn refresh_saved(&mut self) {
+        let active_path = self
+            .active_saved_idx
+            .and_then(|i| self.saved.get(i))
+            .map(|e| e.path.clone());
         self.saved.clear();
+        self.load_errors.clear();
         let Ok(entries) = std::fs::read_dir(&self.save_dir) else {
+            self.active_saved_idx = None;
             return;
         };
         let mut paths: Vec<PathBuf> = entries
@@ -303,12 +318,20 @@ impl ProjectStore {
             .collect();
         paths.sort();
         for path in paths {
-            if let Ok(text) = std::fs::read_to_string(&path)
-                && let Ok(recipe) = serde_json::from_str::<ProjectRecipe>(&text)
-            {
-                self.saved.push(SavedProjectEntry { path, recipe });
+            let file_name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("<unknown>")
+                .to_owned();
+            match load_project_file(&path) {
+                Ok(recipe) => self.saved.push(SavedProjectEntry { path, recipe }),
+                Err(reason) => self
+                    .load_errors
+                    .push(ProjectLoadError { file_name, reason }),
             }
         }
+        self.active_saved_idx =
+            active_path.and_then(|p| self.saved.iter().position(|e| e.path == p));
     }
 
     pub fn save_recipe(&mut self, recipe: ProjectRecipe) -> Result<PathBuf, String> {
@@ -335,9 +358,6 @@ impl ProjectStore {
             return Err("invalid project index".into());
         };
         std::fs::remove_file(&entry.path).map_err(|e| format!("delete failed: {e}"))?;
-        if self.active_saved_idx == Some(idx) {
-            self.active_saved_idx = None;
-        }
         self.refresh_saved();
         Ok(())
     }
@@ -440,6 +460,21 @@ impl ProjectStore {
     pub fn save_dir(&self) -> &Path {
         &self.save_dir
     }
+}
+
+fn load_project_file(path: &Path) -> Result<ProjectRecipe, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("read failed: {e}"))?;
+    let value: serde_json::Value =
+        serde_json::from_str(&text).map_err(|e| format!("invalid JSON: {e}"))?;
+    let version = value.get("schema_version").and_then(|v| v.as_u64());
+    if version != Some(u64::from(PROJECT_SCHEMA_VERSION)) {
+        let got = version.map_or_else(|| "missing".to_owned(), |v| v.to_string());
+        return Err(format!(
+            "unsupported schema_version {got} (expected {PROJECT_SCHEMA_VERSION})"
+        ));
+    }
+    serde_json::from_value::<ProjectRecipe>(value)
+        .map_err(|e| format!("invalid project fields: {e}"))
 }
 
 fn sanitize_filename(title: &str) -> String {
@@ -593,6 +628,125 @@ mod tests {
             ProjectRecipe::capture_from(&recipe, "Rotating".into(), &sim, &views, &scene, false);
         assert_eq!(saved.shapes[0].velocity(), [0.0, 0.0]);
         assert_eq!(saved.shapes[0].omega(), 0.0);
+    }
+
+    #[test]
+    fn project_roundtrip_preserves_rigid_motion_density_and_modulation_fields() {
+        for (id, expected_motion) in [
+            (PresetId::RotatingDetonation, None),
+            (
+                PresetId::AutorotatingRotor,
+                Some(crate::fluid::solid::SolidMotion::Pinned),
+            ),
+            (PresetId::AcousticPhasedArray, None),
+        ] {
+            let mut recipe = id.to_recipe();
+            if let Some(shape) = recipe.shapes.first_mut() {
+                shape.set_density_ratio(7.5);
+                shape.set_omega(3.25);
+            }
+            recipe.boundary = crate::fluid::boundary::BoundaryConfig::wind_tunnel_mach(1.8);
+            if let Some(port) = recipe.boundary.ports.first_mut() {
+                port.inflow_mode = crate::fluid::boundary::InflowMode::MachFreestream;
+                port.mach_saved = true;
+            }
+            if let Some(emitter) = recipe.emitters.first_mut() {
+                emitter.set_mod_mode(crate::fluid::emitter::EmitterModMode::Pulse);
+                emitter.set_mod_freq(4.5);
+                emitter.set_mod_phase_deg(135.0);
+                emitter.set_mod_duty(0.35);
+            }
+            if let Some(shape) = recipe
+                .shapes
+                .iter()
+                .find(|s| expected_motion.is_some_and(|m| s.motion() == m))
+            {
+                assert_eq!(shape.motion(), expected_motion.unwrap());
+            }
+            let text = serde_json::to_string_pretty(&recipe).expect("serialize");
+            let parsed: ProjectRecipe = serde_json::from_str(&text).expect("deserialize");
+            assert_eq!(
+                serde_json::to_value(&parsed).unwrap(),
+                serde_json::to_value(&recipe).unwrap(),
+                "full recipe round-trip mismatch for {id:?}"
+            );
+            assert_eq!(parsed.schema_version, PROJECT_SCHEMA_VERSION);
+            if let Some(shape) = parsed.shapes.first() {
+                assert!((shape.density_ratio() - 7.5).abs() < 1e-5);
+                assert!((shape.omega() - 3.25).abs() < 1e-5);
+            }
+            if let Some(emitter) = parsed.emitters.first() {
+                assert_eq!(
+                    emitter.mod_mode(),
+                    crate::fluid::emitter::EmitterModMode::Pulse
+                );
+                assert!((emitter.mod_freq() - 4.5).abs() < 1e-5);
+                assert!((emitter.mod_phase_deg() - 135.0).abs() < 1e-4);
+                assert!((emitter.mod_duty() - 0.35).abs() < 1e-5);
+            }
+            assert_eq!(
+                parsed
+                    .boundary
+                    .ports
+                    .first()
+                    .map(|p| (p.inflow_mode, p.mach_saved)),
+                Some((crate::fluid::boundary::InflowMode::MachFreestream, true))
+            );
+        }
+    }
+
+    #[test]
+    fn refresh_saved_reports_corrupt_and_old_schema_files_and_remaps_active_index() {
+        let tmp =
+            std::env::temp_dir().join(format!("gaslab_proj_errors_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let mut store = ProjectStore::with_dir(tmp.clone());
+        for title in ["Alpha", "Beta", "Gamma"] {
+            let mut recipe = PresetId::FreeChamber.to_recipe();
+            recipe.title = title.into();
+            store.save_recipe(recipe).expect("save recipe");
+        }
+        assert_eq!(store.saved.len(), 3);
+        store.select_saved(2);
+        assert_eq!(store.active_saved_idx, Some(2));
+
+        std::fs::write(tmp.join("broken.gaslab"), "{ not json").unwrap();
+        let mut old = serde_json::to_value(PresetId::FreeChamber.to_recipe()).unwrap();
+        old["schema_version"] = serde_json::json!(1);
+        std::fs::write(
+            tmp.join("old.gaslab"),
+            serde_json::to_string_pretty(&old).unwrap(),
+        )
+        .unwrap();
+
+        store.refresh_saved();
+        assert_eq!(store.saved.len(), 3);
+        assert_eq!(store.load_errors.len(), 2);
+        assert!(
+            store
+                .load_errors
+                .iter()
+                .any(|e| { e.file_name == "broken.gaslab" && e.reason.contains("invalid JSON") })
+        );
+        assert!(
+            store
+                .load_errors
+                .iter()
+                .any(|e| { e.file_name == "old.gaslab" && e.reason.contains("schema_version 1") })
+        );
+        assert_eq!(store.active_saved_idx, Some(2));
+
+        store.delete_saved(0).expect("delete earlier project");
+        assert_eq!(store.saved.len(), 2);
+        assert_eq!(store.active_saved_idx, Some(1));
+        assert_eq!(
+            store.saved[store.active_saved_idx.unwrap()].recipe.title,
+            "Gamma"
+        );
+        store.delete_saved(1).expect("delete active project");
+        assert_eq!(store.active_saved_idx, None);
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]

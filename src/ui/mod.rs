@@ -38,6 +38,7 @@ pub use crate::ui::state::UiAction;
 pub struct UiOutput {
     pub actions: Vec<UiAction>,
     pub pointer_over_ui: bool,
+    pub ui_using_pointer: bool,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -198,9 +199,11 @@ pub fn build_ui(
     }
 
     let pointer_over_ui = ctx.is_pointer_over_egui() || ctx.egui_wants_pointer_input();
+    let ui_using_pointer = ctx.egui_is_using_pointer();
     UiOutput {
         actions,
         pointer_over_ui,
+        ui_using_pointer,
     }
 }
 
@@ -558,6 +561,68 @@ mod tests {
     }
 
     #[test]
+    fn save_prompt_requests_focus_once_and_handles_enter_escape() {
+        let ctx = egui::Context::default();
+        theme::apply_theme(&ctx, state::ColorScheme::Charcoal);
+        let layout = WorkspaceLayout::compute(1240.0, 880.0);
+        let mut session = AppSession::default();
+        session.ui.presets_open = true;
+        session.ui.save_prompt_open = true;
+        session.ui.save_prompt_focus_pending = true;
+        session.ui.save_name_buf = "Saved Name".into();
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1240.0, 880.0));
+        let base = |time: f64| egui::RawInput {
+            screen_rect: Some(screen),
+            time: Some(time),
+            ..Default::default()
+        };
+
+        let _ = run_ui_frame(&ctx, &layout, &mut session, base(0.0));
+        assert!(!session.ui.save_prompt_focus_pending);
+        let focused_after_open = ctx.memory(|m| m.focused());
+        assert!(
+            focused_after_open.is_some(),
+            "save prompt must focus the name field"
+        );
+        let _ = run_ui_frame(&ctx, &layout, &mut session, base(0.01));
+        assert_eq!(ctx.memory(|m| m.focused()), focused_after_open);
+
+        let mut enter = base(0.02);
+        enter.events.push(egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        let out = run_ui_frame(&ctx, &layout, &mut session, enter);
+        assert!(
+            out.actions
+                .iter()
+                .any(|a| matches!(a, UiAction::SaveProjectAs(name) if name == "Saved Name")),
+            "Enter in save prompt must emit SaveProjectAs, got {:?}",
+            out.actions
+        );
+
+        let mut escape = base(0.03);
+        escape.events.push(egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        let out = run_ui_frame(&ctx, &layout, &mut session, escape);
+        assert!(
+            out.actions
+                .iter()
+                .any(|a| matches!(a, UiAction::CloseSavePrompt)),
+            "Escape in save prompt must emit CloseSavePrompt, got {:?}",
+            out.actions
+        );
+    }
+
+    #[test]
     fn headless_ui_click_emits_action_instead_of_mutating_domain_state() {
         let ctx = egui::Context::default();
         theme::apply_theme(&ctx, state::ColorScheme::Charcoal);
@@ -586,11 +651,19 @@ mod tests {
             pressed: true,
             modifiers: egui::Modifiers::NONE,
         });
-        let _ = run_ui_frame(&ctx, &layout, &mut session, pressed);
+        let pressed_out = run_ui_frame(&ctx, &layout, &mut session, pressed);
+        assert!(
+            pressed_out.ui_using_pointer,
+            "pointer press on a UI widget must report active gesture"
+        );
 
         let mut held = base(0.032);
         held.events.push(egui::Event::PointerMoved(pos));
-        let _ = run_ui_frame(&ctx, &layout, &mut session, held);
+        let held_out = run_ui_frame(&ctx, &layout, &mut session, held);
+        assert!(
+            held_out.ui_using_pointer,
+            "held pointer gesture must stay active across frames"
+        );
 
         let mut released = base(0.048);
         released.events.push(egui::Event::PointerMoved(pos));
@@ -601,6 +674,10 @@ mod tests {
             modifiers: egui::Modifiers::NONE,
         });
         let out = run_ui_frame(&ctx, &layout, &mut session, released);
+        assert!(
+            !out.ui_using_pointer,
+            "pointer release must end the UI gesture so the edit commits once"
+        );
         assert!(
             out.actions
                 .iter()

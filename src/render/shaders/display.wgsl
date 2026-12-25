@@ -9,7 +9,7 @@ struct PanelUniform {
     refraction: f32,         // 0..1 2.5D pseudo-refraction strength
     accent_rgb: vec3<f32>,
     // bit0=LMB, bit1=RMB, bit2=is_main, bits3..4=tone_map, bit5=bc_tool, bit6=hide_brush,
-    // bit7=compressible, bit8=chamber_light, bit9=hdr_half, bit10=tracer_f16
+    // bit7=compressible, bit8=chamber_light, bit9=hdr_half, bit10=tracer_f16, bit11=clean_view
     flags: u32,
     bloom: f32,              // 0..1 HDR bloom intensity
     time_sec: f32,           // simulation time for animated LIC
@@ -208,7 +208,7 @@ fn eval_shape_sdf_grad(uv: vec2<f32>, s: ShapeGpu) -> vec2<f32> {
     return select(vec2<f32>(0.0, -1.0), g / len, len > 1e-5);
 }
 
-fn overlay_solids(base_col: vec3<f32>, uv: vec2<f32>, px_uv: f32, is_main: bool, style_id: u32) -> vec3<f32> {
+fn overlay_solids(base_col: vec3<f32>, uv: vec2<f32>, px_uv: f32, is_main: bool, style_id: u32, clean_view: bool) -> vec3<f32> {
     let is_light = style_id == 1u;
     let gi_on = gi_cfg.enabled > 0.5 && panel.view_mode == 0u;
     var col = base_col;
@@ -303,7 +303,7 @@ fn overlay_solids(base_col: vec3<f32>, uv: vec2<f32>, px_uv: f32, is_main: bool,
                 gi_on && !is_light,
             );
             col = mix(col, clamp(directional_rim, vec3<f32>(0.0), vec3<f32>(1.0)), rim * rim_vis * select(0.78, 0.88, is_light));
-            if is_main && sel_d < 1e5 {
+            if is_main && !clean_view && sel_d < 1e5 {
                 let sel_rim = 1.0 - smoothstep(px_uv * 0.9, px_uv * 2.6, abs(sel_d));
                 let sel_col = select(vec3<f32>(0.97, 0.98, 1.0), vec3<f32>(0.06, 0.56, 0.52), is_light);
                 col = mix(col, sel_col, sel_rim * 0.95);
@@ -560,11 +560,12 @@ fn finish_panel(base_color: vec3<f32>, uv: vec2<f32>, is_main: bool, style_id: u
     let is_light = style_id == 1u;
     var color = base_color;
     let px_uv = 1.25 / max(panel.rect_px.z, 1.0);
-    color = overlay_solids(color, uv, px_uv, is_main, style_id);
+    let clean_view = (panel.flags & 2048u) != 0u;
+    color = overlay_solids(color, uv, px_uv, is_main, style_id, clean_view);
 
     let bc_tool = (panel.flags & 32u) != 0u;
     let hide_brush = bc_tool || (panel.flags & 64u) != 0u;
-    if is_main && !hide_brush && solid_cfg.preview.kind_flags.x == 0u && panel.pointer_uv.x >= 0.0 && panel.pointer_uv.y >= 0.0 {
+    if is_main && !clean_view && !hide_brush && solid_cfg.preview.kind_flags.x == 0u && panel.pointer_uv.x >= 0.0 && panel.pointer_uv.y >= 0.0 {
         let dist = length(uv - panel.pointer_uv);
         let r = max(panel.brush_radius_uv, 0.012);
         let ring = 1.0 - smoothstep(px_uv * 0.8, px_uv * 2.2, abs(dist - r));
@@ -578,7 +579,6 @@ fn finish_panel(base_color: vec3<f32>, uv: vec2<f32>, is_main: bool, style_id: u
         }
     }
 
-    let clean_view = (panel.flags & 2048u) != 0u;
     if is_main {
         if !is_light {
             let v_dist = length((uv - vec2<f32>(0.5)) * vec2<f32>(1.2, 1.2));

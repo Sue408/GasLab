@@ -107,12 +107,15 @@ pub fn draw_projects_popover(
                                             .hint_text("Project name…")
                                             .font(FontId::proportional(12.5)),
                                     );
-                                    if !resp.has_focus() {
+                                    if ui_state.save_prompt_focus_pending {
                                         resp.request_focus();
+                                        ui_state.save_prompt_focus_pending = false;
                                     }
-                                    let enter = resp.lost_focus()
-                                        && ui.input(|i| i.key_pressed(Key::Enter));
-                                    if enter
+                                    let escape = ui.input(|i| i.key_pressed(Key::Escape));
+                                    let enter = ui.input(|i| i.key_pressed(Key::Enter));
+                                    if escape {
+                                        actions.push(UiAction::CloseSavePrompt);
+                                    } else if enter
                                         || icon_btn(
                                             ui,
                                             pal,
@@ -149,6 +152,28 @@ pub fn draw_projects_popover(
                     ScrollArea::vertical().show(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 4.0;
                         let row_w = ui.available_width();
+
+                        if !projects.load_errors.is_empty() {
+                            ui.label(
+                                RichText::new("UNREADABLE PROJECT FILES")
+                                    .font(font_semibold(11.0))
+                                    .color(pal.danger),
+                            );
+                            for err in &projects.load_errors {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(
+                                        RichText::new(&err.file_name)
+                                            .monospace()
+                                            .size(11.0)
+                                            .color(pal.text),
+                                    );
+                                    ui.label(
+                                        RichText::new(&err.reason).size(10.5).color(pal.muted),
+                                    );
+                                });
+                            }
+                            ui.add_space(6.0);
+                        }
 
                         if !projects.saved.is_empty() {
                             ui.label(
