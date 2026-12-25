@@ -1,5 +1,9 @@
 //! Shared headless GPU helper for tests and benchmark-support diagnostics.
 
+pub(crate) fn report_skip(test: &str, reason: &str) {
+    eprintln!("[skip] {test}: {reason}");
+}
+
 pub(crate) fn create_headless_device() -> (wgpu::Device, wgpu::Queue) {
     create_headless_device_with_f16(true)
 }

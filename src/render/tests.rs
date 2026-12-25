@@ -407,6 +407,10 @@ fn render_panel_frame(
 fn f16_panel_flag_routes_display_to_live_f16_tracer() {
     let (device, queue) = create_headless_device();
     if !device.features().contains(wgpu::Features::SHADER_F16) {
+        crate::test_support::report_skip(
+            "f16_panel_flag_routes_display_to_live_f16_tracer",
+            "adapter does not expose SHADER_F16",
+        );
         return;
     }
     let dims = GridDims::new(64, 64);

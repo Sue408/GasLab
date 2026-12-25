@@ -66,7 +66,7 @@ fn parse_args() -> Options {
         match args[idx].as_str() {
             "--help" | "-h" => {
                 println!(
-                    "Usage: validate [--grids 256,512,1024] [--cases {}]\nConvergence cases use --grids; new-physics cases detonation/sponge/fsi/aero run at fixed grids {}/{}/{}/{}.",
+                    "Usage: validate [--grids 256,512,1024] [--cases {}]\nConvergence cases use --grids; new-physics cases detonation/sponge/fsi/aero run at fixed grids {}/{}/{}/{}.\nNote: dmr is a blocked feasibility report only (not run).",
                     ALL_CASES.join(","),
                     DETONATION_GRID,
                     SPONGE_GRID,
@@ -483,7 +483,7 @@ fn main() {
 
     if opts.cases.iter().any(|c| c == "dmr") {
         section(
-            "Standard double Mach reflection (Mach 10, 60 deg shock) - feasibility check",
+            "Standard double Mach reflection (Mach 10, 60 deg shock) - BLOCKED (not run)",
             &mut timer,
         );
         let mach = 10.0_f64;
@@ -495,11 +495,11 @@ fn main() {
             oblique_post_shock_pressure_ratio(mach, beta, GAMMA)
         );
         println!(
-            "SKIPPED: p2={p2:.2} exceeds solver P_MAX={P_MAX:.1} by {:.2}x; state clamps would truncate the shock state and destroy conservation.",
+            "BLOCKED (not run): p2={p2:.2} exceeds solver P_MAX={P_MAX:.1} by {:.2}x; state clamps would truncate the shock state and destroy conservation.",
             p2 / f64::from(P_MAX)
         );
         println!(
-            "Also: solver domain is square [0,1]^2 vs classic [0,4]x[0,1]; follow-up requires lifting/validating state clamps before a standard DMR run (see TODO.md)."
+            "Not run: solver domain is square [0,1]^2 vs classic [0,4]x[0,1]; follow-up requires lifting/validating state clamps before a standard DMR run (see TODO.md)."
         );
     }
 }
