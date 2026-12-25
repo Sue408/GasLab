@@ -99,7 +99,7 @@ fn eval_mach_style(m: f32, style_id: u32) -> vec3<f32> {
     if style_id == 0u {
         return colormap_mach(m, false);
     }
-    let t = clamp(m / 2.6, 0.0, 1.0);
+    let t = clamp(m / NORM_MACH_MAX, 0.0, 1.0);
     var col = eval_velocity_style(t, style_id);
     // Crisp M = 1.0 sonic contour reference line
     let sonic = 1.0 - smoothstep(0.012, 0.050, abs(m - 1.0));

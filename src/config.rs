@@ -187,6 +187,11 @@ impl CanvasStyle {
         matches!(self, Self::Publication)
     }
 
+    /// Publication skips the HDR/Bloom pass; the Bloom slider is inert for that style.
+    pub const fn supports_bloom(self) -> bool {
+        !matches!(self, Self::Publication)
+    }
+
     /// 4 representative RGB preview stops `[bg, low, mid, high]` for the Display style selector.
     pub const fn swatch_stops(self) -> [[u8; 3]; 4] {
         match self {

@@ -5,6 +5,10 @@ use egui::{
 
 use crate::config::{CanvasStyle, SolverMode, ViewKind};
 use crate::fluid::fields::SimStats;
+use crate::render::norm::{
+    MACH_NORM_MAX, comp_pressure_norm, comp_temp_norm, low_mach_pressure_norm, low_mach_speed_norm,
+    low_mach_temp_norms, low_mach_vort_norm,
+};
 use crate::scales::{comp_pressure_kpa, comp_temp_k, low_mach_dp_pa, low_mach_temp_c};
 use crate::ui::theme::Palette;
 
@@ -100,11 +104,14 @@ fn colorbar_ticks(
     domain_m: f32,
 ) -> (String, String, String, Option<f32>) {
     match (mode, view) {
-        (SolverMode::Compressible, ViewKind::Velocity) => {
-            ("0.0".into(), "Ma 1.0".into(), "2.6".into(), Some(1.0 / 2.6))
-        }
+        (SolverMode::Compressible, ViewKind::Velocity) => (
+            "0.0".into(),
+            "Ma 1.0".into(),
+            format!("{MACH_NORM_MAX:.1}"),
+            Some(1.0 / MACH_NORM_MAX),
+        ),
         (SolverMode::Compressible, ViewKind::Pressure) => {
-            let p = stats.max_pressure.max(0.05);
+            let p = comp_pressure_norm(stats);
             (
                 format!("{:.0}", comp_pressure_kpa(-p)),
                 "101".into(),
@@ -116,7 +123,7 @@ fn colorbar_ticks(
             ("low".into(), "|∇ρ|".into(), "high".into(), None)
         }
         (SolverMode::Compressible, ViewKind::Temperature) => {
-            let t = stats.min_temp.abs().max(stats.max_temp.abs()).max(0.25);
+            let t = comp_temp_norm(stats);
             (
                 format!("{:.0}", comp_temp_k(-t)),
                 "293".into(),
@@ -125,7 +132,7 @@ fn colorbar_ticks(
             )
         }
         (_, ViewKind::Velocity) => {
-            let max_s = stats.max_speed.max(0.25) * domain_m;
+            let max_s = low_mach_speed_norm(stats) * domain_m;
             (
                 "0".into(),
                 format!("{:.2}", max_s * 0.5),
@@ -134,16 +141,15 @@ fn colorbar_ticks(
             )
         }
         (_, ViewKind::Pressure) => {
-            let p = low_mach_dp_pa(stats.max_pressure.max(0.05), domain_m);
+            let p = low_mach_dp_pa(low_mach_pressure_norm(stats), domain_m);
             (format!("-{p:.2}"), "0".into(), format!("+{p:.2} Pa"), None)
         }
         (_, ViewKind::Vorticity) => {
-            let w = stats.max_vort.max(1.0);
+            let w = low_mach_vort_norm(stats);
             (format!("-{w:.0}"), "0".into(), format!("+{w:.0} s⁻¹"), None)
         }
         (_, ViewKind::Temperature) => {
-            let t_cold = (-stats.min_temp).max(0.5);
-            let t_hot = stats.max_temp.max(0.5);
+            let (t_cold, t_hot) = low_mach_temp_norms(stats);
             (
                 format!("{:.0}", low_mach_temp_c(-t_cold)),
                 "20".into(),
@@ -362,6 +368,16 @@ mod tests {
                 .contains("eval_schlieren_classic(sample_density_grad(uv), 0.09, is_light)")
         );
         assert_eq!(SCHLIEREN_GRAD_GAIN, 0.09);
+        let display = crate::fluid::tracer_f16::display_shader(false);
+        assert!(
+            display
+                .contains("max(max(abs(stats.min_temp), abs(stats.max_temp)), NORM_COMP_TEMP_MIN)")
+        );
+        assert!(display.contains("max(stats.max_speed, NORM_LOW_SPEED_MIN)"));
+        assert!(display.contains("max(stats.max_pressure, NORM_PRESSURE_MIN)"));
+        assert!(display.contains("max(stats.max_vort, NORM_LOW_VORT_MIN)"));
+        assert!(display.contains("max(-stats.min_temp, NORM_LOW_TEMP_MIN)"));
+        assert!(display.contains("max(stats.max_temp, NORM_LOW_TEMP_MIN)"));
         assert_eq!(schlieren_knife(0.0, 0.0, true)[0], 0.925);
         assert_eq!(schlieren_knife(0.0, 0.0, false)[2], 0.68);
 
@@ -407,6 +423,21 @@ mod tests {
             );
             prev = c.r();
         }
+    }
+
+    #[test]
+    fn compressible_temperature_colorbar_uses_shader_norm_floor() {
+        let stats = SimStats {
+            min_temp: -0.05,
+            max_temp: 0.08,
+            ..Default::default()
+        };
+        let (min_lbl, mid_lbl, max_lbl, _) =
+            colorbar_ticks(ViewKind::Temperature, SolverMode::Compressible, stats, 1.0);
+        let t = crate::render::norm::COMP_TEMP_NORM_MIN;
+        assert_eq!(min_lbl, format!("{:.0}", comp_temp_k(-t)));
+        assert_eq!(mid_lbl, "293");
+        assert_eq!(max_lbl, format!("{:.0} K", comp_temp_k(t)));
     }
 
     #[test]

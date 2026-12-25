@@ -1,4 +1,5 @@
 pub mod bloom;
+pub mod norm;
 pub mod panels;
 pub mod particles;
 pub mod radiance;
@@ -167,9 +168,11 @@ impl Renderer {
         let use_f16 = panel_uniforms
             .first()
             .is_some_and(|p| (p.flags & 1024) != 0);
-        let bloom_active = panel_uniforms
-            .first()
-            .is_some_and(|p| p.view_mode == 0 && p.bloom > 0.001 && (p.optics_mode & 7) != 1);
+        let bloom_active = panel_uniforms.first().is_some_and(|p| {
+            p.view_mode == 0
+                && p.bloom > 0.001
+                && (p.optics_mode & 7) != crate::config::CanvasStyle::Publication.gpu_id()
+        });
         if bloom_active {
             let main_p = panel_uniforms[0];
             let half_res = (main_p.flags & 512) != 0;

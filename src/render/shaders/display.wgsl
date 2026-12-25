@@ -620,30 +620,30 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
             if is_comp {
                 color = eval_mach_style(sample_cell_thermal(uv).z, style_id);
             } else {
-                let spd = clamp(length(sample_vel(uv)) / max(stats.max_speed, 0.25), 0.0, 1.0);
+                let spd = clamp(length(sample_vel(uv)) / max(stats.max_speed, NORM_LOW_SPEED_MIN), 0.0, 1.0);
                 color = eval_velocity_style(spd, style_id);
             }
         }
         case 2u: {
-            color = eval_diverging_style(sample_cell_p(uv), max(stats.max_pressure, 0.05), 0u, style_id);
+            color = eval_diverging_style(sample_cell_p(uv), max(stats.max_pressure, NORM_PRESSURE_MIN), 0u, style_id);
         }
         case 3u: {
             if is_comp {
                 color = eval_schlieren_classic(sample_density_grad(uv), 0.09, is_light);
             } else {
-                color = eval_diverging_style(sample_cell_omega(uv), max(stats.max_vort, 1.0), 1u, style_id);
+                color = eval_diverging_style(sample_cell_omega(uv), max(stats.max_vort, NORM_LOW_VORT_MIN), 1u, style_id);
             }
         }
         default: {
             let t_val = sample_cell_thermal(uv).x;
             if is_comp {
-                let t_norm = max(max(abs(stats.min_temp), abs(stats.max_temp)), 0.5);
+                let t_norm = max(max(abs(stats.min_temp), abs(stats.max_temp)), NORM_COMP_TEMP_MIN);
                 color = eval_diverging_style(t_val, t_norm, 2u, style_id);
             } else {
                 // Asymmetric asinh compression: linear for gentle 20..80 °C plumes, logarithmic up to 1420 °C flames.
                 let k = 12.0;
-                let t_cold = max(-stats.min_temp, 0.5);
-                let t_hot = max(stats.max_temp, 0.5);
+                let t_cold = max(-stats.min_temp, NORM_LOW_TEMP_MIN);
+                let t_hot = max(stats.max_temp, NORM_LOW_TEMP_MIN);
                 let norm_v = select(
                     asinh(t_val / k) / max(asinh(t_hot / k), 1e-4),
                     asinh(t_val / k) / max(asinh(t_cold / k), 1e-4),

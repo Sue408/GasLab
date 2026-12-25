@@ -1,5 +1,6 @@
 // Color-space, tone-mapping, and Darkroom / Daylight scientific colormap helpers.
 // Prepended before display.wgsl at shader compile time (zero runtime cost).
+// __DISPLAY_NORMS__
 
 fn rounded_box_sdf(p: vec2<f32>, half_size: vec2<f32>, radius: f32) -> f32 {
     let q = abs(p) - (half_size - vec2<f32>(radius));
@@ -175,7 +176,7 @@ fn colormap_mach(m: f32, is_light: bool) -> vec3<f32> {
     if is_light {
         let sub = mix(vec3<f32>(0.955, 0.962, 0.975), vec3<f32>(0.12, 0.52, 0.84), clamp(m / 0.92, 0.0, 1.0));
         let sup0 = mix(vec3<f32>(0.95, 0.56, 0.12), vec3<f32>(0.78, 0.11, 0.16), smoothstep(1.02, 1.85, m));
-        let sup = mix(sup0, vec3<f32>(0.42, 0.04, 0.16), smoothstep(1.85, 2.6, m));
+        let sup = mix(sup0, vec3<f32>(0.42, 0.04, 0.16), smoothstep(1.85, NORM_MACH_MAX, m));
         var col = select(sup, sub, m < 1.0);
         // Crisp dark charcoal M = 1.0 sonic contour line on bright paper
         let sonic = 1.0 - smoothstep(0.012, 0.055, abs(m - 1.0));
@@ -185,7 +186,7 @@ fn colormap_mach(m: f32, is_light: bool) -> vec3<f32> {
     let c0 = mix(vec3<f32>(0.03, 0.05, 0.11), vec3<f32>(0.10, 0.56, 0.84), clamp(m / 0.85, 0.0, 1.0));
     let c1 = mix(c0, vec3<f32>(0.88, 0.96, 0.98), smoothstep(0.82, 1.02, m));
     let c2 = mix(c1, vec3<f32>(0.97, 0.54, 0.16), smoothstep(1.02, 1.65, m));
-    return mix(c2, vec3<f32>(0.99, 0.92, 0.55), smoothstep(1.65, 2.6, m));
+    return mix(c2, vec3<f32>(0.99, 0.92, 0.55), smoothstep(1.65, NORM_MACH_MAX, m));
 }
 
 fn colormap_velocity(speed: f32, is_light: bool) -> vec3<f32> {

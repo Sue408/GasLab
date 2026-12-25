@@ -226,16 +226,34 @@ pub fn draw_display_contents(
         if next_refraction != sim.refraction_pct {
             actions.push(UiAction::Sim(SimAction::SetRefractionPct(next_refraction)));
         }
-        let next_bloom = slider_row(
-            ui,
-            pal,
-            "Bloom",
-            format!("{:.2}", sim.bloom),
-            sim.bloom,
-            0.0..=1.0,
-        );
-        if next_bloom != sim.bloom {
-            actions.push(UiAction::Sim(SimAction::SetBloom(next_bloom)));
+        if sim.canvas_style.supports_bloom() {
+            let next_bloom = slider_row(
+                ui,
+                pal,
+                "Bloom",
+                format!("{:.2}", sim.bloom),
+                sim.bloom,
+                0.0..=1.0,
+            );
+            if next_bloom != sim.bloom {
+                actions.push(UiAction::Sim(SimAction::SetBloom(next_bloom)));
+            }
+        } else {
+            ui.add_enabled_ui(false, |ui| {
+                let _ = slider_row(
+                    ui,
+                    pal,
+                    "Bloom",
+                    format!("{:.2}", sim.bloom),
+                    sim.bloom,
+                    0.0..=1.0,
+                );
+            });
+            ui.label(
+                RichText::new("Bloom is not applied by the Publication canvas style.")
+                    .size(11.0)
+                    .color(pal.faint),
+            );
         }
         label_row(ui, pal, "Tone mapping", sim.tone_map.label());
         ui.horizontal(|ui| {

@@ -123,7 +123,7 @@ fn tr_display_load(i: u32) -> vec4<f32> { return vec4<f32>(tracer_field[i]); }"#
         "{}{}\n{}\n{}\n{}",
         if f16 { "enable f16;\n" } else { "" },
         crate::fluid::solid::SOLID_SDF_WGSL,
-        include_str!("../render/shaders/display_colormaps.wgsl"),
+        crate::render::norm::inject_wgsl(include_str!("../render/shaders/display_colormaps.wgsl")),
         include_str!("../render/shaders/display_optics.wgsl"),
         body
     )

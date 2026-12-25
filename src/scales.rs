@@ -135,10 +135,12 @@ impl FlowDiagnostics {
             .filter(|p| p.kind == BoundaryKind::Inflow)
             .map(|p| p.speed)
             .fold(0.0_f32, f32::max);
+        // Characteristic speed is a physical solver velocity; in compressible mode
+        // `max_speed` carries Mach, so always use `max_velocity` here.
         let u_sim = if inflow_sim > 0.02 {
             inflow_sim
         } else {
-            stats.max_speed.max(0.25)
+            stats.max_velocity.max(0.25)
         };
         let d_sim = scene
             .shapes
@@ -495,6 +497,16 @@ mod tests {
         assert!(!diag.grid_limited);
         let inv_nu = diag.sim_viscosity_for_re(120.0);
         assert!((inv_nu - 0.001).abs() < 1e-5);
+
+        let open_scene = SceneObjects::default();
+        let mixed = SimStats {
+            max_speed: 3.0,
+            max_velocity: 0.5,
+            ..Default::default()
+        };
+        let speed_diag = FlowDiagnostics::compute(&sim, &open_scene, mixed, 1.0);
+        assert!((speed_diag.char_u_ms - 0.5).abs() < 1e-5);
+        assert!((speed_diag.reynolds.unwrap() - 0.5 * 0.15 / 0.001).abs() < 0.01);
         assert!((comp_pressure_kpa(0.0) - AIR_P0_KPA).abs() < 1e-3);
         assert!((comp_temp_k(0.0) - AIR_T0_K).abs() < 1e-3);
     }

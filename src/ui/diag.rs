@@ -13,6 +13,8 @@ use crate::ui::state::{RightTab, UiAction, UiState};
 use crate::ui::theme::{Palette, font_semibold};
 use crate::ui::tune;
 
+// Diagnostic cards report measured field extrema; `render::norm` floors only define
+// the color-mapping scale shared by the shader and the colorbar.
 fn format_metric(
     view: ViewKind,
     mode: SolverMode,
@@ -29,14 +31,14 @@ fn format_metric(
             ("p", format!("{p_lo:.0}…{p_hi:.0} kPa"))
         }
         (SolverMode::Compressible, ViewKind::Vorticity) => {
-            ("|∇ρ|", format!("{:.0}", stats.max_vort))
+            ("|∇ρ|", format!("{:.0} (sim)", stats.max_vort))
         }
         (SolverMode::Compressible, ViewKind::Temperature) => {
             let t_lo = comp_temp_k(stats.min_temp);
             let t_hi = comp_temp_k(stats.max_temp);
             ("T", format!("{t_lo:.0}…{t_hi:.0} K"))
         }
-        (_, ViewKind::Tracer) => ("smoke", format!("{:.2}", stats.max_smoke)),
+        (_, ViewKind::Tracer) => ("smoke", format!("{:.2} (sim)", stats.max_smoke)),
         (_, ViewKind::Velocity) => ("max", format!("{:.2} m/s", stats.max_speed * domain_m)),
         (_, ViewKind::Pressure) => {
             let p_lo = low_mach_dp_pa(stats.pressure_min, domain_m);
@@ -370,5 +372,19 @@ mod tests {
         assert_eq!(key, "Δp");
         assert!(value.contains(&format!("{:+.2}", low_mach_dp_pa(-2.0, 1.0))));
         assert!(value.contains(&format!("{:+.2}", low_mach_dp_pa(1.0, 1.0))));
+    }
+
+    #[test]
+    fn dimensionless_cards_are_annotated_sim() {
+        let stats = SimStats {
+            max_vort: 12.0,
+            max_smoke: 0.42,
+            ..Default::default()
+        };
+        let (_, rho_grad) =
+            format_metric(ViewKind::Vorticity, SolverMode::Compressible, stats, 1.0);
+        assert_eq!(rho_grad, "12 (sim)");
+        let (_, smoke) = format_metric(ViewKind::Tracer, SolverMode::Incompressible, stats, 1.0);
+        assert_eq!(smoke, "0.42 (sim)");
     }
 }

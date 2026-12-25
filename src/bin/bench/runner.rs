@@ -485,7 +485,7 @@ pub fn run_case(
             let gi_active = sim.gi_enabled && views.main == ViewKind::Tracer;
             let bloom_active = sim.bloom > 0.001
                 && views.main == ViewKind::Tracer
-                && sim.canvas_style.gpu_id() != 1;
+                && sim.canvas_style.supports_bloom();
             let render_activity = RenderPassActivity {
                 bloom: bloom_active,
                 gi: gi_active,

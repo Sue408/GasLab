@@ -101,9 +101,12 @@ impl Default for SourceUniform {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable, Default)]
 pub struct SimStats {
+    /// Low-Mach: max cell speed; Compressible: max Mach number.
     pub max_speed: f32,
+    /// Peak pressure magnitude `max(|pressure_min|, |pressure_max|)` used for color norms.
     pub max_pressure: f32,
     pub mean_p: f32,
+    /// Low-Mach: max `|curl u|`; Compressible: max `|∇ρ|` (sim).
     pub max_vort: f32,
     pub min_temp: f32,
     pub max_temp: f32,
@@ -120,6 +123,7 @@ pub struct SimStats {
     pub euler_rho_clamps: f32,
     pub euler_pressure_clamps: f32,
     pub euler_velocity_clamps: f32,
+    /// Max cell speed magnitude independent of Mach (used by PIV/LIC and flow diagnostics).
     pub max_velocity: f32,
     pub pressure_min: f32,
     pub pressure_max: f32,
