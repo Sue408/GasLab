@@ -5,6 +5,7 @@ fn device() -> (wgpu::Device, wgpu::Queue) {
 }
 
 #[test]
+#[ignore = "heavy GPU validation: 64-256 grid runs (run with --ignored --test-threads=1)"]
 fn thermal_diffusion_single_mode_matches_analytic_decay() {
     let (device, queue) = device();
     let res = run_thermal_mode(&device, &queue, 128, 0.2);
@@ -17,6 +18,7 @@ fn thermal_diffusion_single_mode_matches_analytic_decay() {
 }
 
 #[test]
+#[ignore = "heavy GPU validation: 64-256 grid runs (run with --ignored --test-threads=1)"]
 fn wall_potential_projection_recovers_zero_velocity_and_pressure() {
     let (device, queue) = device();
     let res = run_wall_projection(&device, &queue, 64, 12);
@@ -40,6 +42,7 @@ fn wall_potential_projection_recovers_zero_velocity_and_pressure() {
 }
 
 #[test]
+#[ignore = "heavy GPU validation: 64-256 grid runs (run with --ignored --test-threads=1)"]
 fn uniform_flow_tracer_conserves_mass_and_shape() {
     let (device, queue) = device();
     let res = run_uniform_flow_tracer(&device, &queue, 128, 128);
@@ -63,6 +66,7 @@ fn uniform_flow_tracer_conserves_mass_and_shape() {
 }
 
 #[test]
+#[ignore = "heavy GPU validation: 64-256 grid runs (run with --ignored --test-threads=1)"]
 fn sod_shock_stays_within_solver_bounds_and_near_exact_position() {
     let (device, queue) = device();
     let res = run_sod(&device, &queue, 128);
@@ -82,6 +86,7 @@ fn sod_shock_stays_within_solver_bounds_and_near_exact_position() {
 }
 
 #[test]
+#[ignore = "heavy GPU validation: 64-256 grid runs (run with --ignored --test-threads=1)"]
 fn isentropic_vortex_stays_near_ambient_and_translates() {
     let (device, queue) = device();
     let res = run_isentropic_vortex(&device, &queue, 128);
@@ -96,6 +101,7 @@ fn isentropic_vortex_stays_near_ambient_and_translates() {
 }
 
 #[test]
+#[ignore = "heavy GPU validation: 64-256 grid runs (run with --ignored --test-threads=1)"]
 fn wedge_oblique_shock_angle_matches_theta_beta_mach() {
     let (device, queue) = device();
     let res = run_wedge(&device, &queue, 256);
@@ -122,6 +128,7 @@ fn wedge_oblique_shock_angle_matches_theta_beta_mach() {
 }
 
 #[test]
+#[ignore = "heavy GPU validation: 64-256 grid runs (run with --ignored --test-threads=1)"]
 fn reactive_detonation_speed_and_pressure_match_cj_theory() {
     let (device, queue) = device();
     let res = run_detonation(&device, &queue, DETONATION_GRID);
@@ -147,6 +154,7 @@ fn reactive_detonation_speed_and_pressure_match_cj_theory() {
 }
 
 #[test]
+#[ignore = "heavy GPU validation: 64-256 grid runs (run with --ignored --test-threads=1)"]
 fn sponge_outflow_has_small_incident_shock_reflection() {
     let (device, queue) = device();
     let res = run_sponge_reflection(&device, &queue, SPONGE_GRID);
@@ -165,6 +173,7 @@ fn sponge_outflow_has_small_incident_shock_reflection() {
 }
 
 #[test]
+#[ignore = "heavy GPU validation: 64-256 grid runs (run with --ignored --test-threads=1)"]
 fn pinned_rotor_gpu_torque_and_damping_balance() {
     let (device, queue) = device();
     let res = run_hinge_balance(&device, &queue, FSI_GRID);
@@ -198,6 +207,7 @@ fn pinned_rotor_gpu_torque_and_damping_balance() {
 }
 
 #[test]
+#[ignore = "heavy GPU validation: 64-256 grid runs (run with --ignored --test-threads=1)"]
 fn wedge_aerodynamic_drag_matches_control_volume_momentum_flux() {
     let (device, queue) = device();
     let res = run_aero_momentum(&device, &queue, AERO_GRID);

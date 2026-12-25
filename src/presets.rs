@@ -657,6 +657,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "heavy GPU: runs all 19 presets for multiple steps (run with --ignored --test-threads=1)"]
     fn all_presets_step_cleanly_on_gpu() {
         let (device, queue) = crate::test_support::create_headless_device();
 
@@ -723,6 +724,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "heavy GPU: 2 x 90 combustion steps (run with --ignored --test-threads=1)"]
     fn combustion_presets_ignite_and_sustain_real_flames_on_gpu() {
         let (device, queue) = crate::test_support::create_headless_device();
         let dims = crate::fluid::fields::GridDims::new(64, 64);

@@ -700,6 +700,7 @@ fn compressible_farfield_sponge_absorbs_oblique_2d_blast_across_all_open_edges()
 }
 
 #[test]
+#[ignore = "heavy GPU: 260-step long nozzle run (run with --ignored --test-threads=1)"]
 fn delaval_nozzle_preset_stays_stable_with_clean_supersonic_core_over_long_run() {
     let (device, queue) = create_headless_device();
     let dims = GridDims::new(64, 64);
@@ -760,6 +761,7 @@ fn delaval_nozzle_preset_stays_stable_with_clean_supersonic_core_over_long_run()
 }
 
 #[test]
+#[ignore = "heavy GPU: 360 steps + ~30 field readbacks (run with --ignored --test-threads=1)"]
 fn rotating_detonation_preset_sustains_unidirectional_multi_lap_wave() {
     let (device, queue) = create_headless_device();
     let dims = GridDims::new(64, 64);
