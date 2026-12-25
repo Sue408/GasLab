@@ -87,6 +87,10 @@ fn f16_visual_tracer_roundtrip_preserves_smoke_magnitude() {
     let dims = GridDims::new(64, 64);
     let mut fluid = GpuFluid::new(&device, dims);
     if !fluid.f16_supported() {
+        crate::test_support::report_skip(
+            "f16_visual_tracer_roundtrip_preserves_smoke_magnitude",
+            "adapter does not expose SHADER_F16",
+        );
         return;
     }
     let emitter = crate::fluid::emitter::EmitterGpu::smoke([0.5, 0.5], 0.07, 0.9, [0.85, 0.0, 0.0]);

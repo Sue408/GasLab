@@ -284,7 +284,7 @@
 - [x] **P2-10 验证工具小项**：`validate --cases dmr`（`validate.rs`）是退出码 0 的纯打印 no-op，应在输出/help 标明“未运行阻塞项”（`validate.rs` 与 `cases_wedge.rs` 的 `probe_x` 双真源已在 P0-08 修复）；`.gitignore` 只有 `/target`、`/bench-results/`、`*.log`，`projects/*.gaslab` 未忽略；仓库无 `README.md`。
   - **完成（2026-12-25，`fix/p2-cleanup` @ `d99b841`）**：`validate --help` 与 `--cases dmr` 输出明确标 `BLOCKED (not run)`；`.gitignore` 增 `/projects/*.gaslab`；新增 `README.md` 入口（运行/测试/验证/基准命令与文档入口）。
 - [x] **P2-11 f16 测试静默跳过**：`render/tests.rs:400-402` 在无 `SHADER_F16` 适配器上直接 `return` 记为通过，没有 skip 报告。
-  - **完成（2026-12-25，`fix/p2-cleanup` @ `d99b841`）**：新增 `test_support::report_skip`，无 `SHADER_F16` 时打印 `[skip] <test>: adapter does not expose SHADER_F16` 后再返回。
+  - **完成（2026-12-25，`fix/p2-cleanup` @ `d99b841` + 复核修复）**：新增 `test_support::report_skip`，直接写 stderr（绕过 libtest 输出捕获，默认 `cargo test` 可见）；`render/tests.rs`、`fluid/tests_compressible.rs`、`fluid/tests_m2.rs` 三个 f16 测试在无 `SHADER_F16` 时统一打印 `[skip] <test>: adapter does not expose SHADER_F16` 后再返回。
 
 ---
 

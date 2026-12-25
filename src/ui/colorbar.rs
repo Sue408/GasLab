@@ -320,11 +320,11 @@ fn sample_colorbar(view: ViewKind, mode: SolverMode, style: CanvasStyle, t: f32)
             CanvasStyle::SoapFilm => bar_soap_irid(t),
             CanvasStyle::Thermal => bar_inferno(t),
             CanvasStyle::Darkroom => {
-                let m = t * 2.6;
+                let m = t * MACH_NORM_MAX;
                 let c0 = mix3([0.03, 0.05, 0.11], [0.10, 0.56, 0.84], m / 0.85);
                 let c1 = mix3(c0, [0.88, 0.96, 0.98], smoothstep(0.82, 1.02, m));
                 let c2 = mix3(c1, [0.97, 0.54, 0.16], smoothstep(1.02, 1.65, m));
-                mix3(c2, [0.99, 0.92, 0.55], smoothstep(1.65, 2.6, m))
+                mix3(c2, [0.99, 0.92, 0.55], smoothstep(1.65, MACH_NORM_MAX, m))
             }
         },
         (SolverMode::Compressible, ViewKind::Vorticity) => {

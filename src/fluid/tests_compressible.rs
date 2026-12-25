@@ -11,6 +11,10 @@ fn f16_visual_tracer_tracks_compressible_sources_and_converts_back() {
     let dims = GridDims::new(64, 64);
     let mut fluid = GpuFluid::new(&device, dims);
     if !fluid.f16_supported() {
+        crate::test_support::report_skip(
+            "f16_visual_tracer_tracks_compressible_sources_and_converts_back",
+            "adapter does not expose SHADER_F16",
+        );
         return;
     }
     fluid.solver_mode = SolverMode::Compressible;

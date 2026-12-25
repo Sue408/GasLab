@@ -1,7 +1,11 @@
 //! Shared headless GPU helper for tests and benchmark-support diagnostics.
 
 pub(crate) fn report_skip(test: &str, reason: &str) {
-    eprintln!("[skip] {test}: {reason}");
+    use std::io::Write;
+    // Direct stderr write bypasses libtest's per-test capture so skip reports stay visible
+    // in the default `cargo test` summary output.
+    let line = format!("[skip] {test}: {reason}\n");
+    let _ = std::io::stderr().write_all(line.as_bytes());
 }
 
 pub(crate) fn create_headless_device() -> (wgpu::Device, wgpu::Queue) {

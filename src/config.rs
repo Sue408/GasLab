@@ -192,6 +192,17 @@ impl CanvasStyle {
         !matches!(self, Self::Publication)
     }
 
+    pub const fn from_gpu_id(id: u32) -> Option<Self> {
+        match id {
+            0 => Some(Self::Darkroom),
+            1 => Some(Self::Publication),
+            2 => Some(Self::WindTunnel),
+            3 => Some(Self::SoapFilm),
+            4 => Some(Self::Thermal),
+            _ => None,
+        }
+    }
+
     /// 4 representative RGB preview stops `[bg, low, mid, high]` for the Display style selector.
     pub const fn swatch_stops(self) -> [[u8; 3]; 4] {
         match self {

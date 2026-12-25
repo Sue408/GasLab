@@ -175,7 +175,8 @@ impl Renderer {
         let bloom_active = panel_uniforms.first().is_some_and(|p| {
             p.view_mode == 0
                 && p.bloom > 0.001
-                && (p.optics_mode & 7) != crate::config::CanvasStyle::Publication.gpu_id()
+                && crate::config::CanvasStyle::from_gpu_id(p.optics_mode & 7)
+                    .is_some_and(crate::config::CanvasStyle::supports_bloom)
         });
         if bloom_active {
             let main_p = panel_uniforms[0];
