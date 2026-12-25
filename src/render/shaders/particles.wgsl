@@ -18,7 +18,7 @@ struct ParticleParams {
     time_sec: f32,
     frame_seed: u32,
     corner_radius_px: f32,
-    _pad: f32,
+    age_dt: f32,
     rect_px: vec4<f32>,
 };
 
@@ -110,40 +110,43 @@ fn cs_advect(@builtin(global_invocation_id) gid: vec3<u32>) {
         particles[idx] = respawn_particle(idx, params.frame_seed + 7u, true);
         return;
     }
-    if paused || params.dt <= 1e-6 {
+    if paused {
         return;
     }
 
     var p = particles[idx];
-    if p.life <= 0.01 || p.age >= p.life || p.pos.x <= 0.004 || p.pos.x >= 0.996 || p.pos.y <= 0.004 || p.pos.y >= 0.996 || sample_solid(p.pos) > 0.42 {
-        particles[idx] = respawn_particle(idx, params.frame_seed, false);
-        return;
+    if params.dt > 1e-6 {
+        if p.life <= 0.01 || p.age >= p.life || p.pos.x <= 0.004 || p.pos.x >= 0.996 || p.pos.y <= 0.004 || p.pos.y >= 0.996 || sample_solid(p.pos) > 0.42 {
+            particles[idx] = respawn_particle(idx, params.frame_seed, false);
+            return;
+        }
+
+        let dt = params.dt;
+        // RK2 midpoint fluid velocity evaluation
+        let vf0 = sample_vel(p.pos);
+        let mid = clamp(p.pos + vf0 * (0.5 * dt), vec2<f32>(0.002), vec2<f32>(0.998));
+        let vf = sample_vel(mid);
+
+        // Physical Stokes inertial relaxation: inertia > 0 throws heavy beads out of vortex cores
+        var v_next = vf;
+        if params.inertia > 0.005 {
+            let tau = params.inertia * params.inertia * 0.34;
+            let alpha = 1.0 - exp(-dt / max(tau, 1e-4));
+            v_next = mix(p.vel, vf, alpha);
+        }
+
+        let next_pos = p.pos + v_next * dt;
+        if next_pos.x <= 0.003 || next_pos.x >= 0.997 || next_pos.y <= 0.003 || next_pos.y >= 0.997 || sample_solid(next_pos) > 0.42 {
+            particles[idx] = respawn_particle(idx, params.frame_seed + 31u, false);
+            return;
+        }
+
+        p.prev_pos = p.pos;
+        p.pos = next_pos;
+        p.vel = v_next;
     }
-
-    let dt = params.dt;
-    // RK2 midpoint fluid velocity evaluation
-    let vf0 = sample_vel(p.pos);
-    let mid = clamp(p.pos + vf0 * (0.5 * dt), vec2<f32>(0.002), vec2<f32>(0.998));
-    let vf = sample_vel(mid);
-
-    // Physical Stokes inertial relaxation: inertia > 0 throws heavy beads out of vortex cores
-    var v_next = vf;
-    if params.inertia > 0.005 {
-        let tau = params.inertia * params.inertia * 0.34;
-        let alpha = 1.0 - exp(-dt / max(tau, 1e-4));
-        v_next = mix(p.vel, vf, alpha);
-    }
-
-    let next_pos = p.pos + v_next * dt;
-    if next_pos.x <= 0.003 || next_pos.x >= 0.997 || next_pos.y <= 0.003 || next_pos.y >= 0.997 || sample_solid(next_pos) > 0.42 {
-        particles[idx] = respawn_particle(idx, params.frame_seed + 31u, false);
-        return;
-    }
-
-    p.prev_pos = p.pos;
-    p.pos = next_pos;
-    p.vel = v_next;
-    p.age += dt;
+    // Particle lifetime runs on wall-clock time so Supersonic acoustic substeps do not slow it down.
+    p.age += params.age_dt;
     particles[idx] = p;
 }
 

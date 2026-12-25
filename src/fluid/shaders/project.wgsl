@@ -49,6 +49,9 @@ struct SimStats {
     euler_rho_clamps: f32,
     euler_pressure_clamps: f32,
     euler_velocity_clamps: f32,
+    max_velocity: f32,
+    pressure_min: f32,
+    pressure_max: f32,
 };
 
 

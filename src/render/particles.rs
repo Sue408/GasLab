@@ -31,7 +31,7 @@ struct ParticleParams {
     time_sec: f32,
     frame_seed: u32,
     corner_radius_px: f32,
-    _pad: f32,
+    age_dt: f32,
     rect_px: [f32; 4],
 }
 
@@ -43,6 +43,7 @@ pub struct PivFrameConfig {
     pub trail: f32,
     pub inertia: f32,
     pub dt: f32,
+    pub age_dt: f32,
     pub max_speed: f32,
     pub time_sec: f32,
     pub vel_n: u32,
@@ -443,7 +444,7 @@ impl ParticleRenderer {
                 .wrapping_mul(1_664_525)
                 .wrapping_add(1013),
             corner_radius_px: cfg.corner_radius_px,
-            _pad: 0.0,
+            age_dt: cfg.age_dt.clamp(0.0, 0.25),
             rect_px: cfg.rect_px,
         };
         queue.write_buffer(&self.params_buf, 0, bytemuck::bytes_of(&uniform));

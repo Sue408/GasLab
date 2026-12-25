@@ -1115,3 +1115,74 @@ fn compressible_one_shot_emitter_fires_after_placing_it_late_and_expires() {
         "late-placed compressible one-shot must fire inside its own window: early={early:.4}"
     );
 }
+
+#[test]
+fn stats_reports_physical_max_velocity_and_signed_pressure_extremes() {
+    let (device, queue) = create_headless_device();
+    let dims = GridDims::new(64, 64);
+    let mut fluid = GpuFluid::new(&device, dims);
+    fluid.solver_mode = SolverMode::Compressible;
+    fluid.boundary = BoundaryConfig::closed();
+    fluid.write_boundary_uniform(&queue, None, None);
+    fluid.write_solid_uniform(&queue, 0.02, &[], None);
+
+    let src = SourceUniform {
+        pos_uv: [0.35, 0.50],
+        prev_uv: [0.35, 0.50],
+        radius_uv: 0.14,
+        strength: 12.0,
+        mode: 4,
+        dt: FIXED_DT,
+        ..Default::default()
+    };
+    fluid.write_step_uniforms(&queue, FIXED_DT, 0.0, 0.0, 0.0, src);
+    let mut enc = device.create_command_encoder(&Default::default());
+    for _ in 0..4 {
+        fluid.encode_step(&mut enc, 0.0, 0.0, true);
+    }
+    queue.submit(std::iter::once(enc.finish()));
+
+    let stats: Vec<SimStats> = readback_vec(&device, &queue, &fluid.buffers.stats, 1);
+    let st = stats[0];
+    let n = dims.vel_n as usize;
+    let u: Vec<f32> = readback_vec(&device, &queue, fluid.buffers.u.read(), dims.u_faces());
+    let v: Vec<f32> = readback_vec(&device, &queue, fluid.buffers.v.read(), dims.v_faces());
+    let p: Vec<f32> = readback_vec(&device, &queue, &fluid.buffers.p, dims.vel_cells());
+    let mut max_vel = 0.0_f32;
+    let mut p_min = f32::INFINITY;
+    let mut p_max = f32::NEG_INFINITY;
+    for j in 0..n {
+        for i in 0..n {
+            let uc = 0.5 * (u[j * (n + 1) + i] + u[j * (n + 1) + i + 1]);
+            let vc = 0.5 * (v[j * n + i] + v[(j + 1) * n + i]);
+            max_vel = max_vel.max((uc * uc + vc * vc).sqrt());
+            let pv = p[j * n + i];
+            p_min = p_min.min(pv);
+            p_max = p_max.max(pv);
+        }
+    }
+    assert!(
+        (st.max_velocity - max_vel).abs() < 1e-4,
+        "stats.max_velocity={} field max={}",
+        st.max_velocity,
+        max_vel
+    );
+    assert!(
+        st.max_velocity > 0.05 && (st.max_speed - st.max_velocity).abs() > 1e-3,
+        "compressible max_speed is Mach, max_velocity is physical speed: {:?}",
+        st
+    );
+    assert!(
+        (st.pressure_min - p_min).abs() < 1e-4 && (st.pressure_max - p_max).abs() < 1e-4,
+        "signed pressure stats [{}, {}] must match field [{}, {}]",
+        st.pressure_min,
+        st.pressure_max,
+        p_min,
+        p_max
+    );
+    assert!(st.pressure_min <= st.pressure_max);
+    assert!(
+        (st.max_pressure - st.pressure_min.abs().max(st.pressure_max.abs())).abs() < 1e-4,
+        "peak pressure must remain max(|min|, |max|)"
+    );
+}

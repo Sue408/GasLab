@@ -48,6 +48,9 @@ struct SimStats {
     euler_rho_clamps: f32,
     euler_pressure_clamps: f32,
     euler_velocity_clamps: f32,
+    max_velocity: f32,
+    pressure_min: f32,
+    pressure_max: f32,
 };
 
 @group(0) @binding(0) var<uniform> panel: PanelUniform;
@@ -160,7 +163,7 @@ fn sample_density_grad(uv: vec2<f32>) -> vec2<f32> {
 fn eval_animated_lic(uv: vec2<f32>) -> vec2<f32> {
     let v0 = sample_vel(uv);
     let spd0 = length(v0);
-    let speed_norm = clamp(spd0 / max(stats.max_speed, 0.20), 0.0, 1.0);
+    let speed_norm = clamp(spd0 / max(stats.max_velocity, 0.20), 0.0, 1.0);
     let speed_mask = smoothstep(0.02, 0.16, speed_norm);
     if speed_mask <= 0.001 {
         return vec2<f32>(0.5, 0.0);

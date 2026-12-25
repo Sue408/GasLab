@@ -261,6 +261,7 @@ fn v1_v2_v3_optics_lic_and_piv_particles_render_distinct_outputs_on_gpu() {
         trail: 0.75,
         inertia: 0.25,
         dt: 1.0 / 60.0,
+        age_dt: 1.0 / 60.0,
         max_speed: 1.0,
         time_sec: 1.0,
         vel_n: 64,

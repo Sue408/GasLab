@@ -47,6 +47,21 @@ pub(crate) fn rebuild_fluid_if_dims_changed(
     true
 }
 
+/// Returns `(advection_dt, age_dt)` for PIV particles.
+/// Advection follows the simulation time actually consumed this frame; age/lifetime follows wall time.
+pub(super) fn piv_timing(
+    frame_step_dt: f32,
+    substeps: u32,
+    paused: bool,
+    wall_dt: f32,
+) -> (f32, f32) {
+    if paused {
+        (0.0, 0.0)
+    } else {
+        (frame_step_dt * substeps as f32, wall_dt)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum AcquireDecision {
     Present,
@@ -86,6 +101,9 @@ impl App {
             .clamp(1e-4, 0.25);
         rt.last_frame = now;
         rt.fps_ema = rt.fps_ema * 0.9 + (1.0 / dt) * 0.1;
+        if !self.s.sim.paused {
+            rt.anim_time += dt;
+        }
         self.s.ui.tick_toast(dt);
         if let Some(notice) = self.s.scene.notice.take() {
             self.s.ui.show_toast(notice);
@@ -278,6 +296,7 @@ impl App {
         }
         if reset_piv {
             self.s.sim_time = 0.0;
+            rt.anim_time = 0.0;
             self.s.scene.rearm_one_shot_emitters();
         }
         rt.fluid.solver_mode = self.s.sim.solver_mode;
@@ -416,24 +435,22 @@ impl App {
             ) | (u32::from(self.s.sim.approx_hdr_half_res) << 9)
                 | (u32::from(rt.fluid.tracer_f16) << 10)
                 | (u32::from(self.s.ui.clean_view) << 11),
-            self.s.sim_time,
+            rt.anim_time,
             self.s.sim.lic_strength.clamp(0.0, 1.0),
             optics_mode,
         );
         let main_rect = panel_uniforms[0].rect_px;
+        let (piv_dt, piv_age_dt) = piv_timing(frame_step_dt, substeps, self.s.sim.paused, dt);
         let piv_cfg = PivFrameConfig {
             enabled: self.s.sim.piv_enabled,
             count_k: self.s.sim.piv_count_k,
             style: self.s.sim.piv_style,
             trail: self.s.sim.piv_trail,
             inertia: self.s.sim.piv_inertia,
-            dt: if self.s.sim.paused {
-                0.0
-            } else {
-                frame_step_dt * substeps.max(1) as f32
-            },
-            max_speed: stats.max_speed,
-            time_sec: self.s.sim_time,
+            dt: piv_dt,
+            age_dt: piv_age_dt,
+            max_speed: stats.max_velocity,
+            time_sec: rt.anim_time,
             vel_n: dims.vel_n,
             paused: self.s.sim.paused,
             is_light: self.s.sim.canvas_style.is_light(),
@@ -613,5 +630,19 @@ mod tests {
             session.pending.tracer,
             "reconfigure must not drop queued clears"
         );
+    }
+
+    #[test]
+    fn piv_advection_uses_consumed_sim_time_and_age_uses_wall_time() {
+        let step_dt = 1.0 / 512.0;
+        assert_eq!(
+            piv_timing(step_dt, 0, false, 1.0 / 144.0),
+            (0.0, 1.0 / 144.0)
+        );
+        assert_eq!(
+            piv_timing(step_dt, 2, false, 1.0 / 60.0),
+            (step_dt * 2.0, 1.0 / 60.0)
+        );
+        assert_eq!(piv_timing(step_dt, 3, true, 1.0 / 60.0), (0.0, 0.0));
     }
 }

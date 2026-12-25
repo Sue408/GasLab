@@ -29,6 +29,7 @@ struct VelPartialBlock {
     min_temp: f32,
     max_temp: f32,
     fluid_count: f32,
+    max_velocity: f32,
 };
 
 struct SimStats {
@@ -51,6 +52,9 @@ struct SimStats {
     euler_rho_clamps: f32,
     euler_pressure_clamps: f32,
     euler_velocity_clamps: f32,
+    max_velocity: f32,
+    pressure_min: f32,
+    pressure_max: f32,
 };
 
 
@@ -72,6 +76,7 @@ struct SimStats {
 @group(2) @binding(3) var<storage, read> clamp_counts_ro: array<u32>;
 
 var<workgroup> sh_speed: array<f32, 256>;
+var<workgroup> sh_vel: array<f32, 256>;
 var<workgroup> sh_min_p: array<f32, 256>;
 var<workgroup> sh_max_p: array<f32, 256>;
 var<workgroup> sh_sum_p: array<f32, 256>;
@@ -100,6 +105,7 @@ fn reduce_vel_pass1(
         let vc = 0.5 * (v_field[j * n + i] + v_field[(j + 1u) * n + i]);
         let cell_speed = length(vec2<f32>(uc, vc));
         sh_speed[l] = select(cell_speed, temp_field[idx].z, params.solver_mode == 1u);
+        sh_vel[l] = cell_speed;
 
         let pv = p_field[idx];
         sh_min_p[l] = pv;
@@ -122,6 +128,7 @@ fn reduce_vel_pass1(
         sh_fluid[l] = 1.0;
     } else {
         sh_speed[l] = 0.0;
+        sh_vel[l] = 0.0;
         sh_min_p[l] = 1e30;
         sh_max_p[l] = -1e30;
         sh_sum_p[l] = 0.0;
@@ -136,6 +143,7 @@ fn reduce_vel_pass1(
     while stride > 0u {
         if l < stride {
             sh_speed[l] = max(sh_speed[l], sh_speed[l + stride]);
+            sh_vel[l] = max(sh_vel[l], sh_vel[l + stride]);
             sh_min_p[l] = min(sh_min_p[l], sh_min_p[l + stride]);
             sh_max_p[l] = max(sh_max_p[l], sh_max_p[l + stride]);
             sh_sum_p[l] += sh_sum_p[l + stride];
@@ -158,6 +166,7 @@ fn reduce_vel_pass1(
             sh_min_t[0],
             sh_max_t[0],
             sh_fluid[0],
+            sh_vel[0],
         );
     }
 
@@ -182,9 +191,10 @@ fn reduce_vel_pass1(
                 th.y,
                 select(th.w, th.z, params.solver_mode == 1u),
                 solid_fraction[pidx],
+                0.0,
             );
         } else {
-            vel_partials[params.vel_blocks] = VelPartialBlock(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.0);
+            vel_partials[params.vel_blocks] = VelPartialBlock(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0);
         }
     }
 }
@@ -221,6 +231,7 @@ fn reduce_finalize(@builtin(local_invocation_id) lid: vec3<u32>) {
     let l = lid.x;
 
     var max_speed = 0.0;
+    var max_velocity = 0.0;
     var min_p = 1e30;
     var max_p = -1e30;
     var sum_p = 0.0;
@@ -233,6 +244,7 @@ fn reduce_finalize(@builtin(local_invocation_id) lid: vec3<u32>) {
     while idx < params.vel_blocks {
         let blk = vel_partials_ro[idx];
         max_speed = max(max_speed, blk.max_speed);
+        max_velocity = max(max_velocity, blk.max_velocity);
         min_p = min(min_p, blk.min_p);
         max_p = max(max_p, blk.max_p);
         sum_p += blk.sum_p;
@@ -251,6 +263,7 @@ fn reduce_finalize(@builtin(local_invocation_id) lid: vec3<u32>) {
     }
 
     sh_speed[l] = max_speed;
+    sh_vel[l] = max_velocity;
     sh_min_p[l] = min_p;
     sh_max_p[l] = max_p;
     sh_sum_p[l] = sum_p;
@@ -265,6 +278,7 @@ fn reduce_finalize(@builtin(local_invocation_id) lid: vec3<u32>) {
     while stride > 0u {
         if l < stride {
             sh_speed[l] = max(sh_speed[l], sh_speed[l + stride]);
+            sh_vel[l] = max(sh_vel[l], sh_vel[l + stride]);
             sh_min_p[l] = min(sh_min_p[l], sh_min_p[l + stride]);
             sh_max_p[l] = max(sh_max_p[l], sh_max_p[l + stride]);
             sh_sum_p[l] += sh_sum_p[l + stride];
@@ -281,12 +295,11 @@ fn reduce_finalize(@builtin(local_invocation_id) lid: vec3<u32>) {
     if l == 0u {
         let cells = max(sh_fluid[0], 1.0);
         let mean_p = sh_sum_p[0] / cells;
-        let flu_p_max = select(
-            max(abs(sh_max_p[0] - mean_p), abs(sh_min_p[0] - mean_p)),
-            max(abs(sh_max_p[0]), abs(sh_min_p[0])),
-            params.solver_mode == 1u,
-        );
-        let max_pressure = select(0.0, flu_p_max, sh_fluid[0] > 0.5);
+        let has_fluid = sh_fluid[0] > 0.5;
+        let comp = params.solver_mode == 1u;
+        let pressure_min = select(0.0, select(sh_min_p[0] - mean_p, sh_min_p[0], comp), has_fluid);
+        let pressure_max = select(0.0, select(sh_max_p[0] - mean_p, sh_max_p[0], comp), has_fluid);
+        let max_pressure = select(0.0, max(abs(pressure_min), abs(pressure_max)), has_fluid);
         let clean_min_t = select(0.0, sh_min_t[0], sh_min_t[0] < 1e20);
         let clean_max_t = select(0.0, sh_max_t[0], sh_max_t[0] > -1e20);
         let pr = vel_partials_ro[params.vel_blocks];
@@ -311,6 +324,9 @@ fn reduce_finalize(@builtin(local_invocation_id) lid: vec3<u32>) {
             f32(clamp_counts_ro[0]),
             f32(clamp_counts_ro[1]),
             f32(clamp_counts_ro[2]),
+            sh_vel[0],
+            pressure_min,
+            pressure_max,
         );
     }
 }

@@ -120,6 +120,9 @@ pub struct SimStats {
     pub euler_rho_clamps: f32,
     pub euler_pressure_clamps: f32,
     pub euler_velocity_clamps: f32,
+    pub max_velocity: f32,
+    pub pressure_min: f32,
+    pub pressure_max: f32,
 }
 
 #[repr(C)]
@@ -133,6 +136,7 @@ pub struct VelPartialBlock {
     pub min_temp: f32,
     pub max_temp: f32,
     pub fluid_count: f32,
+    pub max_velocity: f32,
 }
 
 pub const REDUCE_WG_SIZE: u32 = 256;
@@ -350,8 +354,8 @@ mod tests {
         assert_eq!(std::mem::offset_of!(SourceUniform, color_oklab), 32);
         assert_eq!(std::mem::offset_of!(SourceUniform, mode), 44);
         assert_eq!(std::mem::offset_of!(SourceUniform, dt), 48);
-        assert_eq!(std::mem::size_of::<SimStats>(), 76);
-        assert_eq!(std::mem::size_of::<VelPartialBlock>(), 32);
+        assert_eq!(std::mem::size_of::<SimStats>(), 88);
+        assert_eq!(std::mem::size_of::<VelPartialBlock>(), 36);
     }
 
     #[test]

@@ -64,7 +64,7 @@ pub fn build_ui(
     let project_title = projects.active.title.clone();
     let mut telemetry_text = format_topbar_science(sim, scene, stats, domain_m);
     if sim.solver_mode == crate::config::SolverMode::Compressible {
-        telemetry_text = format!("{telemetry_text}  |  τ = {time_sec:.2}");
+        telemetry_text = format!("{telemetry_text}  |  τ_ac = {time_sec:.2}");
         let clamps =
             stats.euler_rho_clamps + stats.euler_pressure_clamps + stats.euler_velocity_clamps;
         if clamps > 0.5 {
