@@ -1166,3 +1166,37 @@ fn opening_projects_reports_corrupt_files_and_keeps_saved_entries() {
     );
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn pasting_clipboard_type_with_incompatible_tool_switches_to_select() {
+    let mut session = crate::session::AppSession::default();
+    session.tool.active = ToolKind::Solid;
+    session.clipboard = Some(crate::scene::ClipboardItem::Emitter(EmitterGpu::fan(
+        [0.4, 0.5],
+        [1.0, 0.0],
+        0.9,
+        0.03,
+    )));
+    session.canvas_input.pointer_uv = Some([0.50, 0.50]);
+    apply_ui_action(UiAction::PasteClipboard, &mut session.action_ctx());
+    assert_eq!(session.tool.active, ToolKind::Select);
+    assert_eq!(session.scene.selection, Some(Selection::Emitter(0)));
+    assert_eq!(
+        session.scene.selection_for_tool(session.tool.active),
+        session.scene.selection
+    );
+
+    session.tool.active = ToolKind::Emitter;
+    session.clipboard = Some(crate::scene::ClipboardItem::Solid(ShapeGpu::circle(
+        0.3, 0.3, 0.04,
+    )));
+    let solid_count = session.scene.shapes.len();
+    apply_ui_action(UiAction::PasteClipboard, &mut session.action_ctx());
+    assert_eq!(session.scene.shapes.len(), solid_count + 1);
+    assert_eq!(session.tool.active, ToolKind::Select);
+    assert!(matches!(session.scene.selection, Some(Selection::Solid(_))));
+    assert_eq!(
+        session.scene.selection_for_tool(session.tool.active),
+        session.scene.selection
+    );
+}

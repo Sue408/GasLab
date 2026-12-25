@@ -65,6 +65,12 @@ fn select_tool(c: &mut ActionCtx<'_>, kind: ToolKind) {
     c.projects.invalidate_active();
 }
 
+fn keep_selection_with_active_tool(c: &mut ActionCtx<'_>) {
+    if c.scene.selection.is_some() && c.scene.selection_for_tool(c.tool.active).is_none() {
+        c.tool.active = ToolKind::Select;
+    }
+}
+
 fn notify_project_load_errors(c: &mut ActionCtx<'_>) {
     let n = c.projects.load_errors.len();
     if n > 0 {
@@ -549,13 +555,11 @@ pub fn apply_ui_action(action: UiAction, c: &mut ActionCtx<'_>) -> bool {
                 };
                 if let Some(lbl) = c.scene.paste_item(item, target_uv) {
                     c.scene.normalize_for_mode(c.sim.solver_mode);
-                    if !c.tool.active.is_scene_tool() {
-                        c.tool.active = ToolKind::Select;
-                    }
                     // Update stored clipboard position so pointer-less repeated Ctrl+V cascades too.
                     if let Some(updated) = c.scene.copy_selected() {
                         *c.clipboard = Some(updated);
                     }
+                    keep_selection_with_active_tool(c);
                     c.history.commit_if_changed(c.scene);
                     c.ui.show_toast(format!("Pasted {lbl}"));
                 } else if let Some(msg) = c.scene.notice.take() {
@@ -567,9 +571,7 @@ pub fn apply_ui_action(action: UiAction, c: &mut ActionCtx<'_>) -> bool {
             if let Some(item) = c.scene.copy_selected() {
                 if let Some(lbl) = c.scene.paste_item(item, None) {
                     c.scene.normalize_for_mode(c.sim.solver_mode);
-                    if !c.tool.active.is_scene_tool() {
-                        c.tool.active = ToolKind::Select;
-                    }
+                    keep_selection_with_active_tool(c);
                     c.history.commit_if_changed(c.scene);
                     c.ui.show_toast(format!("Duplicated {lbl}"));
                 } else if let Some(msg) = c.scene.notice.take() {
