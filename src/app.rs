@@ -37,6 +37,7 @@ struct RuntimeState {
     window_shown: bool,
     hidden_frames: u8,
     smoothed_force: Option<(usize, crate::fluid::forces::SolidForceGpu)>,
+    bloom_cap: Option<(u32, u32)>,
 }
 
 #[derive(Default)]
@@ -116,6 +117,7 @@ impl ApplicationHandler for App {
             window_shown: false,
             hidden_frames: 0,
             smoothed_force: None,
+            bloom_cap: None,
         });
 
         // Pre-render 2 settled frames (font atlas + layout convergence) into the swapchain

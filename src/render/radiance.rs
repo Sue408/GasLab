@@ -6,7 +6,8 @@ use crate::gpu::profiler::{
     RenderTsWriter,
 };
 
-const MEDIA_DIM: u32 = 256;
+/// GI media grid edge length in texels; features thinner than `1 / MEDIA_DIM` are not resolved.
+pub const MEDIA_DIM: u32 = 256;
 const WORKGROUP: u32 = 8;
 
 #[derive(Debug, Clone, Copy)]
@@ -18,7 +19,6 @@ pub struct GiFrameConfig {
     pub vel_n: u32,
     pub tracer_n: u32,
     pub is_compressible: bool,
-    pub is_light: bool,
     pub use_f16: bool,
 }
 
@@ -602,7 +602,7 @@ impl RadianceRenderer {
         let u = RadianceUniform {
             vel_n: cfg.vel_n.max(1),
             tracer_n: cfg.tracer_n.max(1),
-            flags: u32::from(cfg.is_compressible) | (u32::from(cfg.is_light) << 1),
+            flags: u32::from(cfg.is_compressible),
             _pad0: 0,
             chamber_light: cfg.chamber_light.clamp(0.0, 2.0),
             shadow_depth: cfg.shadow_depth.clamp(0.0, 1.0),

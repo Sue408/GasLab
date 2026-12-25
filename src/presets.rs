@@ -242,7 +242,7 @@ impl PresetId {
             SolverMode::Incompressible
         };
         let mut s = match self {
-            Self::FreeChamber => PresetScene::incomp(
+            Self::FreeChamber => PresetScene::new(
                 BoundaryConfig::closed(),
                 Vec::new(),
                 Vec::new(),
@@ -250,7 +250,7 @@ impl PresetId {
                 0.35,
                 0.05,
             ),
-            Self::KarmanVortex => PresetScene::incomp(
+            Self::KarmanVortex => PresetScene::new(
                 BoundaryConfig::wind_tunnel(0.95),
                 vec![ShapeGpu::circle(0.28, 0.493, 0.068)],
                 vec![
@@ -262,7 +262,7 @@ impl PresetId {
                 0.55,
                 0.05,
             ),
-            Self::ThermalPlume => PresetScene::incomp(
+            Self::ThermalPlume => PresetScene::new(
                 BoundaryConfig::open_top(),
                 Vec::new(),
                 vec![
@@ -283,7 +283,7 @@ impl PresetId {
                 0.38,
                 0.04,
             ),
-            Self::BunsenBurner => PresetScene::incomp(
+            Self::BunsenBurner => PresetScene::new(
                 BoundaryConfig::open_lab_bench(),
                 vec![
                     ShapeGpu::capsule([0.432, 0.82], [0.432, 0.945], 0.014),
@@ -297,7 +297,7 @@ impl PresetId {
                 0.26,
                 0.08,
             ),
-            Self::Afterburner => PresetScene::incomp(
+            Self::Afterburner => PresetScene::new(
                 BoundaryConfig::wind_tunnel(0.80),
                 vec![
                     ShapeGpu::rect_from_corners([0.32, 0.0], [0.48, 0.32]),
@@ -313,7 +313,7 @@ impl PresetId {
                 0.25,
                 0.09,
             ),
-            Self::VenturiJet => PresetScene::incomp(
+            Self::VenturiJet => PresetScene::new(
                 BoundaryConfig::wind_tunnel(0.75),
                 vec![
                     ShapeGpu::rect_from_corners([0.30, 0.0], [0.46, 0.36]),
@@ -328,7 +328,7 @@ impl PresetId {
                 0.40,
                 0.05,
             ),
-            Self::TwinJets => PresetScene::incomp(
+            Self::TwinJets => PresetScene::new(
                 BoundaryConfig::closed(),
                 Vec::new(),
                 vec![
@@ -346,7 +346,7 @@ impl PresetId {
                 0.50,
                 0.05,
             ),
-            Self::TubeBank => PresetScene::incomp(
+            Self::TubeBank => PresetScene::new(
                 BoundaryConfig::wind_tunnel(0.90),
                 vec![
                     ShapeGpu::circle(0.30, 0.34, 0.055),
@@ -370,7 +370,7 @@ impl PresetId {
                     ShapeGpu::rect_rotated(0.48, 0.50, 0.135, 0.018, 28.0_f32.to_radians());
                 blade.set_motion(SolidMotion::Pinned);
                 blade.set_density_ratio(4.0);
-                PresetScene::incomp(
+                PresetScene::new(
                     BoundaryConfig::wind_tunnel(1.20),
                     vec![ShapeGpu::capsule([0.12, 0.68], [0.31, 0.59], 0.028), blade],
                     vec![
@@ -383,7 +383,7 @@ impl PresetId {
                     0.05,
                 )
             }
-            Self::VortexRingCannon => PresetScene::incomp(
+            Self::VortexRingCannon => PresetScene::new(
                 BoundaryConfig::open_all(),
                 vec![
                     ShapeGpu::capsule([0.05, 0.425], [0.16, 0.425], 0.014),
@@ -398,7 +398,7 @@ impl PresetId {
                 0.55,
                 0.05,
             ),
-            Self::DeLavalNozzle => PresetScene::incomp(
+            Self::DeLavalNozzle => PresetScene::new(
                 BoundaryConfig::rocket_coflow(1.18, 0.30),
                 vec![
                     ShapeGpu::capsule([0.0, 0.32], [0.20, 0.32], 0.032),
@@ -413,7 +413,7 @@ impl PresetId {
                 0.0,
                 0.0,
             ),
-            Self::RocketEngine => PresetScene::incomp(
+            Self::RocketEngine => PresetScene::new(
                 BoundaryConfig::rocket_coflow(1.48, 0.35),
                 vec![
                     ShapeGpu::capsule([0.0, 0.32], [0.21, 0.32], 0.032),
@@ -432,7 +432,7 @@ impl PresetId {
                 0.0,
                 0.0,
             ),
-            Self::PulseDetonation => PresetScene::incomp(
+            Self::PulseDetonation => PresetScene::new(
                 BoundaryConfig::rocket_coflow(0.45, 0.18),
                 vec![
                     ShapeGpu::rect_from_corners([0.0, 0.25], [0.52, 0.34]),
@@ -473,7 +473,7 @@ impl PresetId {
                     0.062,
                     2.4,
                 ));
-                PresetScene::incomp(
+                PresetScene::new(
                     BoundaryConfig::open_all(),
                     vec![ShapeGpu::circle(cx, cy, r_hub)],
                     emitters,
@@ -482,7 +482,7 @@ impl PresetId {
                     0.0,
                 )
             }
-            Self::ScramjetCombustor => PresetScene::incomp(
+            Self::ScramjetCombustor => PresetScene::new(
                 BoundaryConfig::wind_tunnel_mach(2.1),
                 vec![
                     ShapeGpu::capsule([0.14, 0.22], [0.36, 0.34], 0.024),
@@ -500,7 +500,7 @@ impl PresetId {
                 0.0,
                 0.0,
             ),
-            Self::SupersonicWedge => PresetScene::incomp(
+            Self::SupersonicWedge => PresetScene::new(
                 BoundaryConfig::wind_tunnel_mach(2.0),
                 vec![ShapeGpu::wedge(0.42, 0.50, 0.13, 0.068, 0.0)],
                 vec![
@@ -512,7 +512,7 @@ impl PresetId {
                 0.0,
                 0.0,
             ),
-            Self::SupersonicAirfoil => PresetScene::incomp(
+            Self::SupersonicAirfoil => PresetScene::new(
                 BoundaryConfig::wind_tunnel_mach(1.65),
                 vec![ShapeGpu::airfoil(
                     0.42,
@@ -530,7 +530,7 @@ impl PresetId {
                 0.0,
                 0.0,
             ),
-            Self::AcousticDoubleSlit => PresetScene::incomp(
+            Self::AcousticDoubleSlit => PresetScene::new(
                 BoundaryConfig::open_all(),
                 vec![
                     ShapeGpu::rect_from_corners([0.32, 0.0], [0.35, 0.336]),
@@ -558,7 +558,7 @@ impl PresetId {
                         EmitterGpu::acoustic_source([0.18, y], 0.020, 1.15, 7.0, phase_turns)
                     })
                     .collect();
-                PresetScene::incomp(
+                PresetScene::new(
                     BoundaryConfig::open_all(),
                     Vec::new(),
                     emitters,
@@ -584,7 +584,7 @@ pub struct PresetScene {
 }
 
 impl PresetScene {
-    fn incomp(
+    fn new(
         boundary: BoundaryConfig,
         shapes: Vec<ShapeGpu>,
         emitters: Vec<EmitterGpu>,
@@ -593,6 +593,7 @@ impl PresetScene {
         temp_relax: f32,
     ) -> Self {
         Self {
+            // build() assigns the preset's actual solver_mode after matching.
             solver_mode: SolverMode::Incompressible,
             boundary,
             shapes,

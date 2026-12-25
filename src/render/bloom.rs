@@ -69,6 +69,9 @@ struct BloomTargets {
     display_bg: wgpu::BindGroup,
 }
 
+/// HDR/Bloom render targets are capped at this edge length in pixels.
+pub const MAX_HDR_DIM: u32 = 2048;
+
 pub struct BloomPipeline {
     prefilter: wgpu::RenderPipeline,
     downsample: wgpu::RenderPipeline,
@@ -81,6 +84,7 @@ pub struct BloomPipeline {
     targets: Option<BloomTargets>,
     pending_size: Option<(u32, u32)>,
     cap_warned: bool,
+    cap_requested: Option<(u32, u32)>,
 }
 
 impl BloomPipeline {
@@ -244,24 +248,30 @@ impl BloomPipeline {
             targets: None,
             pending_size: None,
             cap_warned: false,
+            cap_requested: None,
         }
+    }
+
+    pub fn cap_warning(&self) -> Option<(u32, u32)> {
+        self.cap_requested
     }
 
     pub fn ensure_targets(&mut self, device: &wgpu::Device, width: u32, height: u32) {
         let requested_w = width.max(32);
         let requested_h = height.max(32);
-        let clamped = requested_w > 2048 || requested_h > 2048;
+        let clamped = requested_w > MAX_HDR_DIM || requested_h > MAX_HDR_DIM;
+        self.cap_requested = clamped.then_some((requested_w, requested_h));
         if clamped && !self.cap_warned {
             println!(
-                "[GasLab] HDR/Bloom target capped at 2048x2048 (requested {}x{})",
+                "[GasLab] HDR/Bloom target capped at {MAX_HDR_DIM}x{MAX_HDR_DIM} (requested {}x{})",
                 requested_w, requested_h
             );
             self.cap_warned = true;
         } else if !clamped {
             self.cap_warned = false;
         }
-        let w = requested_w.min(2048);
-        let h = requested_h.min(2048);
+        let w = requested_w.min(MAX_HDR_DIM);
+        let h = requested_h.min(MAX_HDR_DIM);
         if let Some(t) = &self.targets {
             if t.width == w && t.height == h {
                 self.pending_size = None;

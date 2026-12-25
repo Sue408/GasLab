@@ -201,10 +201,12 @@ fn eval_contour_sample(s: ShapeGpu, k: u32) -> ContourSample {
     return ContourSample(vec2<f32>(0.0), vec2<f32>(1.0, 0.0), 0.0);
 }
 
-fn integrate_sample(s: ShapeGpu, k: u32) -> vec3<f32> {
+// Returns (force_xyz, valid_sample_weight). Skipped samples carry zero weight so the
+// caller can renormalize the remaining contour arc instead of losing that segment silently.
+fn integrate_sample(s: ShapeGpu, k: u32) -> vec4<f32> {
     let cs = eval_contour_sample(s, k);
     if cs.ds <= 0.0 {
-        return vec3<f32>(0.0);
+        return vec4<f32>(0.0);
     }
     let c = s.xform.x;
     let sn = s.xform.y;
@@ -215,12 +217,13 @@ fn integrate_sample(s: ShapeGpu, k: u32) -> vec3<f32> {
     let probe_dist = 1.75 * fp.dx;
     let sp = wp + wn * probe_dist;
 
-    // Skip contour samples buried inside overlapping adjacent solids or outside the chamber.
+    // Skipped contour samples (outside the chamber or buried in an adjacent solid) are
+    // counted out of the valid weight so the contour integral is renormalized below.
     if sp.x <= 0.5 * fp.dx || sp.x >= 1.0 - 0.5 * fp.dx || sp.y <= 0.5 * fp.dx || sp.y >= 1.0 - 0.5 * fp.dx {
-        return vec3<f32>(0.0);
+        return vec4<f32>(0.0);
     }
     if sample_cell_bilerp(1u, sp) >= 0.45 {
-        return vec3<f32>(0.0);
+        return vec4<f32>(0.0);
     }
 
     let p_val = sample_cell_bilerp(0u, sp);
@@ -239,7 +242,7 @@ fn integrate_sample(s: ShapeGpu, k: u32) -> vec3<f32> {
 
     // Pitching torque about centroid: positive = nose-up (clockwise in +y-down UV coords).
     let dtau = r.x * df.y - r.y * df.x;
-    return vec3<f32>(df.x, df.y, dtau);
+    return vec4<f32>(df.x, df.y, dtau, 1.0);
 }
 
 @compute @workgroup_size(64, 1, 1)
@@ -252,7 +255,7 @@ fn compute_solid_forces(
     if shape_idx >= 64u {
         return;
     }
-    var sum = vec3<f32>(0.0);
+    var sum = vec4<f32>(0.0);
     if shape_idx < fp.shape_count {
         let s = solid_u.shapes[shape_idx];
         if s.kind_flags.x != 0u {
@@ -260,7 +263,7 @@ fn compute_solid_forces(
             sum += integrate_sample(s, tid + 64u);
         }
     }
-    sh_acc[tid] = vec4<f32>(sum, 0.0);
+    sh_acc[tid] = sum;
     workgroupBarrier();
 
     var stride = 32u;
@@ -282,6 +285,8 @@ fn compute_solid_forces(
             2.0 * s.geom.z,
             s.kind_flags.x == 1u || s.kind_flags.x == 4u || s.kind_flags.x == 5u,
         );
-        forces_out[shape_idx] = vec4<f32>(sh_acc[0].xyz, ref_len);
+        let valid = sh_acc[0].w;
+        let scale = select(0.0, f32(SAMPLES_PER_SHAPE) / max(valid, 1.0), valid > 0.5);
+        forces_out[shape_idx] = vec4<f32>(sh_acc[0].xyz * scale, ref_len);
     }
 }

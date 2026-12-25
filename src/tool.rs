@@ -346,7 +346,7 @@ impl Default for ToolState {
 impl ToolState {
     pub fn emitter_signed_heat(&self) -> f32 {
         if self.emitter_mod_mode == EmitterModMode::Acoustic {
-            return self.emitter_heat_power.max(0.2);
+            return self.emitter_heat_power;
         }
         match self.emitter_thermal {
             ThermalMode::Off => 0.0,

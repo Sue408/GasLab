@@ -27,6 +27,10 @@ pub struct Renderer {
 }
 
 impl Renderer {
+    pub fn bloom_cap_warning(&self) -> Option<(u32, u32)> {
+        self.bloom.cap_warning()
+    }
+
     pub fn new(
         device: &wgpu::Device,
         target_format: wgpu::TextureFormat,

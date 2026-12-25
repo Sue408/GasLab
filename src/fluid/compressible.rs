@@ -158,7 +158,9 @@ impl CompressibleSolver {
 
         let src = format!(
             "{SOLID_SDF_WGSL}\n{}",
-            bounds::inject_wgsl(include_str!("shaders/compressible.wgsl"))
+            crate::fluid::emitter::inject_mod_wgsl(&bounds::inject_wgsl(include_str!(
+                "shaders/compressible.wgsl"
+            )))
         );
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("compressible-shader"),

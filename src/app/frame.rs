@@ -443,12 +443,8 @@ impl App {
             self.s
                 .tool
                 .accent_rgb_f32(pending_input.rmb_down, self.s.sim_time),
-            pending_input.panel_flags(
-                &self.s.tool,
-                self.s.sim.tone_map,
-                self.s.sim.solver_mode,
-                self.s.sim.canvas_style.is_light(),
-            ) | (u32::from(self.s.sim.approx_hdr_half_res) << 9)
+            pending_input.panel_flags(&self.s.tool, self.s.sim.tone_map, self.s.sim.solver_mode)
+                | (u32::from(self.s.sim.approx_hdr_half_res) << 9)
                 | (u32::from(rt.fluid.tracer_f16) << 10)
                 | (u32::from(self.s.ui.clean_view) << 11),
             rt.anim_time,
@@ -482,7 +478,6 @@ impl App {
             vel_n: dims.vel_n,
             tracer_n: dims.tracer_n,
             is_compressible: self.s.sim.solver_mode == crate::config::SolverMode::Compressible,
-            is_light: self.s.sim.canvas_style.is_light(),
             use_f16: rt.fluid.tracer_f16,
         };
         let clear_color = Palette::for_scheme(self.s.ui.color_scheme)
@@ -510,6 +505,17 @@ impl App {
                 .into_iter()
                 .chain(std::iter::once(encoder.finish())),
         );
+        let bloom_cap = rt.renderer.bloom_cap_warning();
+        if bloom_cap != rt.bloom_cap {
+            if let Some((w, h)) = bloom_cap {
+                self.s.ui.show_toast(format!(
+                    "HDR/Bloom capped at {}×{} px (requested {w}×{h})",
+                    crate::render::bloom::MAX_HDR_DIM,
+                    crate::render::bloom::MAX_HDR_DIM
+                ));
+            }
+            rt.bloom_cap = bloom_cap;
+        }
         self.s.canvas_input = pending_input;
         self.s.prev_sim_uv = pending_prev_sim_uv;
         rt.fluid.begin_stats_map();

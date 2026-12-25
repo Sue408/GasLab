@@ -1,14 +1,21 @@
 use crate::fluid::forces::SolidForceGpu;
 use crate::fluid::solid::{ShapeGpu, SolidMotion};
 
-const CONTOUR_SAMPLES: usize = 24;
-const WALL_MARGIN: f32 = 0.012;
-const CONTACT_RESTITUTION: f32 = 0.58;
-const LINEAR_DAMP_RATE: f32 = 0.16;
+/// Contour samples per rigid shape for contact detection.
+pub const CONTOUR_SAMPLES: usize = 24;
+/// Minimum gap kept between movable solids and the chamber walls (normalized domain units).
+pub const WALL_MARGIN: f32 = 0.012;
+/// Normal restitution coefficient used by solid-wall and solid-solid contacts.
+pub const CONTACT_RESTITUTION: f32 = 0.58;
+/// Linear velocity damping rate in solver units (1/s).
+pub const LINEAR_DAMP_RATE: f32 = 0.16;
+/// Angular velocity damping rate in solver units (1/s).
 pub const ANGULAR_DAMP_RATE: f32 = 0.30;
-const MAX_LIN_ACCEL: f32 = 240.0;
-const MAX_ANG_ACCEL: f32 = 480.0;
-const CONTACT_ITERS: usize = 3;
+/// Acceleration caps applied before rigid-body integration (solver units).
+pub const MAX_LIN_ACCEL: f32 = 240.0;
+pub const MAX_ANG_ACCEL: f32 = 480.0;
+/// Sequential impulse solver iterations per contact resolution pass.
+pub const CONTACT_ITERS: usize = 3;
 // Minimum solid half-extent is 0.008 (thickness 0.016); keep per-substep travel below half of it.
 const SWEEP_MAX_TRAVEL: f32 = 0.008;
 

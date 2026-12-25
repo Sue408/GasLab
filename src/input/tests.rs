@@ -513,7 +513,6 @@ fn panel_flags_encode_pointer_tone_tool_and_regime_bits() {
         &tool,
         crate::config::ToneMapKind::Filmic,
         SolverMode::Compressible,
-        true,
     );
     assert_ne!(flags & 1, 0);
     assert_ne!(flags & 2, 0);
@@ -521,14 +520,13 @@ fn panel_flags_encode_pointer_tone_tool_and_regime_bits() {
     assert_ne!(flags & 32, 0);
     assert_ne!(flags & 64, 0);
     assert_ne!(flags & 128, 0);
-    assert_ne!(flags & 256, 0);
+    assert_eq!(flags & 256, 0, "bit8 is unused by the display shader");
 
     let tracer = ToolState::default();
     let flags = input.panel_flags(
         &tracer,
         crate::config::ToneMapKind::Linear,
         SolverMode::Incompressible,
-        false,
     );
     assert_eq!((flags >> 3) & 3, 2);
     assert_eq!(flags & (32 | 64 | 128 | 256), 0);

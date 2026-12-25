@@ -4,7 +4,7 @@
 struct RadianceUniform {
     vel_n: u32,
     tracer_n: u32,
-    flags: u32,         // bit0=compressible, bit1=is_light
+    flags: u32,         // bit0=compressible
     _pad0: u32,
     chamber_light: f32,
     shadow_depth: f32,

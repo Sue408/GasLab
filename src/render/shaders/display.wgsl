@@ -9,7 +9,7 @@ struct PanelUniform {
     refraction: f32,         // 0..1 2.5D pseudo-refraction strength
     accent_rgb: vec3<f32>,
     // bit0=LMB, bit1=RMB, bit2=is_main, bits3..4=tone_map, bit5=bc_tool, bit6=hide_brush,
-    // bit7=compressible, bit8=chamber_light, bit9=hdr_half, bit10=tracer_f16, bit11=clean_view
+    // bit7=compressible, bit9=hdr_half, bit10=tracer_f16, bit11=clean_view
     flags: u32,
     bloom: f32,              // 0..1 HDR bloom intensity
     time_sec: f32,           // simulation time for animated LIC

@@ -4,7 +4,8 @@ use crate::config::SolverMode;
 use crate::fluid::boundary::{BoundaryKind, InflowMode};
 use crate::fluid::emitter::{
     EMITTER_RADIUS_UV_MAX, EMITTER_RADIUS_UV_MIN, EmitterModMode, MAX_EMITTERS, MAX_HEAT_POWER,
-    MAX_JET_POWER, MAX_MATTER_RATE, MAX_MOD_FREQ, MatterKind, ThermalMode,
+    MAX_JET_POWER, MAX_MATTER_RATE, MAX_MOD_FREQ, MOD_DUTY_MAX, MOD_DUTY_MIN, MOD_FREQ_MIN,
+    MatterKind, ThermalMode,
 };
 use crate::fluid::fields::{SimStats, srgb_to_oklab};
 use crate::fluid::forces::SolidForceGpu;
@@ -120,6 +121,19 @@ pub fn draw_selected_solid(
         };
         ui.label(RichText::new(m_hint).size(11.0).color(pal.muted));
         if motion != SolidMotion::Fixed {
+            ui.label(
+                RichText::new(format!(
+                    "Limits: a ≤ {:.0} · α ≤ {:.0} · restitution {:.2} · wall margin {:.3} · damping {:.2}/{:.2}",
+                    crate::fluid::rigid_body::MAX_LIN_ACCEL,
+                    crate::fluid::rigid_body::MAX_ANG_ACCEL,
+                    crate::fluid::rigid_body::CONTACT_RESTITUTION,
+                    crate::fluid::rigid_body::WALL_MARGIN,
+                    crate::fluid::rigid_body::LINEAR_DAMP_RATE,
+                    crate::fluid::rigid_body::ANGULAR_DAMP_RATE,
+                ))
+                .size(10.5)
+                .color(pal.faint),
+            );
             let rho_rel = shape.density_ratio();
             let next_rho = slider_row(
                 ui,
@@ -436,7 +450,7 @@ pub fn draw_emitter_create_cards(
                 "Frequency",
                 format!("{:.2} Hz", tool.emitter_mod_freq),
                 tool.emitter_mod_freq,
-                0.20..=MAX_MOD_FREQ,
+                MOD_FREQ_MIN..=MAX_MOD_FREQ,
             );
             if (next_freq - tool.emitter_mod_freq).abs() > 1e-5 {
                 actions.push(UiAction::Tool(ToolAction::SetEmitterModFreq(next_freq)));
@@ -583,7 +597,7 @@ pub fn draw_emitter_create_cards(
                 "Frequency",
                 format!("{:.2} Hz", tool.emitter_mod_freq),
                 tool.emitter_mod_freq,
-                0.20..=MAX_MOD_FREQ,
+                MOD_FREQ_MIN..=MAX_MOD_FREQ,
             );
             if (next_freq - tool.emitter_mod_freq).abs() > 1e-5 {
                 actions.push(UiAction::Tool(ToolAction::SetEmitterModFreq(next_freq)));
@@ -594,7 +608,7 @@ pub fn draw_emitter_create_cards(
                 "Duty cycle",
                 format!("{:.0}%", tool.emitter_mod_duty * 100.0),
                 tool.emitter_mod_duty,
-                0.10..=0.85,
+                MOD_DUTY_MIN..=MOD_DUTY_MAX,
             );
             if (next_duty - tool.emitter_mod_duty).abs() > 1e-4 {
                 actions.push(UiAction::Tool(ToolAction::SetEmitterModDuty(next_duty)));
@@ -783,7 +797,7 @@ pub fn draw_selected_emitter(
                 "Frequency",
                 format!("{freq:.2} Hz"),
                 freq,
-                0.20..=MAX_MOD_FREQ,
+                MOD_FREQ_MIN..=MAX_MOD_FREQ,
             );
             if (next_freq - freq).abs() > 1e-5 {
                 actions.push(UiAction::Scene(SceneAction::SetEmitterModFreq {
@@ -857,7 +871,7 @@ pub fn draw_selected_emitter(
                     "Frequency",
                     format!("{freq:.2} Hz"),
                     freq,
-                    0.20..=MAX_MOD_FREQ,
+                    MOD_FREQ_MIN..=MAX_MOD_FREQ,
                 );
                 if (next_freq - freq).abs() > 1e-5 {
                     actions.push(UiAction::Scene(SceneAction::SetEmitterModFreq {
@@ -887,7 +901,7 @@ pub fn draw_selected_emitter(
                     "Duty cycle",
                     format!("{:.0}%", duty * 100.0),
                     duty,
-                    0.10..=0.85,
+                    MOD_DUTY_MIN..=MOD_DUTY_MAX,
                 );
                 if (next_duty - duty).abs() > 1e-4 {
                     actions.push(UiAction::Scene(SceneAction::SetEmitterModDuty {

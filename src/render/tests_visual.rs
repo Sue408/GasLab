@@ -306,7 +306,6 @@ fn v1_v2_v3_optics_lic_and_piv_particles_render_distinct_outputs_on_gpu() {
         vel_n: 64,
         tracer_n: 64,
         is_compressible: false,
-        is_light: false,
         use_f16: false,
     };
     let gi_px = render_custom_frame(

@@ -6,7 +6,8 @@ use crate::gpu::profiler::{RENDER_SLOT_PIV_ADVECT, RENDER_SLOT_PIV_TRAIL, Render
 use crate::render::bloom::HDR_FORMAT;
 
 pub const MAX_PIV_PARTICLES: u32 = 131_072;
-const TRAIL_RES: u32 = 1024;
+/// PIV trail accumulation texture edge length in texels.
+pub const TRAIL_RES: u32 = 1024;
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]

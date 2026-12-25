@@ -51,14 +51,14 @@ fn tr_store(i: u32, v: vec4<f32>) { tracer[i] = vec4<f16>(v); }"#;
 }
 
 pub(crate) fn emitters_shader(f16: bool) -> String {
-    let src = include_str!("shaders/emitters.wgsl");
+    let src = crate::fluid::emitter::inject_mod_wgsl(include_str!("shaders/emitters.wgsl"));
     let d32 = r#"@group(0) @binding(3) var<storage, read_write> tracer: array<vec4<f32>>;
 fn tr_load(i: u32) -> vec4<f32> { return tracer[i]; }
 fn tr_store(i: u32, v: vec4<f32>) { tracer[i] = v; }"#;
     let d16 = r#"@group(0) @binding(3) var<storage, read_write> tracer: array<vec4<f16>>;
 fn tr_load(i: u32) -> vec4<f32> { return vec4<f32>(tracer[i]); }
 fn tr_store(i: u32, v: vec4<f32>) { tracer[i] = vec4<f16>(v); }"#;
-    transform(src, "// __TRACER_DECLS__", f16, d32, d16)
+    transform(&src, "// __TRACER_DECLS__", f16, d32, d16)
 }
 
 pub(crate) fn solid_shader(f16: bool) -> String {

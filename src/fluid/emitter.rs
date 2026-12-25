@@ -12,6 +12,12 @@ pub const MAX_MATTER_RATE: f32 = 2.5;
 pub const MAX_HEAT_POWER: f32 = 3.0;
 pub const MAX_JET_POWER: f32 = 2.5;
 pub const MAX_MOD_FREQ: f32 = 12.0;
+pub const MOD_FREQ_MIN: f32 = 0.15;
+pub const MOD_FREQ_DEFAULT: f32 = 2.0;
+pub const MOD_FREQ_ACOUSTIC_DEFAULT: f32 = 6.0;
+pub const MOD_DUTY_MIN: f32 = 0.05;
+pub const MOD_DUTY_MAX: f32 = 0.95;
+pub const MOD_DUTY_DEFAULT: f32 = 0.30;
 pub const EMITTER_RADIUS_UV_MIN: f32 = 0.008;
 pub const EMITTER_RADIUS_UV_MAX: f32 = 0.16;
 /// Simulation-time window during which a one-shot emitter fires after arming (placement,
@@ -122,6 +128,48 @@ impl PartialEq for EmitterGpu {
     }
 }
 
+pub fn normalize_mod_freq(raw: f32) -> f32 {
+    if raw <= 1e-4 {
+        MOD_FREQ_DEFAULT
+    } else {
+        raw.clamp(MOD_FREQ_MIN, MAX_MOD_FREQ)
+    }
+}
+
+pub fn normalize_mod_duty(raw: f32) -> f32 {
+    if raw <= 1e-4 {
+        MOD_DUTY_DEFAULT
+    } else {
+        raw.clamp(MOD_DUTY_MIN, MOD_DUTY_MAX)
+    }
+}
+
+/// Emitter modulation defaults/bounds injected into both emitter shaders from this single source.
+pub fn inject_mod_wgsl(src: &str) -> String {
+    const MARKER: &str = "// __EMITTER_MOD_CONSTS__";
+    assert!(
+        src.contains(MARKER),
+        "shader is missing // __EMITTER_MOD_CONSTS__ marker"
+    );
+    let block = format!(
+        "const MOD_FREQ_MIN: f32 = {MOD_FREQ_MIN:?};\n\
+         const MOD_FREQ_MAX: f32 = {MAX_MOD_FREQ:?};\n\
+         const MOD_FREQ_DEFAULT: f32 = {MOD_FREQ_DEFAULT:?};\n\
+         const MOD_DUTY_MIN: f32 = {MOD_DUTY_MIN:?};\n\
+         const MOD_DUTY_MAX: f32 = {MOD_DUTY_MAX:?};\n\
+         const MOD_DUTY_DEFAULT: f32 = {MOD_DUTY_DEFAULT:?};\n\
+         fn emitter_mod_freq(raw: f32) -> f32 {{\n\
+             if raw <= 1e-4 {{ return MOD_FREQ_DEFAULT; }}\n\
+             return clamp(raw, MOD_FREQ_MIN, MOD_FREQ_MAX);\n\
+         }}\n\
+         fn emitter_mod_duty(raw: f32) -> f32 {{\n\
+             if raw <= 1e-4 {{ return MOD_DUTY_DEFAULT; }}\n\
+             return clamp(raw, MOD_DUTY_MIN, MOD_DUTY_MAX);\n\
+         }}\n"
+    );
+    src.replacen(MARKER, &block, 1)
+}
+
 impl EmitterGpu {
     pub const fn none() -> Self {
         Self {
@@ -167,7 +215,7 @@ impl EmitterGpu {
                 signed_heat.clamp(-MAX_HEAT_POWER, MAX_HEAT_POWER),
                 1.0,
             ],
-            mod_ctrl: [0.0, 2.0, 0.0, 0.30],
+            mod_ctrl: [0.0, MOD_FREQ_DEFAULT, 0.0, MOD_DUTY_DEFAULT],
             mod_extra: [0.0; 4],
         }
     }
@@ -210,7 +258,7 @@ impl EmitterGpu {
             MatterKind::Fuel,
             rate,
             [0.0; 3],
-            -cool_power.abs().clamp(0.1, MAX_HEAT_POWER),
+            -cool_power.abs().min(MAX_HEAT_POWER),
         )
     }
 
@@ -226,7 +274,7 @@ impl EmitterGpu {
             MatterKind::None,
             0.0,
             [0.0; 3],
-            heat.abs().clamp(0.5, MAX_HEAT_POWER),
+            heat.abs().min(MAX_HEAT_POWER),
         )
         .with_one_shot(true)
     }
@@ -240,11 +288,7 @@ impl EmitterGpu {
         duty: f32,
         phase_turns: f32,
     ) -> Self {
-        Self::thermal(pos, r, heat.abs().clamp(0.5, MAX_HEAT_POWER)).with_pulse(
-            freq,
-            duty,
-            phase_turns,
-        )
+        Self::thermal(pos, r, heat.abs().min(MAX_HEAT_POWER)).with_pulse(freq, duty, phase_turns)
     }
 
     /// Coherent sinusoidal isentropic acoustic monopole source (zero DC drift, transparent superposition).
@@ -255,8 +299,7 @@ impl EmitterGpu {
         freq: f32,
         phase_turns: f32,
     ) -> Self {
-        Self::thermal(pos, r, amplitude.abs().clamp(0.1, MAX_HEAT_POWER))
-            .with_acoustic(freq, phase_turns)
+        Self::thermal(pos, r, amplitude.abs().min(MAX_HEAT_POWER)).with_acoustic(freq, phase_turns)
     }
 
     pub fn fan(pos: [f32; 2], dir: [f32; 2], jet: f32, r: f32) -> Self {
@@ -366,11 +409,7 @@ impl EmitterGpu {
         }
     }
     pub fn mod_freq(self) -> f32 {
-        if self.mod_ctrl[1] > 1e-4 {
-            self.mod_ctrl[1]
-        } else {
-            2.0
-        }
+        normalize_mod_freq(self.mod_ctrl[1])
     }
     pub fn mod_phase_turns(self) -> f32 {
         self.mod_ctrl[2].rem_euclid(1.0)
@@ -379,11 +418,7 @@ impl EmitterGpu {
         self.mod_phase_turns() * 360.0
     }
     pub fn mod_duty(self) -> f32 {
-        if self.mod_ctrl[3] > 1e-4 {
-            self.mod_ctrl[3].clamp(0.05, 0.95)
-        } else {
-            0.30
-        }
+        normalize_mod_duty(self.mod_ctrl[3])
     }
     pub fn set_rainbow(&mut self, on: bool) {
         if self.is_active() {
@@ -401,17 +436,17 @@ impl EmitterGpu {
         self.mod_ctrl[0] = mode as u32 as f32;
         if self.mod_ctrl[1] <= 1e-4 {
             self.mod_ctrl[1] = if mode == EmitterModMode::Acoustic {
-                6.0
+                MOD_FREQ_ACOUSTIC_DEFAULT
             } else {
-                1.5
+                MOD_FREQ_DEFAULT
             };
         }
         if self.mod_ctrl[3] <= 1e-4 {
-            self.mod_ctrl[3] = 0.30;
+            self.mod_ctrl[3] = MOD_DUTY_DEFAULT;
         }
     }
     pub fn set_mod_freq(&mut self, freq: f32) {
-        self.mod_ctrl[1] = freq.clamp(0.15, MAX_MOD_FREQ);
+        self.mod_ctrl[1] = freq.clamp(MOD_FREQ_MIN, MAX_MOD_FREQ);
     }
     pub fn set_mod_phase_turns(&mut self, turns: f32) {
         self.mod_ctrl[2] = turns.rem_euclid(1.0);
@@ -420,7 +455,7 @@ impl EmitterGpu {
         self.set_mod_phase_turns(deg / 360.0);
     }
     pub fn set_mod_duty(&mut self, duty: f32) {
-        self.mod_ctrl[3] = duty.clamp(0.05, 0.95);
+        self.mod_ctrl[3] = duty.clamp(MOD_DUTY_MIN, MOD_DUTY_MAX);
     }
     pub fn set_one_shot(&mut self, on: bool) {
         self.set_mod_mode(if on {

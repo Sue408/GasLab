@@ -310,12 +310,8 @@ fn apply_scenario(
 }
 
 fn panel_flags(sim: &SimConfig, tool: &ToolState, tracer_f16: bool) -> u32 {
-    CanvasInputState::default().panel_flags(
-        tool,
-        sim.tone_map,
-        sim.solver_mode,
-        sim.canvas_style.is_light(),
-    ) | (u32::from(sim.approx_hdr_half_res) << 9)
+    CanvasInputState::default().panel_flags(tool, sim.tone_map, sim.solver_mode)
+        | (u32::from(sim.approx_hdr_half_res) << 9)
         | (u32::from(tracer_f16) << 10)
 }
 
@@ -500,7 +496,6 @@ pub fn run_case(
                 vel_n: dims.vel_n,
                 tracer_n: dims.tracer_n,
                 is_compressible: sim.solver_mode == SolverMode::Compressible,
-                is_light: sim.canvas_style.is_light(),
                 use_f16: case.tracer_f16,
             };
             let piv_cfg = PivFrameConfig {

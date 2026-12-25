@@ -56,6 +56,7 @@ struct EmitterUniform {
 };
 
 // __EULER_BOUNDS__
+// __EMITTER_MOD_CONSTS__
 
 // Reactive Euler thermochemistry (Q_CHEM injected from fluid::bounds):
 //   Q_CHEM = 7.2 -> Chapman-Jouguet detonation Ma_CJ ≈ 3.9, self-sustaining even in 2D unconfined clouds.
@@ -772,6 +773,8 @@ fn euler_apply_sources(@builtin(global_invocation_id) gid: vec3<u32>) {
     let w_g = exp(-d * d / (r * r * 0.45));
     var w = cons_to_prim(u_rw[idx]);
     var sp = sp_rw[idx];
+    let w_before = w;
+    let sp_before = sp;
     if src_u.mode == 3u {
         let dv = clamp(src_u.delta_uv * (src_u.strength * 26.0 * w_g), vec2<f32>(-2.5), vec2<f32>(2.5));
         w.y = w.y + dv.x;
@@ -801,9 +804,11 @@ fn euler_apply_sources(@builtin(global_invocation_id) gid: vec3<u32>) {
         let target_p = w.x * P_AMB * mix(1.0, 4.6, w_g);
         w.w = max(w.w, target_p);
     }
-    let w_safe = enforce_prim_bounds(w);
-    u_rw[idx] = prim_to_cons(w_safe);
-    sp_rw[idx] = vec2<f32>(clamp(sp.x, 0.0, w_safe.x), sp.y);
+    if any(w != w_before) || any(sp != sp_before) {
+        let w_safe = enforce_prim_bounds(w);
+        u_rw[idx] = prim_to_cons(w_safe);
+        sp_rw[idx] = vec2<f32>(clamp(sp.x, 0.0, w_safe.x), sp.y);
+    }
 }
 
 @group(0) @binding(3) var<uniform> em_u: EmitterUniform;
@@ -836,8 +841,8 @@ fn euler_apply_emitters(@builtin(global_invocation_id) gid: vec3<u32>) {
             continue;
         }
         if mod_mode == 2u {
-            let freq = max(e.mod_ctrl.y, 0.15);
-            let duty = clamp(e.mod_ctrl.w, 0.05, 0.95);
+            let freq = emitter_mod_freq(e.mod_ctrl.y);
+            let duty = emitter_mod_duty(e.mod_ctrl.w);
             if fract(em_u.sim_time * freq + e.mod_ctrl.z) >= duty {
                 continue;
             }
@@ -860,7 +865,7 @@ fn euler_apply_emitters(@builtin(global_invocation_id) gid: vec3<u32>) {
             // Coherent sinusoidal exact-isentropic acoustic source (zero entropy generation,
             // zero DC drift, transparent linear superposition for slits & phased arrays):
             // rho_new = rho_old * (p_new / p_old)^(1/gamma) preserves p / rho^gamma identically.
-            let freq = max(e.mod_ctrl.y, 0.15);
+            let freq = emitter_mod_freq(e.mod_ctrl.y);
             let phase = 6.2831853 * (em_u.sim_time * freq + e.mod_ctrl.z);
             let osc = sin(phase);
             if abs(heat) >= 1e-4 {
@@ -884,8 +889,8 @@ fn euler_apply_emitters(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
 
         if is_one_shot {
-            // Directional pre-detonator: brief delay (sim_time >= 0.045) lets cold ring injectors
-            // prime the annulus, then fires a supersonic forward blast + trailing inert purge.
+            // Directional pre-detonator: fires for the per-emitter one-shot window starting at
+            // its armed sim time, launching a supersonic forward blast + trailing inert purge.
             let dir = select(vec2<f32>(1.0, 0.0), e.pos_dir.zw / max(jpwr, 1e-4), jpwr > 1e-4);
             let fwd = dot(rel, dir);
             let k_alpha = 1.0 - exp(-64.0 * wg * em_u.dt);

@@ -4,6 +4,9 @@ use egui::{
 };
 
 use crate::config::{CanvasStyle, PivStyle, SimConfig, ToneMapKind};
+use crate::render::bloom::MAX_HDR_DIM;
+use crate::render::particles::TRAIL_RES;
+use crate::render::radiance::MEDIA_DIM;
 use crate::ui::icons::{self, Icon};
 use crate::ui::state::{ColorScheme, SimAction, UiAction, UiState};
 use crate::ui::theme::{Palette, font_semibold};
@@ -82,6 +85,13 @@ pub fn draw_display_contents(
         ) {
             actions.push(UiAction::Sim(SimAction::SetGiEnabled(v)));
         }
+        ui.label(
+            RichText::new(format!(
+                "GI media grid {MEDIA_DIM}×{MEDIA_DIM}; features thinner than 1/{MEDIA_DIM} are not resolved."
+            ))
+            .size(10.5)
+            .color(pal.faint),
+        );
         if sim.gi_enabled {
             let next_key = slider_row(
                 ui,
@@ -210,6 +220,11 @@ pub fn draw_display_contents(
             if (next_in - sim.piv_inertia).abs() > 1e-4 {
                 actions.push(UiAction::Sim(SimAction::SetPivInertia(next_in)));
             }
+            ui.label(
+                RichText::new(format!("Trail texture {TRAIL_RES}×{TRAIL_RES}."))
+                    .size(10.5)
+                    .color(pal.faint),
+            );
         }
     });
 
@@ -255,6 +270,13 @@ pub fn draw_display_contents(
                     .color(pal.faint),
             );
         }
+        ui.label(
+            RichText::new(format!(
+                "HDR/Bloom target is capped at {MAX_HDR_DIM}×{MAX_HDR_DIM} px."
+            ))
+            .size(11.0)
+            .color(pal.faint),
+        );
         label_row(ui, pal, "Tone mapping", sim.tone_map.label());
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;

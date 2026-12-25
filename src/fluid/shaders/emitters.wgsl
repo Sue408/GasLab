@@ -1,3 +1,5 @@
+// __EMITTER_MOD_CONSTS__
+
 struct SimParams {
     vel_n: u32,
     tracer_n: u32,
@@ -57,15 +59,15 @@ fn emitter_mod_gain(e: EmitterGpu) -> f32 {
         return select(0.0, 1.0, elapsed >= 0.0 && elapsed < em.one_shot_window);
     }
     if mode == 2u {
-        let freq = max(e.mod_ctrl.y, 0.15);
-        let duty = clamp(e.mod_ctrl.w, 0.05, 0.95);
+        let freq = emitter_mod_freq(e.mod_ctrl.y);
+        let duty = emitter_mod_duty(e.mod_ctrl.w);
         return select(0.0, 1.0, fract(em.sim_time * freq + e.mod_ctrl.z) < duty);
     }
     if mode == 3u {
         if params.solver_mode != 1u {
             return 1.0;
         }
-        let freq = max(e.mod_ctrl.y, 0.15);
+        let freq = emitter_mod_freq(e.mod_ctrl.y);
         return sin(6.2831853 * (em.sim_time * freq + e.mod_ctrl.z));
     }
     return 1.0;

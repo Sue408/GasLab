@@ -262,10 +262,19 @@ fn bloom_targets_debounce_resize_and_clamp_explicitly() {
     bloom.ensure_targets(&device, 400, 300);
     assert_eq!(bloom.target_size(), Some((400, 300)));
 
-    // Oversized targets clamp to 2048 and require the debounce frame as well.
+    // Oversized targets clamp to MAX_HDR_DIM and require the debounce frame as well.
+    assert_eq!(bloom.cap_warning(), None);
     bloom.ensure_targets(&device, 3000, 1200);
+    assert_eq!(bloom.cap_warning(), Some((3000, 1200)));
     bloom.ensure_targets(&device, 3000, 1200);
-    assert_eq!(bloom.target_size(), Some((2048, 1200)));
+    assert_eq!(
+        bloom.target_size(),
+        Some((crate::render::bloom::MAX_HDR_DIM, 1200))
+    );
+    bloom.ensure_targets(&device, 400, 300);
+    bloom.ensure_targets(&device, 400, 300);
+    assert_eq!(bloom.cap_warning(), None);
+    assert_eq!(bloom.target_size(), Some((400, 300)));
 }
 
 fn read_texture_rgba(

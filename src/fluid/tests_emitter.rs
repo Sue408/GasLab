@@ -485,3 +485,45 @@ fn one_shot_emitter_fires_after_placing_it_late_in_low_mach() {
         "newly placed one-shot must fire inside its own window: early_max={early_max:.4}"
     );
 }
+
+#[test]
+fn emitter_modulation_defaults_and_bounds_are_single_source() {
+    use super::emitter::{
+        MOD_DUTY_DEFAULT, MOD_DUTY_MAX, MOD_DUTY_MIN, MOD_FREQ_DEFAULT, MOD_FREQ_MIN,
+        inject_mod_wgsl, normalize_mod_duty, normalize_mod_freq,
+    };
+
+    assert_eq!(normalize_mod_freq(0.0), MOD_FREQ_DEFAULT);
+    assert_eq!(normalize_mod_duty(0.0), MOD_DUTY_DEFAULT);
+    assert_eq!(normalize_mod_freq(0.01), MOD_FREQ_MIN);
+    assert_eq!(normalize_mod_duty(0.01), MOD_DUTY_MIN);
+    assert_eq!(normalize_mod_duty(5.0), MOD_DUTY_MAX);
+
+    let emitter = EmitterGpu::smoke([0.4, 0.5], 0.02, 1.0, [0.8, 0.0, 0.0]);
+    assert_eq!(emitter.mod_freq(), MOD_FREQ_DEFAULT);
+    assert_eq!(emitter.mod_duty(), MOD_DUTY_DEFAULT);
+
+    for src in [
+        include_str!("shaders/emitters.wgsl"),
+        include_str!("shaders/compressible.wgsl"),
+    ] {
+        assert!(src.contains("// __EMITTER_MOD_CONSTS__"));
+        let injected = inject_mod_wgsl(src);
+        assert!(!injected.contains("__EMITTER_MOD_CONSTS__"));
+        assert!(injected.contains("fn emitter_mod_freq(raw: f32) -> f32"));
+        assert!(injected.contains("fn emitter_mod_duty(raw: f32) -> f32"));
+        assert!(injected.contains(&format!(
+            "const MOD_FREQ_DEFAULT: f32 = {MOD_FREQ_DEFAULT:?};"
+        )));
+    }
+    let emitters_shader = crate::fluid::tracer_f16::emitters_shader(false);
+    assert!(!emitters_shader.contains("__EMITTER_MOD_CONSTS__"));
+    assert!(emitters_shader.contains("emitter_mod_freq(e.mod_ctrl.y)"));
+
+    let acoustic = EmitterGpu::acoustic_source([0.5, 0.5], 0.02, 0.05, 3.0, 0.0);
+    assert!((acoustic.signed_heat() - 0.05).abs() < 1e-6);
+    let weak = EmitterGpu::one_shot_igniter([0.5, 0.5], [1.0, 0.0], 0.02, 0.1);
+    assert!((weak.signed_heat() - 0.1).abs() < 1e-6);
+    let cold = EmitterGpu::cold_fuel_jet([0.3, 0.5], [1.0, 0.0], 0.5, 0.04, 1.0, 0.02);
+    assert!((cold.signed_heat() + 0.02).abs() < 1e-6);
+}
