@@ -453,7 +453,7 @@ GUI 与交互已按 [`ui-demo.html`](./ui-demo.html) 确定：5 视图（主视�
 ## 9. 历史 GPU Timestamp 性能实测记录（已过期，勿作为当前基线）
 
 > **M0 说明**：下表是早期里程碑的历史记录，已与当前实现/测试设备状态不一致；不再作为当前基线。新的多轮基线测量由 `cargo run --release --bin bench` 生成，报告与原始日志仅保存在本地 `bench-results/`（已 gitignore）。
-> **P1-19 HEAD 基准（2026-12-25，`fix/p1-state-ui` @ `ceaea17`）**：bench 现通过 `CanvasInputState::panel_flags` 携带 compressible/tone/style/f16 位，执行 GI/PIV/LIC 并按 pass 计时（GI 7 + PIV 2 槽位，计入 `frame_total`），矩阵含 FSI/力读数、Scramjet 反应、RDE、sponge 与 GI+PIV+LIC 组合。默认 C1（512/1024 MG 2 substeps，Bloom on，GI on）GPU frame median 3.830 / 3.700 ms（两次运行），C12/C13 的 PIV median 0.114/0.098 ms。详细命令、HEAD、逐 case 表与原始日志路径见本地 `bench-results/p1-19-baseline-head.md`（raw `.raw.log` / `.run2.raw.log`）。
+> **P1-19 HEAD 基准（2026-12-25，`fix/p1-state-ui` @ `e17fb76`）**：bench 现通过 `CanvasInputState::panel_flags` 携带 compressible/tone/style/f16 位，执行 GI/PIV/LIC 并按 pass 计时（GI 7 + PIV 2 槽位，计入 `frame_total`），矩阵含 FSI/力读数、Scramjet 反应、RDE、sponge、GI+PIV+LIC 组合与 half-res HDR（C15，与 Publication C14 分开）；每轮重置 PIV 粒子/trail。默认 C1（512/1024 MG 2 substeps，Bloom on，GI on）GPU frame median 3.748 / 3.510 ms（两次运行），C12/C13/C14/C15 的 PIV median 约 0.10–0.11 ms。详细命令、HEAD、逐 case 表与原始日志路径见本地 `bench-results/p1-19-baseline-head.md`（raw `.raw.log` / `.run2.raw.log`）。
 
 - **基准命令**：`cargo run --release --bin bench`（历史记录；当前 bench 已扩展为多轮、stats 回读、分数槽位与帧时分布输出）
 - **硬件与后端**：`NVIDIA GeForce RTX 4070 Laptop GPU (Vulkan, DiscreteGpu)`
