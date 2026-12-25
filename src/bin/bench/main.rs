@@ -1,3 +1,4 @@
+mod cases;
 mod metrics;
 mod report;
 mod runner;
@@ -35,7 +36,7 @@ fn print_case(res: &CaseResult) {
         SolverMode::Compressible => "Compressible HLLC Euler".to_owned(),
     };
     println!(
-        "Config: VEL {}/TRACER {} | mode={:?} | {} | substeps={} | bloom={:.2} | f16={} | rounds={} | warmup={} | samples/round={}",
+        "Config: VEL {}/TRACER {} | mode={:?} | {} | substeps={} | bloom={:.2} | f16={} | style={:?} | tone={:?} | GI={} | PIV={} | LIC={:.2} | hdr_half={} | rounds={} | warmup={} | samples/round={}",
         c.vel_n,
         c.tracer_n,
         c.solver_mode,
@@ -43,6 +44,12 @@ fn print_case(res: &CaseResult) {
         c.substeps,
         c.bloom,
         c.tracer_f16,
+        c.render.canvas_style,
+        c.render.tone_map,
+        c.render.gi_enabled,
+        c.render.piv_enabled,
+        c.render.lic_strength,
+        c.render.approx_hdr_half_res,
         res.rounds,
         warmup,
         sample_frames
@@ -66,6 +73,8 @@ fn print_case(res: &CaseResult) {
     print_stage("Sim total", &res.frames, |t| t.sim_total);
     print_stage("Render HDR", &res.frames, |t| t.render_hdr);
     print_stage("Render Bloom", &res.frames, |t| t.render_bloom);
+    print_stage("Render GI", &res.frames, |t| t.render_gi);
+    print_stage("Render PIV", &res.frames, |t| t.render_piv);
     print_stage("Render main panel", &res.frames, |t| t.render_main_panel);
     print_stage("Render diag panels", &res.frames, |t| t.render_diag_panels);
     print_stage("Render UI (egui)", &res.frames, |t| t.render_ui);
@@ -74,6 +83,12 @@ fn print_case(res: &CaseResult) {
     });
     print_stage("GPU frame total", &res.frames, |t| t.frame_total);
 
+    if let Some(f) = res.force_readout {
+        println!(
+            "Solid force readout: fx={:+.6} fy={:+.6} torque={:+.6} ref_len={:.4}",
+            f.fx, f.fy, f.torque, f.ref_len
+        );
+    }
     println!(
         "Round medians (frame_total ms): {:?}",
         res.round_total_medians
@@ -107,9 +122,12 @@ fn print_case(res: &CaseResult) {
 
     let m = &res.metrics;
     println!(
-        "Stats: max_speed={:.4} max_pressure={:.4} mean_p={:.4} max_vort={:.3} temp=[{:.3},{:.3}] max_smoke={:.3}",
+        "Stats: max_speed={:.4} max_velocity={:.4} max_pressure={:.4} pressure=[{:.4},{:.4}] mean_p={:.4} max_vort={:.3} temp=[{:.3},{:.3}] max_smoke={:.3}",
         m.stats.max_speed,
+        m.stats.max_velocity,
         m.stats.max_pressure,
+        m.stats.pressure_min,
+        m.stats.pressure_max,
         m.stats.mean_p,
         m.stats.max_vort,
         m.stats.min_temp,
@@ -267,204 +285,7 @@ fn main() {
         "Note: timestamps are GPU pass durations. Wall ms/frame includes profiler/readback sync and is not an unconstrained present cadence."
     );
 
-    let cases = vec![
-        CaseConfig {
-            id: "C1",
-            name: "Default 512/1024 incompressible MG (2 substeps, bloom on)",
-            vel_n: 512,
-            tracer_n: 1024,
-            solver_mode: SolverMode::Incompressible,
-            pressure_solver: PressureSolverKind::Multigrid,
-            substeps: 2,
-            bloom: 0.20,
-            vcycles: None,
-            scenario: Scenario::IncompressiblePaint,
-            frame_override: None,
-            tracer_f16: false,
-        },
-        CaseConfig {
-            id: "C1b",
-            name: "Default 512/1024 incompressible MG (1 substep)",
-            vel_n: 512,
-            tracer_n: 1024,
-            solver_mode: SolverMode::Incompressible,
-            pressure_solver: PressureSolverKind::Multigrid,
-            substeps: 1,
-            bloom: 0.20,
-            vcycles: None,
-            scenario: Scenario::IncompressiblePaint,
-            frame_override: None,
-            tracer_f16: false,
-        },
-        CaseConfig {
-            id: "C1r",
-            name: "Legacy 512/1024 incompressible RB-SOR 64 iters (1 substep)",
-            vel_n: 512,
-            tracer_n: 1024,
-            solver_mode: SolverMode::Incompressible,
-            pressure_solver: PressureSolverKind::Rbgs,
-            substeps: 1,
-            bloom: 0.20,
-            vcycles: None,
-            scenario: Scenario::IncompressiblePaint,
-            frame_override: None,
-            tracer_f16: false,
-        },
-        CaseConfig {
-            id: "C3",
-            name: "512/1024 incompressible solids + emitters (1 substep)",
-            vel_n: 512,
-            tracer_n: 1024,
-            solver_mode: SolverMode::Incompressible,
-            pressure_solver: PressureSolverKind::Multigrid,
-            substeps: 1,
-            bloom: 0.20,
-            vcycles: None,
-            scenario: Scenario::IncompressibleSolidEmitters,
-            frame_override: None,
-            tracer_f16: false,
-        },
-        CaseConfig {
-            id: "C2",
-            name: "Optional high 1024/2048 incompressible MG (1 substep)",
-            vel_n: 1024,
-            tracer_n: 2048,
-            solver_mode: SolverMode::Incompressible,
-            pressure_solver: PressureSolverKind::Multigrid,
-            substeps: 1,
-            bloom: 0.20,
-            vcycles: None,
-            scenario: Scenario::IncompressiblePaint,
-            frame_override: None,
-            tracer_f16: false,
-        },
-        CaseConfig {
-            id: "C4",
-            name: "256/512 compressible closed-chamber blast (long horizon, 1 outer step)",
-            vel_n: 256,
-            tracer_n: 512,
-            solver_mode: SolverMode::Compressible,
-            pressure_solver: PressureSolverKind::Multigrid,
-            substeps: 1,
-            bloom: 0.20,
-            vcycles: None,
-            scenario: Scenario::CompressibleBlast,
-            frame_override: Some((60, 840)),
-            tracer_f16: false,
-        },
-        CaseConfig {
-            id: "C5",
-            name: "256/512 compressible steady nozzle, wind tunnel (1 outer step)",
-            vel_n: 256,
-            tracer_n: 512,
-            solver_mode: SolverMode::Compressible,
-            pressure_solver: PressureSolverKind::Multigrid,
-            substeps: 1,
-            bloom: 0.20,
-            vcycles: None,
-            scenario: Scenario::CompressibleNozzle,
-            frame_override: None,
-            tracer_f16: false,
-        },
-        CaseConfig {
-            id: "C6",
-            name: "512/1024 incompressible MG (2 substeps, bloom off)",
-            vel_n: 512,
-            tracer_n: 1024,
-            solver_mode: SolverMode::Incompressible,
-            pressure_solver: PressureSolverKind::Multigrid,
-            substeps: 2,
-            bloom: 0.0,
-            vcycles: None,
-            scenario: Scenario::IncompressiblePaint,
-            frame_override: None,
-            tracer_f16: false,
-        },
-        CaseConfig {
-            id: "C7",
-            name: "512/1024 paused frame (reduce + render, 0 substeps)",
-            vel_n: 512,
-            tracer_n: 1024,
-            solver_mode: SolverMode::Incompressible,
-            pressure_solver: PressureSolverKind::Multigrid,
-            substeps: 0,
-            bloom: 0.20,
-            vcycles: None,
-            scenario: Scenario::Paused,
-            frame_override: None,
-            tracer_f16: false,
-        },
-        CaseConfig {
-            id: "C0",
-            name: "Light 256/512 incompressible MG (2 substeps)",
-            vel_n: 256,
-            tracer_n: 512,
-            solver_mode: SolverMode::Incompressible,
-            pressure_solver: PressureSolverKind::Multigrid,
-            substeps: 2,
-            bloom: 0.20,
-            vcycles: None,
-            scenario: Scenario::IncompressiblePaint,
-            frame_override: None,
-            tracer_f16: false,
-        },
-        CaseConfig {
-            id: "C1f",
-            name: "Default 512/1024 incompressible MG (2 substeps, bloom on, f16 tracer)",
-            vel_n: 512,
-            tracer_n: 1024,
-            solver_mode: SolverMode::Incompressible,
-            pressure_solver: PressureSolverKind::Multigrid,
-            substeps: 2,
-            bloom: 0.20,
-            vcycles: None,
-            scenario: Scenario::IncompressiblePaint,
-            frame_override: None,
-            tracer_f16: true,
-        },
-        CaseConfig {
-            id: "C3f",
-            name: "512/1024 incompressible solids + emitters (1 substep, f16 tracer)",
-            vel_n: 512,
-            tracer_n: 1024,
-            solver_mode: SolverMode::Incompressible,
-            pressure_solver: PressureSolverKind::Multigrid,
-            substeps: 1,
-            bloom: 0.20,
-            vcycles: None,
-            scenario: Scenario::IncompressibleSolidEmitters,
-            frame_override: None,
-            tracer_f16: true,
-        },
-        CaseConfig {
-            id: "C5s",
-            name: "256/512 compressible nozzle + smoke tracer (1 outer step, f32)",
-            vel_n: 256,
-            tracer_n: 512,
-            solver_mode: SolverMode::Compressible,
-            pressure_solver: PressureSolverKind::Multigrid,
-            substeps: 1,
-            bloom: 0.20,
-            vcycles: None,
-            scenario: Scenario::CompressibleNozzleSmoke,
-            frame_override: None,
-            tracer_f16: false,
-        },
-        CaseConfig {
-            id: "C5sf",
-            name: "256/512 compressible nozzle + smoke tracer (1 outer step, f16)",
-            vel_n: 256,
-            tracer_n: 512,
-            solver_mode: SolverMode::Compressible,
-            pressure_solver: PressureSolverKind::Multigrid,
-            substeps: 1,
-            bloom: 0.20,
-            vcycles: None,
-            scenario: Scenario::CompressibleNozzleSmoke,
-            frame_override: None,
-            tracer_f16: true,
-        },
-    ];
+    let cases = cases::benchmark_cases();
 
     if !f16_available {
         println!("\nNOTE: adapter does not expose SHADER_F16; f16 cases are skipped.");
@@ -554,6 +375,7 @@ fn main() {
             scenario: Scenario::IncompressiblePaint,
             frame_override: None,
             tracer_f16: false,
+            render: runner::RenderCaseConfig::default(),
         };
         let res = runner::run_case(
             &device,

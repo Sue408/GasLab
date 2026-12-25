@@ -1,6 +1,10 @@
 use bytemuck::{Pod, Zeroable};
 
 use crate::fluid::fields::FluidBuffers;
+use crate::gpu::profiler::{
+    RENDER_SLOT_GI_BAKE, RENDER_SLOT_GI_CASCADES, RENDER_SLOT_GI_RESOLVE, RENDER_SLOT_GI_SMOOTH,
+    RenderTsWriter,
+};
 
 const MEDIA_DIM: u32 = 256;
 const WORKGROUP: u32 = 8;
@@ -582,6 +586,7 @@ impl RadianceRenderer {
         cfg: Option<GiFrameConfig>,
         vel_swap: usize,
         tracer_swap: usize,
+        ts: Option<RenderTsWriter<'_>>,
     ) {
         let Some(cfg) = cfg.filter(|c| c.enabled) else {
             let off = GiDisplayUniform {
@@ -620,7 +625,7 @@ impl RadianceRenderer {
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("radiance-bake-pass"),
-                timestamp_writes: None,
+                timestamp_writes: ts.map(|w| w.compute_writes(RENDER_SLOT_GI_BAKE)),
             });
             if cfg.use_f16
                 && let Some(f16) = &self.bake_f16
@@ -637,10 +642,11 @@ impl RadianceRenderer {
         }
 
         // Pass 2: 4-level Radiance Cascades (coarse c=3 -> fine c=0)
-        for bg in &self.cascade_bgs {
+        for (level, bg) in self.cascade_bgs.iter().enumerate() {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("radiance-cascade-pass"),
-                timestamp_writes: None,
+                timestamp_writes: ts
+                    .map(|w| w.compute_writes(RENDER_SLOT_GI_CASCADES + level as u32)),
             });
             pass.set_pipeline(&self.cascade_pipeline);
             pass.set_bind_group(0, &self.uniform_bg, &[]);
@@ -652,7 +658,7 @@ impl RadianceRenderer {
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("radiance-resolve-pass"),
-                timestamp_writes: None,
+                timestamp_writes: ts.map(|w| w.compute_writes(RENDER_SLOT_GI_RESOLVE)),
             });
             pass.set_pipeline(&self.resolve_pipeline);
             pass.set_bind_group(0, &self.uniform_bg, &[]);
@@ -664,7 +670,7 @@ impl RadianceRenderer {
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("radiance-smooth-pass"),
-                timestamp_writes: None,
+                timestamp_writes: ts.map(|w| w.compute_writes(RENDER_SLOT_GI_SMOOTH)),
             });
             pass.set_pipeline(&self.smooth_pipeline);
             pass.set_bind_group(0, &self.uniform_bg, &[]);

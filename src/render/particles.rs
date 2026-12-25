@@ -2,6 +2,7 @@ use bytemuck::{Pod, Zeroable};
 
 use crate::config::PivStyle;
 use crate::fluid::fields::FluidBuffers;
+use crate::gpu::profiler::{RENDER_SLOT_PIV_ADVECT, RENDER_SLOT_PIV_TRAIL, RenderTsWriter};
 use crate::render::bloom::HDR_FORMAT;
 
 pub const MAX_PIV_PARTICLES: u32 = 131_072;
@@ -416,6 +417,7 @@ impl ParticleRenderer {
         encoder: &mut wgpu::CommandEncoder,
         cfg: PivFrameConfig,
         vel_swap: usize,
+        ts: Option<RenderTsWriter<'_>>,
     ) {
         if !cfg.enabled {
             self.needs_init = true;
@@ -453,7 +455,7 @@ impl ParticleRenderer {
         {
             let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("piv-advect-pass"),
-                timestamp_writes: None,
+                timestamp_writes: ts.map(|w| w.compute_writes(RENDER_SLOT_PIV_ADVECT)),
             });
             cpass.set_pipeline(&self.advect_pipe);
             cpass.set_bind_group(0, &self.params_bg, &[]);
@@ -480,7 +482,7 @@ impl ParticleRenderer {
                     },
                 })],
                 depth_stencil_attachment: None,
-                timestamp_writes: None,
+                timestamp_writes: ts.map(|w| w.render_writes(RENDER_SLOT_PIV_TRAIL)),
                 occlusion_query_set: None,
                 multiview_mask: None,
             });

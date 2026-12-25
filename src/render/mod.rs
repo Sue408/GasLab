@@ -157,10 +157,11 @@ impl Renderer {
         self.panels.write_panels(queue, panel_uniforms);
         let piv_active = piv.is_some_and(|c| c.enabled);
         if let Some(cfg) = piv {
-            self.particles.encode_update(queue, encoder, cfg, vel_swap);
+            self.particles
+                .encode_update(queue, encoder, cfg, vel_swap, ts);
         }
         self.radiance
-            .encode_update(queue, encoder, gi, vel_swap, tracer_swap);
+            .encode_update(queue, encoder, gi, vel_swap, tracer_swap, ts);
         let gi_bg = self.radiance.display_bind_group();
 
         let use_f16 = panel_uniforms

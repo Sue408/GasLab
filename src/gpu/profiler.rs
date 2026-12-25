@@ -2,8 +2,16 @@ use crate::config::SolverMode;
 
 pub const STEP_PASS_SLOTS: u32 = 13;
 pub const STEP_QUERIES: u32 = STEP_PASS_SLOTS * 2;
-// 0 = HDR, 1..=9 = Bloom down/up, 10 = main panel, 11 = egui, 12 = diagnostic panels
-pub const RENDER_PASS_SLOTS: u32 = 13;
+// 0 = HDR, 1..=9 = Bloom down/up, 10 = main panel, 11 = egui, 12 = diagnostic panels,
+// 13..=19 = GI bake/cascades/resolve/smooth, 20 = PIV advect compute, 21 = PIV trail render
+pub const RENDER_SLOT_GI_BAKE: u32 = 13;
+pub const RENDER_SLOT_GI_CASCADES: u32 = 14;
+pub const RENDER_SLOT_GI_CASCADE_COUNT: u32 = 4;
+pub const RENDER_SLOT_GI_RESOLVE: u32 = 18;
+pub const RENDER_SLOT_GI_SMOOTH: u32 = 19;
+pub const RENDER_SLOT_PIV_ADVECT: u32 = 20;
+pub const RENDER_SLOT_PIV_TRAIL: u32 = 21;
+pub const RENDER_PASS_SLOTS: u32 = 22;
 pub const RENDER_QUERIES: u32 = RENDER_PASS_SLOTS * 2;
 
 #[derive(Clone, Copy)]
@@ -38,6 +46,15 @@ impl<'a> RenderTsWriter<'a> {
             end_of_pass_write_index: Some(idx + 1),
         }
     }
+
+    pub fn compute_writes(self, pass_slot: u32) -> wgpu::ComputePassTimestampWrites<'a> {
+        let idx = self.base + pass_slot * 2;
+        wgpu::ComputePassTimestampWrites {
+            query_set: self.query_set,
+            beginning_of_pass_write_index: Some(idx),
+            end_of_pass_write_index: Some(idx + 1),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -58,6 +75,16 @@ pub struct FrameTimingsMs {
     pub render_main_panel: f64,
     pub render_diag_panels: f64,
     pub render_ui: f64,
+    pub render_gi: f64,
+    pub render_piv: f64,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RenderPassActivity {
+    pub bloom: bool,
+    pub gi: bool,
+    pub piv_advect: bool,
+    pub piv_trail: bool,
 }
 
 pub struct GpuProfiler {
@@ -130,7 +157,7 @@ impl GpuProfiler {
         solver_mode: SolverMode,
         sources_active: bool,
         has_buoyancy: bool,
-        bloom_active: bool,
+        render_activity: RenderPassActivity,
         paused_reduce: bool,
     ) -> FrameTimingsMs {
         let slice = self.staging_buf.slice(..);
@@ -211,18 +238,36 @@ impl GpuProfiler {
             + out.euler_sync;
 
         let rb = self.max_substeps * STEP_QUERIES;
-        if bloom_active {
+        if render_activity.bloom {
             out.render_hdr = to_ms(rb, 0);
             for slot in 1..=9 {
                 out.render_bloom += to_ms(rb, slot);
             }
         }
+        if render_activity.gi {
+            out.render_gi += to_ms(rb, RENDER_SLOT_GI_BAKE);
+            for level in 0..RENDER_SLOT_GI_CASCADE_COUNT {
+                out.render_gi += to_ms(rb, RENDER_SLOT_GI_CASCADES + level);
+            }
+            out.render_gi += to_ms(rb, RENDER_SLOT_GI_RESOLVE);
+            out.render_gi += to_ms(rb, RENDER_SLOT_GI_SMOOTH);
+        }
+        if render_activity.piv_advect {
+            out.render_piv += to_ms(rb, RENDER_SLOT_PIV_ADVECT);
+        }
+        if render_activity.piv_trail {
+            out.render_piv += to_ms(rb, RENDER_SLOT_PIV_TRAIL);
+        }
         out.render_main_panel = to_ms(rb, 10);
         out.ui_composite = to_ms(rb, 11);
         out.render_ui = out.ui_composite;
         out.render_diag_panels = to_ms(rb, 12);
-        out.render_panels_bloom =
-            out.render_hdr + out.render_bloom + out.render_main_panel + out.render_diag_panels;
+        out.render_panels_bloom = out.render_hdr
+            + out.render_bloom
+            + out.render_gi
+            + out.render_piv
+            + out.render_main_panel
+            + out.render_diag_panels;
         out.frame_total = out.sim_total + out.render_panels_bloom + out.ui_composite;
 
         drop(data);
