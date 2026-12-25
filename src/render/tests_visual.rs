@@ -322,3 +322,83 @@ fn v1_v2_v3_optics_lic_and_piv_particles_render_distinct_outputs_on_gpu() {
         "2D Radiance Cascades GI should visibly illuminate & shadow the Tracer chamber"
     );
 }
+
+#[test]
+fn gi_with_f16_tracer_lights_and_shadows_the_chamber() {
+    let (device, queue) = create_headless_device();
+    if !device.features().contains(wgpu::Features::SHADER_F16) {
+        crate::test_support::report_skip(
+            "gi_with_f16_tracer_lights_and_shadows_the_chamber",
+            "adapter does not expose SHADER_F16",
+        );
+        return;
+    }
+    let dims = GridDims::new(64, 64);
+    let mut fluid = GpuFluid::new(&device, dims);
+    fluid.write_boundary_uniform(&queue, None, None);
+    fluid.write_solid_uniform(&queue, 0.02, &[], None);
+    let mut enc = device.create_command_encoder(&Default::default());
+    fluid.set_tracer_f16(&mut enc, true);
+    queue.submit(std::iter::once(enc.finish()));
+
+    let src = SourceUniform {
+        pos_uv: [0.50, 0.50],
+        prev_uv: [0.50, 0.50],
+        radius_uv: 0.16,
+        strength: 1.4,
+        color_oklab: srgb_to_oklab([0.85, 0.35, 0.15]),
+        mode: 1,
+        dt: 1.0 / 60.0,
+        ..Default::default()
+    };
+    fluid.write_step_uniforms(&queue, 1.0 / 60.0, 0.0, 0.0, 0.0, src);
+    let mut enc = device.create_command_encoder(&Default::default());
+    fluid.encode_step(&mut enc, 0.0, 0.0, true);
+    queue.submit(std::iter::once(enc.finish()));
+
+    let mut renderer = Renderer::new(
+        &device,
+        wgpu::TextureFormat::Rgba8Unorm,
+        &fluid.buffers,
+        &fluid.solid_uniform_buf,
+        &fluid.boundary_uniform_buf,
+    );
+    let panel = PanelUniform {
+        rect_px: [0.0, 0.0, 128.0, 128.0],
+        grid_dims: [64, 64],
+        corner_radius_px: 0.0,
+        view_mode: 0,
+        pointer_uv: [-1.0, -1.0],
+        brush_radius_uv: 0.05,
+        refraction: 0.35,
+        accent_rgb: [0.2, 0.8, 0.7],
+        flags: 4 | 1024,
+        bloom: 0.0,
+        time_sec: 1.0,
+        lic_strength: 0.0,
+        optics_mode: 0,
+    };
+    let plain = render_custom_frame(&device, &queue, &mut renderer, &fluid, panel, None, None);
+    let lit = render_custom_frame(
+        &device,
+        &queue,
+        &mut renderer,
+        &fluid,
+        panel,
+        None,
+        Some(GiFrameConfig {
+            enabled: true,
+            chamber_light: 0.85,
+            shadow_depth: 0.85,
+            fire_gi: 1.25,
+            vel_n: 64,
+            tracer_n: 64,
+            is_compressible: false,
+            use_f16: true,
+        }),
+    );
+    assert!(
+        pixel_diff(&plain, &lit) > 8_000,
+        "GI with f16 tracer must visibly light/shadow the chamber"
+    );
+}

@@ -1,8 +1,8 @@
 # GasLab 待办与技术债清单
 
 更新日期：2026-12-25  
-基线：`main` @ `a095db4`（2026-12-25 00:31）；P0-01–09 已完成于分支 `fix/p0-trust-debt`（2026-12-25）。  
-验证基线：本轮本地 `cargo test --release` **150/150 通过**（19.99s）；修复 P0-01–09 后 `cargo test` **173 lib + 1 bench 通过**；修复 P1-01–06 后 **185 lib + 1 bench 通过**；修复 P1-11–17 后 **199 lib + 1 bench 通过**；修复 P1-08、P1-18、P1-20–24 后 **210 lib + 1 bench 通过**；P1-19 完成并新增 bench 回归后 **210 lib + 2 bench 通过**；P2-01–08、P2-10–11 完成于分支 `fix/p2-cleanup` 后 `cargo test` 当前 **218 lib + 2 bench 通过**（另重跑 `validate --cases aero,fsi` 确认力积分未回归）。四份只读子代理审查（求解器物理 / 应用交互 / 渲染性能 / 测试验证文档）均为静态审查，未运行 `validate` / `bench`，也未做实时交互视觉验收。
+分支：`chore/docs-tests`（基于 `fix/p2-cleanup`）；P0/P1/P2 与文档/测试基础设施已完成；本地里程碑 tag `M0`–`M4`、`baseline-2026-12-24`。  
+验证基线：本轮本地 `cargo test --release` **150/150 通过**（19.99s）；P0-01–09 后 **173 lib + 1 bench**；P1-01–06 后 **185 lib + 1 bench**；P1-11–17 后 **199 lib + 1 bench**；P1-08、P1-18、P1-20–24 后 **210 lib + 1 bench**；P1-19 后 **210 lib + 2 bench**；P2 后 **218 lib + 2 bench**；文档/测试基础设施完成后 `cargo test` 当前 **212 lib + 14 ignored + 2 bench 通过**（重型 `cargo test --lib --bins -- --ignored --test-threads=1` 14/14 通过，11.73s；`validate --cases aero,fsi` 复核与 P2 后一致；像素基线 `tests/golden/*.ppm` 32 张）。四份只读子代理审查（求解器物理 / 应用交互 / 渲染性能 / 测试验证文档）均为静态审查；未做实时交互视觉验收。
 
 ## 当前方针
 
@@ -296,17 +296,25 @@
 
 ### 文档
 
-- [ ] **DOC-01 `docs/design.md` 按 HEAD 重写**：仍写“不做可压缩/声波/激波/爆炸、真实粘度、场景存档撤销”，工具表只有 1–4、缺 S/O/V/H/X/B/E/P/F/Ctrl+C/V/D 等键位，模块树含不存在文件（`fluid/sources.rs`、`pressure.rs`、`advect.rs`），无反应 Euler/sponge/FSI/力天平/GI/LIC/PIV/CanvasStyle/Select/剪贴板/RDE；`design.md:121-123` 仍写“以 ui-demo.html 为准”，与文件头“历史原型”矛盾。
-- [ ] **DOC-02 `UI_UX_PLAN.md` 归档或并入设计文档**：U1–U4 已全部落地，但文档仍以“计划”状态挂着，验收条（52 项单测、<500 行、11 预设）过期；U4 要求的“正弦剪切波 $e^{-\nu k^2 t}$ 解析衰减精度测试”实际 `tests_u4.rs:17-69` 只断言 `viscous_peak < inviscid_peak*0.72`，需补进测试缺口。
-- [ ] **DOC-03 测试/验证文档**：`bench-results/` 报告无统一索引/HEAD；`docs/ui-demo.html` 已标历史原型，保持即可；README 入口命令已随 P2-10 补齐。
-- [ ] **DOC-04 提交规范与里程碑 tag**：后续按单一能力拆分提交并写 body；当前只有 `baseline-2026-12-24`（`ba636d9`），补 M1–M4 里程碑 tag；`TODO.md` 分支状态不再是 `feat/realtime-accuracy`，用户将另开分支。
+- [x] **DOC-01 `docs/design.md` 按 HEAD 重写**
+  - **完成（2026-12-25，`chore/docs-tests` @ `eb42c10`）**：按当前 HEAD 重写 `docs/design.md`（定位/范围、技术栈、实际模块树、7 工具与全快捷键表、状态/持久化/Undo/剪贴板、Low-Mach 与 Supersonic 求解器、刚体/FSI/力读数、发射器调制/One-Shot、渲染/UI/共享 norm/上限表、validate/bench/测试基础设施、里程碑与暂缓），清除旧草稿中的过期描述与不存在文件引用。
+- [x] **DOC-02 `UI_UX_PLAN.md` 归档或并入设计文档**
+  - **完成（2026-12-25，`chore/docs-tests` @ `eb42c10`）**：`UI_UX_PLAN.md` 迁移到 `docs/archive/UI_UX_PLAN.md` 并加归档/过期标头；U4 缺口补为 `fluid::tests_u4::implicit_viscosity_sine_shear_wave_decays_at_analytic_rate`（直接驱动隐式粘性扩散 pass，核对 $e^{-\nu k^2 t}$ 解析衰减，容差 3%）；为直接测试将 `IncompressibleSolver::encode_viscous_diffusion` 抽为复用方法。
+- [x] **DOC-03 测试/验证文档**
+  - **完成（2026-12-25，`chore/docs-tests`）**：`docs/ui-demo.html` 保持历史原型；README 已有运行/测试/验证/基准/CI/提交规范入口；本地新增 `bench-results/INDEX.md`（gitignored）逐项记录报告日期、分支/HEAD、原始日志与有效性（最新 HEAD 基准 `e17fb76` / `p1-19-baseline-head.md`）。
+- [x] **DOC-04 提交规范与里程碑 tag**
+  - **完成（2026-12-25，`chore/docs-tests`）**：README 写明单一能力提交与 body 要求；创建本地 annotated tag `M0`=`0c81415`、`M1`=`32c09c5`、`M2`=`0ffe5ab`、`M3`=`1c5a566`、`M4`=`5803e6b`（`baseline-2026-12-24`=`ba636d9` 保留）；TODO 顶部基线/分支状态已更新。
 
 ### 测试与验证基础设施
 
-- [ ] **TEST-01 测试覆盖缺口（对应上面 P1）**：FSI `dragged_idx`/Pinned-Pinned/Pinned-Free 接触/Supersonic 运动固体守恒与滞后/`dt>0.05` 追帧；`ForceBalance` 状态机/NaN/stale；Low-Mach Acoustic/OneShot 调制；`paint_span` 保留 `InflowMode`；`euler_cfl_schedule` 不同 `vel_n` 的 CFL 上界与 `outer_dt` 关系；Slider 手势合并、跨工具选择、Clean View 命中；渲染色标↔WGSL 一致性、Supersonic + Darkroom/HDR/Bloom 组合、GI+f16/GI 关闭/非 Tracer 跳过、PIV 0 子步与 Supersonic 时间语义；`colorbar` 单测。
-- [ ] **TEST-02 验证/bench 适配 fallback**：`src/bin/validate.rs:16-37`、`src/bin/bench/main.rs:198-229` 各自重复建 adapter，写死 `HighPerformance + force_fallback_adapter:false`，bench 还 `assert!(TIMESTAMP_QUERY)`；应像 `src/test_support.rs` 那样支持 `GASLAB_TEST_ADAPTER`；无 f16 适配器时 f16 测试给出显式跳过报告而非静默 return。
-- [ ] **TEST-03 CI 与重型 GPU 测试治理**：仓库无 CI；150 个测试中大量各自创建 headless wgpu device，重型用例（RDE 360 步+约 30 次回读、260 步、19 预设全跑、validate 128/256 网格）无 `#[ignore]`/串行保护，低配或 CI 上有超时风险。
-- [ ] **TEST-04 像素/基线回归**：`render/tests_visual.rs` 与 `render/tests.rs` 目前只是“两帧差异 > 阈值”的判别式断言，不是基线；M4-2 要求的四个近似开关组合回归与光学/主要视图像素回归（含 Supersonic 显示路径）仍缺。
+- [x] **TEST-01 测试覆盖缺口（对应上面 P1）**
+  - **完成（2026-12-25，`chore/docs-tests`）**：逐项核对并补齐缺口：P1/P2 阶段已有 `dragged_idx`、`dt>0.05`/扫掠、ForceBalance 状态机/NaN/stale、Low-Mach Acoustic/OneShot、`paint_span`/InflowMode、`euler_cfl_schedule` 网格 CFL、Slider 手势合并/跨工具选择/Clean View、GI 零消费者与非 Tracer、PIV 时间语义、`colorbar`↔WGSL 单测；本轮 `4d934b1` 增补 Pinned-Pinned/Pinned-Free 接触与 Supersonic 运动刚体 SDF 即时贴合测试，`eb42c10` 增补正弦剪切波解析粘性衰减测试，`tests_visual` 增补 GI+f16 测试；`e3422c0` 金基准覆盖 Supersonic+Darkroom/HDR/Bloom 组合。
+- [x] **TEST-02 验证/bench 适配 fallback**
+  - **完成（2026-12-25，`chore/docs-tests` @ `4d934b1`）**：新增 `gpu::adapter::create_headless_device`，统一读取 `GASLAB_TEST_ADAPTER=fallback|software|cpu`；`test_support`、`validate`、`bench` 全部复用；`bench` 缺少 `TIMESTAMP_QUERY` 时明确报错；无 `SHADER_F16` 的 f16 测试输出 `[skip]` 报告（P2-11）。
+- [x] **TEST-03 CI 与重型 GPU 测试治理**
+  - **完成（2026-12-25，`chore/docs-tests` @ `9d1f7be`）**：新增 `.github/workflows/ci.yml`（fmt/clippy/release 构建 + Ubuntu Mesa lavapipe 下串行默认 GPU 测试 + 独立重型 GPU 测试 job）；RDE 360 步、260 步长时喷管、19 预设全跑、combustion 180 步、10 个固定网格 validation 测试共 14 项加 `#[ignore]`，本地 `cargo test --lib -- --ignored --test-threads=1` 14/14 通过（11.73s）；README 说明重型运行命令。CI 实际运行环境未在本地验证（静态配置）。
+- [x] **TEST-04 像素/基线回归**
+  - **完成（2026-12-25，`chore/docs-tests` @ `e3422c0`）**：新增 `render::golden_tests` 与 `tests/golden/*.ppm` 32 张 64×64 基线：5 个 CanvasStyle 低 Mach Tracer、4 个 Low-Mach 诊断视图、Supersonic 5 视图与 Darkroom half-res HDR/Bloom/Publication 组合、四近似开关全部 16 组合（f16 8 组在无 `SHADER_F16` 时显式 skip）；容差比较（mean≤2/255 且 >32 通道变化≤1%），`GASLAB_UPDATE_GOLDENS=1` 重建；本地连续两次运行零差异。
 
 ---
 
@@ -330,9 +338,9 @@
 
 ## 附：本次审查已确认无问题 / 基线记录
 
-- 本地 `cargo test --release`：150 passed / 0 failed / 0 ignored，19.99s。
+- 本地 `cargo test --release`：150 passed / 0 failed / 0 ignored，19.99s（早期基线）；当前 `cargo test`：212 lib + 2 bench passed，14 lib ignored；`--ignored`：14 passed。
 - 应用 UI 已不直接写领域状态：`ui::build_ui` 只读 `sim/views/tool/scene/projects/sim_time`，编辑统一发 `UiAction` 并在帧边界 apply；只有 `UiState` 的文本输入可写。
 - 渲染无阻断问题：探针 `reduce.wgsl` 打包与 `SimStats`/`format_live_probe` 逐位对齐；Radiance cascade 乒乓/索引/越界检查、f16 门控、Uniform ABI 偏移、Bloom/HDR mip 索引、`clean_view` 的 UI 层隐藏、NaN/除零防护、力矢量量纲与正交基均核对无误。
 - 求解器结构无阻断：RK2/HLLC/MUSCL 绑定与交换、有限体积守恒形式、ghost 边界、sponge pad、声学源等熵性、WGSL↔Rust 布局、5 种 Solid SDF 与 CPU 实现一致。
-- 测试辅助 `src/test_support.rs` 已统一测试侧 adapter 并支持 `GASLAB_TEST_ADAPTER=fallback|software|cpu`。
-- 新功能已有带断言的单测：刚体/FSI、气动力、剪贴板/Select、Clean View、19 预设步进、可压 14 项、5 种 CanvasStyle/LIC/PIV/GI 区分度、f16 等；无残留 `#[ignore]`/`#[should_panic]`。
+- 无头适配器统一在 `src/gpu/adapter.rs`，支持 `GASLAB_TEST_ADAPTER=fallback|software|cpu`；`validate`/`bench`/测试均复用。
+- 新功能已有带断言的单测：刚体/FSI、气动力、剪贴板/Select、Clean View、19 预设步进、可压 14 项、5 种 CanvasStyle/LIC/PIV/GI 区分度、f16、32 张像素基线等；重型 GPU 用例按 TEST-03 以 `#[ignore]` 分组并在 CI/本地 `--ignored` 运行。
