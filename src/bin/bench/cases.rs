@@ -314,7 +314,7 @@ pub fn benchmark_cases() -> Vec<CaseConfig> {
         },
         CaseConfig {
             id: "C14",
-            name: "Default 512/1024 Publication + Filmic + f16 + half-res HDR + PIV/LIC",
+            name: "Default 512/1024 Publication + Filmic + f16 + PIV/LIC",
             vel_n: 512,
             tracer_n: 1024,
             solver_mode: SolverMode::Incompressible,
@@ -327,6 +327,27 @@ pub fn benchmark_cases() -> Vec<CaseConfig> {
             tracer_f16: true,
             render: RenderCaseConfig {
                 canvas_style: gaslab::config::CanvasStyle::Publication,
+                tone_map: gaslab::config::ToneMapKind::Filmic,
+                piv_enabled: true,
+                lic_strength: 0.65,
+                approx_hdr_half_res: false,
+                ..Default::default()
+            },
+        },
+        CaseConfig {
+            id: "C15",
+            name: "Default 512/1024 Darkroom + Filmic + f16 + half-res HDR + PIV/LIC",
+            vel_n: 512,
+            tracer_n: 1024,
+            solver_mode: SolverMode::Incompressible,
+            pressure_solver: PressureSolverKind::Multigrid,
+            substeps: 2,
+            bloom: 0.20,
+            vcycles: None,
+            scenario: Scenario::IncompressiblePaint,
+            frame_override: None,
+            tracer_f16: true,
+            render: RenderCaseConfig {
                 tone_map: gaslab::config::ToneMapKind::Filmic,
                 piv_enabled: true,
                 lic_strength: 0.65,

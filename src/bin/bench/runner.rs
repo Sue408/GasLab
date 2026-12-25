@@ -425,6 +425,7 @@ pub fn run_case(
                 submission_index: None,
                 timeout: None,
             });
+            renderer.reset_particles();
             fluid.boundary = scenario_boundary(case.scenario);
             fluid.write_boundary_uniform(queue, None, None);
         }
